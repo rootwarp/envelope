@@ -2,6 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fmt;
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 
 use envelope_age::KeyError;
@@ -28,6 +29,30 @@ pub enum Error {
     /// The random source of the system failed. The value is
     /// [`KeyError::Random`], whose text is the Go text of `filippo.io/age`.
     Random(KeyError),
+    /// A line of an identity file is 64 KiB or longer. The text is the text
+    /// of the Go line scanner, `bufio.ErrTooLong`.
+    LineTooLong,
+    /// The identity has no X25519 scalar, so it has no v1 manifest MAC key.
+    /// Go `ErrNoScalar`.
+    NoScalar,
+    /// The pair of manifest version and MAC source is not a pair that a key
+    /// source knows. Go `errMACSourceUnsupported`.
+    MacSourceUnsupported,
+    /// The manifest needs the pin of an identity bundle, and the run has no
+    /// bundle. Go `ErrNoPin`.
+    NoPin,
+    /// A native identity that is not X25519 has no recipient string. Go
+    /// `errNoNativeRecipient`.
+    NoNativeRecipient,
+    /// An error of `envelope-crypt` for one identity, unchanged.
+    Crypt(envelope_crypt::Error),
+    /// The copy of a payload failed. The value is the error of the reader or
+    /// the writer, unchanged, as Go gives the error of `io.Copy`.
+    Io(io::Error),
+    /// The errors of each identity that was tried, in decrypt order. The text
+    /// has one line for each member, as Go `errors.Join` gives, so that one
+    /// identity cannot hide the diagnosis of another.
+    Joined(Vec<Error>),
 }
 
 impl Error {
@@ -41,7 +66,46 @@ impl Error {
             Error::IdentityTooLarge => b"identity file exceeds size limit".to_vec(),
             Error::File(error) => error.render(),
             Error::Random(error) => error.to_string().into_bytes(),
+            Error::LineTooLong => b"bufio.Scanner: token too long".to_vec(),
+            Error::NoScalar => b"identity has no X25519 scalar".to_vec(),
+            Error::MacSourceUnsupported => b"manifest MAC source is not supported".to_vec(),
+            Error::NoPin => {
+                b"no identity bundle in this run; create one with envelope bind".to_vec()
+            }
+            Error::NoNativeRecipient => b"native identity has no local recipient string".to_vec(),
+            Error::Crypt(error) => error.to_string().into_bytes(),
+            Error::Io(error) => error.to_string().into_bytes(),
+            Error::Joined(errors) => {
+                let mut text = Vec::new();
+                for (i, error) in errors.iter().enumerate() {
+                    if i > 0 {
+                        text.push(b'\n');
+                    }
+                    text.extend_from_slice(&error.render());
+                }
+                text
+            }
         }
+    }
+
+    /// Tells if this error, or a member of a joined error at each depth,
+    /// matches `matches`. This is Go `errors.Is` for the members of a join.
+    /// For example, the pipeline finds a wrong identity in a joined error
+    /// with `error.any(&|e| matches!(e, Error::Crypt(WrongIdentity)))`.
+    pub fn any(&self, matches: &dyn Fn(&Error) -> bool) -> bool {
+        if matches(self) {
+            return true;
+        }
+        match self {
+            Error::Joined(errors) => errors.iter().any(|error| error.any(matches)),
+            _ => false,
+        }
+    }
+
+    /// Tells if this error or a member of it is the crypt error that
+    /// `matches` accepts.
+    pub fn any_crypt(&self, matches: &dyn Fn(&envelope_crypt::Error) -> bool) -> bool {
+        self.any(&|error| matches!(error, Error::Crypt(inner) if matches(inner)))
     }
 }
 
@@ -56,6 +120,8 @@ impl std::error::Error for Error {
         match self {
             Error::File(error) => Some(error),
             Error::Random(error) => Some(error),
+            Error::Crypt(error) => Some(error),
+            Error::Io(error) => Some(error),
             _ => None,
         }
     }
@@ -64,6 +130,12 @@ impl std::error::Error for Error {
 impl From<OsError> for Error {
     fn from(error: OsError) -> Error {
         Error::File(envelope_filetxn::Error::Os(error))
+    }
+}
+
+impl From<envelope_crypt::Error> for Error {
+    fn from(error: envelope_crypt::Error) -> Error {
+        Error::Crypt(error)
     }
 }
 
@@ -90,11 +162,78 @@ mod tests {
             ),
             (Error::InvalidIdentity, "identity file is invalid"),
             (Error::IdentityTooLarge, "identity file exceeds size limit"),
+            (Error::LineTooLong, "bufio.Scanner: token too long"),
+            (Error::NoScalar, "identity has no X25519 scalar"),
+            (
+                Error::MacSourceUnsupported,
+                "manifest MAC source is not supported",
+            ),
+            (
+                Error::NoPin,
+                "no identity bundle in this run; create one with envelope bind",
+            ),
+            (
+                Error::NoNativeRecipient,
+                "native identity has no local recipient string",
+            ),
         ];
         for (error, want) in cases {
             assert_eq!(error.to_string(), want, "{error:?}");
             assert!(std::error::Error::source(&error).is_none());
         }
+    }
+
+    #[test]
+    fn test_joined_error_prints_one_line_for_each_member() {
+        let joined = Error::Joined(vec![
+            Error::Crypt(envelope_crypt::Error::MalformedAge),
+            Error::Joined(vec![Error::Crypt(envelope_crypt::Error::WrongIdentity)]),
+            Error::Io(io::Error::other("disk")),
+        ]);
+        assert_eq!(
+            joined.to_string(),
+            "malformed age file\nno identity matched the file\ndisk"
+        );
+        assert_eq!(Error::Joined(Vec::new()).to_string(), "");
+        assert_eq!(
+            Error::Joined(vec![Error::NoScalar]).to_string(),
+            "identity has no X25519 scalar"
+        );
+    }
+
+    #[test]
+    fn test_any_finds_a_member_at_each_depth() {
+        use envelope_crypt::Error as Crypt;
+        let joined = Error::Joined(vec![
+            Error::Crypt(Crypt::MalformedAge),
+            Error::Joined(vec![Error::Crypt(Crypt::WrongIdentity)]),
+        ]);
+        let wrong = |e: &Crypt| matches!(e, Crypt::WrongIdentity);
+        let malformed = |e: &Crypt| matches!(e, Crypt::MalformedAge);
+        let canceled = |e: &Crypt| matches!(e, Crypt::Canceled);
+        assert!(joined.any_crypt(&wrong));
+        assert!(joined.any_crypt(&malformed));
+        assert!(!joined.any_crypt(&canceled));
+        assert!(Error::Crypt(Crypt::WrongIdentity).any_crypt(&wrong));
+        assert!(!Error::NoScalar.any_crypt(&wrong));
+        assert!(joined.any(&|e| matches!(e, Error::Joined(_))));
+    }
+
+    #[test]
+    fn test_crypt_and_io_errors_keep_their_text_and_source() {
+        let error = Error::from(envelope_crypt::Error::BlobTooLarge);
+        assert_eq!(error.to_string(), "age blob exceeds size limit");
+        assert!(std::error::Error::source(&error).is_some());
+        let error = Error::Io(io::Error::other("disk"));
+        assert_eq!(error.to_string(), "disk");
+        assert!(std::error::Error::source(&error).is_some());
+    }
+
+    #[test]
+    fn test_error_is_send_and_sync() {
+        // envelope_manifest::Error::Other holds the error of a key source.
+        fn send_sync<T: Send + Sync + 'static>() {}
+        send_sync::<Error>();
     }
 
     #[test]

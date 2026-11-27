@@ -194,6 +194,11 @@ dependencies = [
 [[package]]
 name = "envelope-crypt"
 version = "0.2.0-dev"
+dependencies = [
+ "envelope-age",
+ "sha2",
+ "zeroize",
+]
 
 [[package]]
 name = "envelope-erasure"
@@ -212,7 +217,11 @@ name = "envelope-key"
 version = "0.2.0-dev"
 dependencies = [
  "envelope-age",
+ "envelope-crypt",
  "envelope-filetxn",
+ "envelope-manifest",
+ "hkdf",
+ "sha2",
  "zeroize",
 ]
 

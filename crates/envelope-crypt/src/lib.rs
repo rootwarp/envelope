@@ -1,1 +1,218 @@
 //! The wrappers of Envelope around `envelope-age`: the byte count, the size cap and the sentinel errors.
+//!
+//! The Go source is `internal/crypt`. At this stage the crate has the
+//! decrypt half. The encrypt half, with the count of the ciphertext bytes
+//! after `finish`, comes with `split`.
+//!
+//! - [`open`] reads the header with one identity and gives a reader of the
+//!   plaintext.
+//! - [`decrypt`] writes the plaintext of a source to a writer.
+//! - [`decrypt_bytes`] decrypts a small blob, for example a manifest. The
+//!   blob and the plaintext are each limited to [`MAX_BYTES`].
+//!
+//! # Errors
+//!
+//! Each function maps the classes of [`envelope_age::DecryptError`] to the
+//! Go sentinel errors (architecture section 4.6):
+//!
+//! - No match gives [`Error::WrongIdentity`].
+//! - A header failure, a bad stanza and a bad header MAC give
+//!   [`Error::MalformedAge`]. A header with no stanza and a header with an
+//!   scrypt stanza are header failures (`known-differences.md`).
+//! - A read of the source that the caller cancels gives
+//!   [`Error::Canceled`]. The reader of the caller makes this error with
+//!   [`Canceled::into_io`].
+//! - A payload failure is the [`std::io::Error`] of the reader, unchanged,
+//!   as in Go.
+//!
+//! The text of a header error of `envelope-age` never goes into an error of
+//! this crate, because the Go library quotes the input in that text.
+#![forbid(unsafe_code)]
+
+use std::fmt;
+use std::io::{self, Read, Write};
+
+use envelope_age::{DecryptError, Identity, StreamReader};
+use zeroize::Zeroizing;
+
+/// The cap of [`decrypt_bytes`]: 1 MiB, for the blob and for the plaintext.
+/// A payload decrypt streams to a file and has no cap. Go `MaxBytes`.
+pub const MAX_BYTES: usize = 1 << 20;
+
+/// The size of the buffer of [`copy`]: one payload chunk.
+const COPY_BUFFER: usize = 64 * 1024;
+
+/// An error of a decrypt. The texts are the Go texts.
+#[derive(Debug)]
+pub enum Error {
+    /// The identity matches no stanza of the file. Go `ErrWrongIdentity`.
+    WrongIdentity,
+    /// The header is not a valid age header, a stanza for the identity is not
+    /// valid, or the header MAC is not correct. Go `ErrMalformedAge`.
+    MalformedAge,
+    /// The blob or its plaintext is larger than [`MAX_BYTES`]. Go
+    /// `ErrBlobTooLarge`.
+    BlobTooLarge,
+    /// The caller canceled the read of the header. Go `context.Canceled`.
+    Canceled,
+    /// A read of the payload or a write of the plaintext failed. The value
+    /// is the error of the reader or the writer, unchanged.
+    Io(io::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::WrongIdentity => f.write_str("no identity matched the file"),
+            Error::MalformedAge => f.write_str("malformed age file"),
+            Error::BlobTooLarge => f.write_str("age blob exceeds size limit"),
+            Error::Canceled => Canceled.fmt(f),
+            Error::Io(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// The inner error of a read that the caller cancels.
+///
+/// A reader that checks the cancel token gives [`Canceled::into_io`]. Then
+/// [`open`] gives [`Error::Canceled`] for a cancel in the header, not
+/// [`Error::MalformedAge`]. In the payload, the error goes to the caller
+/// unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Canceled;
+
+impl Canceled {
+    /// Gives the cancel as an [`io::Error`].
+    pub fn into_io(self) -> io::Error {
+        io::Error::other(self)
+    }
+
+    /// Tells if `error` is the cancel of a reader.
+    pub fn is(error: &io::Error) -> bool {
+        error
+            .get_ref()
+            .is_some_and(|inner| inner.downcast_ref::<Canceled>().is_some())
+    }
+}
+
+impl fmt::Display for Canceled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("context canceled")
+    }
+}
+
+impl std::error::Error for Canceled {}
+
+/// Maps an error of [`envelope_age::decrypt`] to a sentinel. The text of the
+/// age error is not kept.
+fn map_decrypt_error(error: DecryptError) -> Error {
+    match error {
+        DecryptError::NoMatch => Error::WrongIdentity,
+        DecryptError::Read(error) if Canceled::is(&error) => Error::Canceled,
+        DecryptError::Header(_)
+        | DecryptError::InvalidStanza(_)
+        | DecryptError::Mac
+        | DecryptError::Read(_) => Error::MalformedAge,
+    }
+}
+
+/// Gives a reader of the plaintext of `src`, decrypted with `identity`.
+///
+/// Success means that the header is authentic under the unwrapped file key.
+/// The reader checks each chunk when it reads it, so success is not a claim
+/// that the payload is intact.
+///
+/// # Errors
+///
+/// [`Error::WrongIdentity`], [`Error::MalformedAge`] or [`Error::Canceled`].
+pub fn open<R: Read>(src: R, identity: &dyn Identity) -> Result<StreamReader<R>, Error> {
+    envelope_age::decrypt(src, identity).map_err(map_decrypt_error)
+}
+
+/// Writes the plaintext of `src` to `dst` and gives the number of plaintext
+/// bytes. The errors include the failures of payload chunks in the copy,
+/// not only the failures of the header.
+///
+/// # Errors
+///
+/// The errors of [`open`], and [`Error::Io`] for a failure of the copy.
+pub fn decrypt<R: Read, W: Write + ?Sized>(
+    dst: &mut W,
+    src: R,
+    identity: &dyn Identity,
+) -> Result<u64, Error> {
+    let mut reader = open(src, identity)?;
+    copy(&mut reader, dst).map_err(Error::Io)
+}
+
+/// Copies `src` to `dst` through one buffer of 64 KiB, and gives the number
+/// of bytes. The buffer is cleared on drop, because it holds plaintext. An
+/// interrupted read is tried again.
+///
+/// # Errors
+///
+/// The first error of a read or a write that is not an interrupt.
+pub fn copy<R: Read + ?Sized, W: Write + ?Sized>(src: &mut R, dst: &mut W) -> io::Result<u64> {
+    let mut buf = Zeroizing::new(vec![0u8; COPY_BUFFER]);
+    let mut total = 0u64;
+    loop {
+        let n = match src.read(&mut buf) {
+            Ok(0) => return Ok(total),
+            Ok(n) => n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        dst.write_all(&buf[..n])?;
+        total += n as u64;
+    }
+}
+
+/// Decrypts a blob in memory with `identity`, for example a manifest.
+///
+/// The cap applies before the header parser runs, so a hostile blob cannot
+/// make a large header buffer. The plaintext comes back only after the full
+/// read succeeds: the reader checks each 64 KiB chunk when it reads it, so
+/// an earlier return would give unauthenticated bytes. The plaintext is
+/// cleared on drop.
+///
+/// # Errors
+///
+/// - [`Error::BlobTooLarge`] for a blob or a plaintext larger than
+///   [`MAX_BYTES`]. A blob over the cap does not reach the identity.
+/// - The errors of [`open`].
+/// - [`Error::Io`] for a payload failure.
+pub fn decrypt_bytes(blob: &[u8], identity: &dyn Identity) -> Result<Zeroizing<Vec<u8>>, Error> {
+    if blob.len() > MAX_BYTES {
+        return Err(Error::BlobTooLarge);
+    }
+    let reader = open(blob, identity)?;
+    // The plaintext is shorter than the blob, so the buffer does not grow.
+    read_capped(reader, blob.len())
+}
+
+/// Reads `reader` to its end with a cap of [`MAX_BYTES`]. The function reads
+/// at most one byte more than the cap. `capacity` is the first size of the
+/// buffer.
+fn read_capped(reader: impl Read, capacity: usize) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let mut plain = Zeroizing::new(Vec::with_capacity(capacity.min(MAX_BYTES + 1)));
+    reader
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut plain)
+        .map_err(Error::Io)?;
+    if plain.len() > MAX_BYTES {
+        return Err(Error::BlobTooLarge);
+    }
+    Ok(plain)
+}
+
+#[cfg(test)]
+mod tests;

@@ -149,7 +149,7 @@ impl IdentityFile {
     ///   and for a long line after an identity line. The error holds no part of
     ///   the line.
     pub fn single(&self) -> Result<Identity, Error> {
-        let mut found: Option<x25519::Identity> = None;
+        let mut found: Option<Box<x25519::Identity>> = None;
         let mut count = 0usize;
         for line in Lines::new(&self.data) {
             let Some(line) = line else {
@@ -175,6 +175,57 @@ impl IdentityFile {
             _ => Err(Error::NotSingleIdentity),
         }
     }
+}
+
+impl IdentityFile {
+    /// Parses each native identity of the file, in file order, for an
+    /// identity set. This is the native part of Go `parseIdentityData`.
+    ///
+    /// The rules are those of `ParseIdentities` of the Go library, after the
+    /// Go pre-scan: the trailing `\r` bytes of a line are removed, an empty
+    /// line and a line that starts with `#` are skipped, and each other line
+    /// must be an identity. A file with only comments gives no identity and
+    /// no error. Each identity records the path of the file.
+    ///
+    /// At this stage the function parses X25519 lines only. The caller
+    /// refuses a bundle, a hybrid line and a plugin line before this call,
+    /// with the error for a feature that is not built yet. This function
+    /// refuses each of them with [`Error::InvalidIdentity`], so that such a
+    /// file never loads as a different set.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::LineTooLong`] for a line of 64 KiB or more, in each place
+    ///   of the file, as the Go pre-scan gives it before the parse.
+    /// - [`Error::InvalidIdentity`] for a line that is not an X25519
+    ///   identity. The error holds no part of the line.
+    pub fn natives(&self) -> Result<Vec<Identity>, Error> {
+        if Lines::new(&self.data).any(|line| line.is_none()) {
+            return Err(Error::LineTooLong);
+        }
+        if self.is_bundle() {
+            return Err(Error::InvalidIdentity);
+        }
+        let mut identities = Vec::new();
+        for line in Lines::new(&self.data).flatten() {
+            let line = trim_end_cr(line);
+            if line.is_empty() || line[0] == b'#' {
+                continue;
+            }
+            let identity = Identity::from_x25519(parse_line(line)?);
+            identities.push(identity.with_source(&self.path));
+        }
+        Ok(identities)
+    }
+}
+
+/// Removes each `\r` at the end of `line`, as Go `strings.TrimRight(line,
+/// "\r")` does.
+fn trim_end_cr(mut line: &[u8]) -> &[u8] {
+    while let Some(rest) = line.strip_suffix(b"\r") {
+        line = rest;
+    }
+    line
 }
 
 /// Gives the kind of one line from its prefix.
@@ -212,9 +263,11 @@ fn trim_start_space(line: &[u8]) -> &[u8] {
     &line[at..]
 }
 
-/// Parses one identity line. Each failure is [`Error::InvalidIdentity`],
-/// because the text of the parser of `envelope-age` is not an Envelope text.
-fn parse_line(line: &[u8]) -> Result<x25519::Identity, Error> {
+/// Parses one identity line into a box, so that a later move of the
+/// identity does not copy the scalar. Each failure is
+/// [`Error::InvalidIdentity`], because the text of the parser of
+/// `envelope-age` is not an Envelope text.
+fn parse_line(line: &[u8]) -> Result<Box<x25519::Identity>, Error> {
     let line = std::str::from_utf8(line).map_err(|_| Error::InvalidIdentity)?;
     if !line
         .strip_prefix(X25519_HRP)
@@ -223,6 +276,7 @@ fn parse_line(line: &[u8]) -> Result<x25519::Identity, Error> {
         return Err(Error::InvalidIdentity);
     }
     line.parse::<x25519::Identity>()
+        .map(Box::new)
         .map_err(|_| Error::InvalidIdentity)
 }
 

@@ -6,7 +6,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use envelope_age::{KeyError, x25519};
 use envelope_filetxn::{self as filetxn, OsError, Txn};
@@ -14,19 +14,38 @@ use zeroize::Zeroizing;
 
 use crate::error::Error;
 use crate::identity_file::IdentityFile;
+use crate::mac::{self, MacKey};
 
 /// The mode of a new identity file.
 const IDENTITY_MODE: u32 = 0o600;
 
-/// One X25519 identity. The identity is a secret: it has no `Clone`, its
+/// One native identity. The identity is a secret: it has no `Clone`, its
 /// `Debug` output shows no key byte, and its scalar is cleared on drop.
+///
+/// At this stage each identity that a file gives is an X25519 identity.
 ///
 /// ```compile_fail
 /// fn needs_clone<T: Clone>() {}
 /// needs_clone::<envelope_key::Identity>();
 /// ```
 pub struct Identity {
-    x25519: x25519::Identity,
+    key: Key,
+    /// The `-identity` path that gave the identity, for diagnoses. It is
+    /// never key material.
+    source: Option<PathBuf>,
+}
+
+/// The key of an identity.
+///
+/// The X25519 identity is in a box from its construction. Thus a move of an
+/// [`Identity`], for example when a `Vec` grows, copies only the pointer and
+/// leaves no copy of the scalar in freed memory.
+enum Key {
+    X25519(Box<x25519::Identity>),
+    /// A native identity with no X25519 scalar: a test double of
+    /// [`envelope_age::Identity`].
+    #[cfg(test)]
+    Double(Box<dyn envelope_age::Identity>),
 }
 
 impl fmt::Debug for Identity {
@@ -36,8 +55,77 @@ impl fmt::Debug for Identity {
 }
 
 impl Identity {
-    pub(crate) fn from_x25519(x25519: x25519::Identity) -> Identity {
-        Identity { x25519 }
+    pub(crate) fn from_x25519(x25519: Box<x25519::Identity>) -> Identity {
+        Identity {
+            key: Key::X25519(x25519),
+            source: None,
+        }
+    }
+
+    /// Records the path that gave the identity.
+    pub(crate) fn with_source(mut self, path: &Path) -> Identity {
+        self.source = Some(path.to_path_buf());
+        self
+    }
+
+    /// Makes a native identity from a test double. It has no scalar and no
+    /// source.
+    #[cfg(test)]
+    pub(crate) fn from_double(double: impl envelope_age::Identity + 'static) -> Identity {
+        Identity {
+            key: Key::Double(Box::new(double)),
+            source: None,
+        }
+    }
+
+    /// The `-identity` path that gave the identity, or `None` for an
+    /// identity that no file gave.
+    pub fn source(&self) -> Option<&Path> {
+        self.source.as_deref()
+    }
+
+    /// Tells if the identity has an X25519 scalar, and thus a v1 manifest MAC
+    /// key. Go `HasScalar`.
+    pub fn has_scalar(&self) -> bool {
+        match &self.key {
+            Key::X25519(_) => true,
+            #[cfg(test)]
+            Key::Double(_) => false,
+        }
+    }
+
+    /// Gives a new v1 manifest MAC key: HKDF-SHA256 of the X25519 scalar,
+    /// with the Go salt and info. Go `ManifestMACKey`.
+    ///
+    /// # Errors
+    ///
+    /// Gives [`Error::NoScalar`] if the identity has no X25519 scalar. The
+    /// function never derives a key from zeros.
+    pub fn manifest_mac_key(&self) -> Result<MacKey, Error> {
+        match &self.key {
+            Key::X25519(x25519) => Ok(mac::derive_scalar_mac_key(x25519.scalar())),
+            #[cfg(test)]
+            Key::Double(_) => Err(Error::NoScalar),
+        }
+    }
+
+    /// The identity for one call of `envelope_age::decrypt`.
+    pub(crate) fn age(&self) -> &dyn envelope_age::Identity {
+        match &self.key {
+            Key::X25519(x25519) => x25519.as_ref(),
+            #[cfg(test)]
+            Key::Double(double) => double.as_ref(),
+        }
+    }
+
+    /// The address of the boxed key, for the tests that prove that a move
+    /// of the identity does not move the scalar.
+    #[cfg(test)]
+    pub(crate) fn key_address(&self) -> usize {
+        match &self.key {
+            Key::X25519(x25519) => std::ptr::from_ref::<x25519::Identity>(x25519.as_ref()).addr(),
+            Key::Double(double) => std::ptr::from_ref(double.as_ref()).cast::<u8>().addr(),
+        }
     }
 
     /// Makes a new X25519 identity from the random source of the system.
@@ -46,14 +134,7 @@ impl Identity {
     ///
     /// Gives [`Error::Random`] if the random source fails.
     pub fn generate() -> Result<Identity, Error> {
-        let x25519 = x25519::Identity::generate().map_err(|e| match e {
-            KeyError::Random(_) => Error::Random(e),
-            // generate gives no other error. A parse text is never shown.
-            KeyError::MalformedRecipient(_) | KeyError::MalformedSecretKey(_) => {
-                Error::InvalidIdentity
-            }
-        })?;
-        Ok(Identity::from_x25519(x25519))
+        Ok(Identity::from_x25519(generate_x25519()?))
     }
 
     /// Gives the `age1` recipient string of the identity, as Go
@@ -61,22 +142,40 @@ impl Identity {
     ///
     /// # Errors
     ///
-    /// An X25519 identity always has a recipient. The error is for the kinds
-    /// of identity that later phases add, as in Go: a plugin identity has no
-    /// local recipient.
+    /// An X25519 identity always has a recipient. Gives
+    /// [`Error::NoNativeRecipient`] for a native identity with no recipient
+    /// string. A later phase adds the plugin case, as in Go.
     pub fn recipient_string(&self) -> Result<String, Error> {
-        Ok(self.x25519.to_recipient().to_string())
+        match &self.key {
+            Key::X25519(x25519) => Ok(x25519.to_recipient().to_string()),
+            #[cfg(test)]
+            Key::Double(_) => Err(Error::NoNativeRecipient),
+        }
     }
+}
 
-    /// Gives the content of a new identity file: the identity line and a
-    /// newline. The value is cleared on drop.
-    fn file_content(&self) -> Zeroizing<Vec<u8>> {
-        let line = self.x25519.to_identity_string();
-        let mut data = Zeroizing::new(Vec::with_capacity(line.len() + 1));
-        data.extend_from_slice(line.as_bytes());
-        data.push(b'\n');
-        data
-    }
+/// Makes a new X25519 identity from the random source of the system, in a
+/// box.
+fn generate_x25519() -> Result<Box<x25519::Identity>, Error> {
+    x25519::Identity::generate()
+        .map(Box::new)
+        .map_err(|e| match e {
+            KeyError::Random(_) => Error::Random(e),
+            // generate gives no other error. A parse text is never shown.
+            KeyError::MalformedRecipient(_) | KeyError::MalformedSecretKey(_) => {
+                Error::InvalidIdentity
+            }
+        })
+}
+
+/// Gives the content of a new identity file: the identity line and a
+/// newline. The value is cleared on drop.
+fn file_content(x25519: &x25519::Identity) -> Zeroizing<Vec<u8>> {
+    let line = x25519.to_identity_string();
+    let mut data = Zeroizing::new(Vec::with_capacity(line.len() + 1));
+    data.extend_from_slice(line.as_bytes());
+    data.push(b'\n');
+    data
 }
 
 /// Generates an identity and writes it to a new file at `path` with mode
@@ -127,9 +226,9 @@ impl Default for Seams {
 }
 
 fn create_with(path: &Path, seams: Seams) -> Result<Identity, Error> {
-    let identity = Identity::generate()?;
-    write_new_0600(path, &identity.file_content(), seams)?;
-    Ok(identity)
+    let x25519 = generate_x25519()?;
+    write_new_0600(path, &file_content(&x25519), seams)?;
+    Ok(Identity::from_x25519(x25519))
 }
 
 /// The durability sequence of `keygen`: create with `O_EXCL` and mode 0600,

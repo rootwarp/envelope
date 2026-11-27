@@ -10,5 +10,14 @@ publish.workspace = true
 
 [dependencies]
 envelope-age = { path = "../envelope-age" }
+envelope-crypt = { path = "../envelope-crypt" }
 envelope-filetxn = { path = "../envelope-filetxn" }
+# The v1 manifest MAC key: HKDF-SHA256 of the X25519 scalar.
+hkdf.workspace = true
+sha2.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+# The tests open the Go-written manifests through envelope_manifest::open.
+# D8 limits the normal dependencies only. A test edge is not in the binary.
+envelope-manifest = { path = "../envelope-manifest" }
