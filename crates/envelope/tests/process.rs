@@ -1,0 +1,177 @@
+//! Process tests: the built binary, its streams and its exit codes.
+
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
+use std::process::{Output, Stdio};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The signal number of SIGPIPE on Linux and on macOS.
+const SIGPIPE: i32 = 13;
+
+/// A synthetic argument: never a path and never a usage substring.
+const USAGE_MARK: &str = "MARKERxyzzy";
+
+#[expect(
+    clippy::disallowed_types,
+    reason = "a process test runs the built binary"
+)]
+fn envelope(args: &[&str]) -> Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_envelope"))
+        .args(args)
+        .output()
+        .expect("run the envelope binary")
+}
+
+#[test]
+fn test_binary_with_no_argument_gives_usage_and_exit_code_2() {
+    let out = envelope(&[]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert_eq!(out.stderr, b"envelope -version\n");
+}
+
+#[test]
+fn test_binary_version_gives_exit_code_0() {
+    let out = envelope(&["-version"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(
+        out.stdout.starts_with(b"envelope 0.2.0-dev\n"),
+        "{:?}",
+        out.stdout
+    );
+    assert!(out.stderr.is_empty());
+}
+
+// Ported from cmd/envelope/streams_test.go: the "unknown command" case. The
+// other cases need split and help.
+#[test]
+fn test_subprocess_streams_match_run() {
+    let cases: &[(&str, &[&str])] = &[
+        ("unknown command", &[USAGE_MARK]),
+        ("bare", &[]),
+        ("version", &["-version"]),
+    ];
+    for (name, args) in cases {
+        let child = envelope(args);
+        let os_args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let code = envelope::run(&os_args, &mut stdout, &mut stderr, Arc::default());
+
+        assert_eq!(child.status.code(), Some(code), "{name}: exit");
+        assert_eq!(child.stdout, stdout, "{name}: stdout");
+        assert_eq!(child.stderr, stderr, "{name}: stderr");
+        let mark = USAGE_MARK.as_bytes();
+        assert!(
+            !child.stdout.windows(mark.len()).any(|w| w == mark)
+                && !child.stderr.windows(mark.len()).any(|w| w == mark),
+            "{name}: marker in child streams"
+        );
+    }
+}
+
+#[expect(
+    clippy::disallowed_types,
+    reason = "a process test runs the built binary"
+)]
+fn envelope_with_stdout(args: &[&str], stdout: Stdio) -> Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_envelope"))
+        .args(args)
+        .stdout(stdout)
+        .output()
+        .expect("run the envelope binary")
+}
+
+#[expect(
+    clippy::disallowed_types,
+    reason = "a process test runs the built binary in a shell"
+)]
+fn shell(script: &str, stdout: Stdio) -> Output {
+    std::process::Command::new("/bin/sh")
+        .args(["-c", script, "sh", env!("CARGO_BIN_EXE_envelope")])
+        .stdout(stdout)
+        .output()
+        .expect("run the shell")
+}
+
+// Ported from cmd/envelope/stdout_test.go. SIGXFSZ must not stop the
+// process, so the write gives EFBIG and the run gives exit code 1.
+#[test]
+fn test_version_under_file_size_limit_exits_failure() {
+    let dir = private_dir("envelope-fsize");
+    let out_path = dir.join("version.txt");
+    let out = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&out_path)
+        .expect("create the stdout file");
+    let child = shell("ulimit -f 0; exec \"$1\" -version", Stdio::from(out));
+    let size = fs::metadata(&out_path).map(|m| m.len());
+    // The cleanup comes before the assertions, so a failure leaves no file.
+    fs::remove_dir_all(&dir).expect("remove the private directory");
+
+    assert_eq!(
+        child.status.code(),
+        Some(1),
+        "status {:?}, stderr {:?}",
+        child.status,
+        String::from_utf8_lossy(&child.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&child.stderr);
+    assert!(
+        stderr.contains("write /dev/stdout: file too large"),
+        "stderr = {stderr:?}, want write /dev/stdout: file too large"
+    );
+    assert_eq!(size.expect("stat the stdout file"), 0, "stdout file size");
+}
+
+/// Makes a new directory with a name that no other process can know first.
+/// `create_dir` refuses a path that exists, also a planted symbolic link, so
+/// the test never writes through a path that it did not make.
+fn private_dir(prefix: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
+    fs::create_dir(&dir).expect("create a new private directory");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
+        .expect("make the directory private");
+    dir
+}
+
+// A stdout that cannot take a write (fd 1 is open read-only) gives exit code 1
+// and the text of the Go binary. Rust std hides EBADF on its own stdout.
+#[test]
+fn test_read_only_stdout_exits_failure() {
+    let read_only = File::open("/dev/null").expect("open /dev/null");
+    let child = envelope_with_stdout(&["-version"], Stdio::from(read_only));
+    assert_eq!(child.status.code(), Some(1), "{:?}", child.status);
+    assert_eq!(child.stderr, b"write /dev/stdout: bad file descriptor\n");
+}
+
+// A closed fd 1 is opened on /dev/null at the start of the process, by the Go
+// runtime and by the Rust runtime. Thus, the run succeeds.
+#[test]
+fn test_closed_stdout_exits_ok() {
+    let child = shell("exec \"$1\" -version >&-", Stdio::null());
+    assert_eq!(child.status.code(), Some(0), "{:?}", child.status);
+    assert!(child.stderr.is_empty());
+}
+
+// A pipe with no reader stops the process with SIGPIPE and an empty stderr,
+// as the Go runtime does for a write to fd 1.
+#[test]
+fn test_broken_pipe_on_stdout_stops_with_sigpipe() {
+    let (reader, writer) = std::io::pipe().expect("make a pipe");
+    drop(reader);
+    let child = envelope_with_stdout(&["-version"], Stdio::from(writer));
+    assert_eq!(child.status.signal(), Some(SIGPIPE), "{:?}", child.status);
+    assert!(
+        child.stderr.is_empty(),
+        "stderr {:?}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+}

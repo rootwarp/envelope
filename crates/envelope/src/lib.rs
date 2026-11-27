@@ -1,1 +1,133 @@
 //! The library of the `envelope` binary: the parser, the commands, the help and the completion.
+//!
+//! [`run`] is the full command. `main` builds the cancellation token, registers
+//! the signal handlers and calls [`run`] with the process streams. Tests call
+//! [`run`] in the process with buffers, and [`run_with`] with a test table.
+//!
+//! The exit codes are 0 (success), 1 (failure) and 2 (usage).
+
+// Only main names the process streams (I-14). A print macro writes to them.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
+use std::ffi::OsString;
+use std::io::Write;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+mod app;
+mod errno;
+mod error;
+mod isprint;
+#[cfg(test)]
+mod lockfile;
+mod parser;
+mod process;
+mod sticky;
+mod strconv;
+mod suggest;
+mod usage;
+mod version;
+
+pub use app::{Action, Command, Handler, Io};
+pub use error::{Error, UsageFailed};
+pub use parser::{Flag, FlagKind, Invocation};
+pub use process::ProcessStdout;
+pub use sticky::StickyWriter;
+
+/// Runs the command line `args` (without the program name) and gives the exit
+/// code. The function writes only to `stdout` and `stderr`.
+pub fn run(
+    args: &[OsString],
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+    cancel: Arc<AtomicBool>,
+) -> i32 {
+    run_with(app::COMMANDS, args, stdout, stderr, cancel)
+}
+
+/// Runs `args` against the command table `commands`. [`run`] calls it with the
+/// table of the binary, and tests call it with a test table.
+///
+/// A write error on stdout gives exit code 1, also if the command does not
+/// look at the error, because stdout is a [`StickyWriter`].
+pub fn run_with(
+    commands: &[Command],
+    args: &[OsString],
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+    cancel: Arc<AtomicBool>,
+) -> i32 {
+    let mut stdout = StickyWriter::new(stdout);
+    let result = run_err(
+        commands,
+        args,
+        &mut Io {
+            stdout: &mut stdout,
+            stderr,
+            cancel: &cancel,
+        },
+    );
+    // The error of the command comes first. If it is a stdout error, the
+    // sticky writer has the same error, and it is printed one time.
+    let result = result.and_then(|()| stdout.finish().map_err(Error::Stdout));
+    error::exit_code(result, stderr)
+}
+
+/// The run before the mapping to an exit code.
+fn run_err(commands: &[Command], args: &[OsString], io: &mut Io<'_>) -> Result<(), Error> {
+    // -version is a flag, not a command. It is a branch before the dispatch.
+    if version::is_version_arg(args) {
+        return version::print_version(io.stdout);
+    }
+    app::dispatch(commands, args, io)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::*;
+
+    /// A writer that refuses each write with the text of Go `io.ErrClosedPipe`.
+    struct ClosedPipe;
+
+    impl Write for ClosedPipe {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "io: read/write on closed pipe",
+            ))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // Ported from cmd/envelope/stdout_test.go.
+    #[test]
+    fn test_write_version_reports_stdout_failure() {
+        let cancel = Arc::default();
+        let mut stderr = Vec::new();
+        let result = run_err(
+            app::COMMANDS,
+            &[OsString::from("-version")],
+            &mut Io {
+                stdout: &mut ClosedPipe,
+                stderr: &mut stderr,
+                cancel: &cancel,
+            },
+        );
+        let Err(error) = result else {
+            panic!("stdout failure ignored");
+        };
+        assert!(
+            matches!(&error, Error::Stdout(e) if e.kind() == io::ErrorKind::BrokenPipe),
+            "stdout failure ignored: {error:?}"
+        );
+        assert!(
+            !error.to_string().contains("envelope "),
+            "write error carries version text: {error}"
+        );
+    }
+}

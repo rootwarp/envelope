@@ -103,13 +103,26 @@ envelope restore -identity identity.txt -in /mnt/a -in /mnt/b -in /mnt/c -out se
 
 ## Rust port (in progress)
 
-A Rust port of Envelope is in `crates/`. The Rust binary does not run a command
-yet. The Go binary above is the binary to use.
+A Rust port of Envelope is in `crates/`. The Go binary above is the binary to
+use. The Rust binary parses the command line with the rules of the Go binary
+and has the same exit codes: 0 (success), 1 (failure) and 2 (usage).
 
-`rust-toolchain.toml` pins the toolchain. To build the Rust workspace, run:
+The Rust binary has these commands:
+
+| Command | What it does |
+|---|---|
+| `envelope -version` | Prints `envelope 0.2.0-dev` and the version of each primitive crate in `Cargo.lock`. |
+
+With no argument, or with an unknown command, the Rust binary prints the usage
+text on stderr and exits with code 2. Each phase of the port adds its commands
+to this table.
+
+`rust-toolchain.toml` pins the toolchain. To build the Rust workspace and run
+the Rust binary, run:
 
 ```sh
 cargo build --workspace --locked
+cargo run -p envelope -- -version
 ```
 
 `make ci` runs the Go checks and then the Rust checks. The Rust checks are

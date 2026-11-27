@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0-dev"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -12,6 +12,8 @@ publish = false
 
 [workspace.dependencies]
 serde_json = "1.0.149"
+# The flag module only. The default features add a channel and an iterator.
+signal-hook = { version = "0.4.6", default-features = false }
 
 # Only the crates that opt in with `[lints] workspace = true` get these lints:
 # envelope-age, envelope-erasure and envelope-manifest.
