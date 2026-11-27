@@ -7,6 +7,12 @@
 //! `AGE-SECRET-KEY-`. Each parser compares the human-readable part with its
 //! case, as the Go parsers do. Thus a lowercase identity string and an
 //! uppercase recipient string are refused.
+//!
+//! The identity unwraps the file key from an `X25519` stanza. The stanza has
+//! one argument, the ephemeral share, and a 32-byte body. The wrap key is
+//! HKDF-SHA256 of the shared secret with the salt `share ‖ recipient` and the
+//! info `age-encryption.org/v1/X25519`. The body is the file key, sealed
+//! with ChaCha20-Poly1305 and the zero nonce.
 
 use core::fmt;
 use core::str::FromStr;
@@ -16,10 +22,18 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::bech;
-use crate::error::KeyError;
+use crate::error::{InvalidStanza, KeyError, UnwrapError};
+use crate::format::{self, Stanza};
+use crate::primitives::{self, FileKey};
 
 /// The length of a scalar and of a public key.
 const KEY_LEN: usize = 32;
+
+/// The type of an X25519 stanza.
+const STANZA_TAG: &str = "X25519";
+
+/// The HKDF info of the wrap key.
+const WRAP_INFO: &[u8] = b"age-encryption.org/v1/X25519";
 
 /// The human-readable part of a recipient string.
 const RECIPIENT_HRP: Hrp = Hrp::parse_unchecked("age");
@@ -152,6 +166,57 @@ impl Identity {
     }
 }
 
+impl Identity {
+    /// Unwraps the file key from one stanza, as `X25519Identity.unwrap` of
+    /// Go does, with its checks in the same sequence.
+    fn unwrap_stanza(&self, stanza: &Stanza) -> Result<FileKey, UnwrapError> {
+        if stanza.tag != STANZA_TAG {
+            return Err(UnwrapError::NoMatch);
+        }
+        let invalid = UnwrapError::Invalid;
+        let [share] = stanza.args.as_slice() else {
+            return Err(invalid(InvalidStanza::ArgumentCount));
+        };
+        let share =
+            format::decode(share.as_bytes()).ok_or(invalid(InvalidStanza::ShareEncoding))?;
+        let share =
+            <[u8; KEY_LEN]>::try_from(share).map_err(|_| invalid(InvalidStanza::ShareLength))?;
+        let shared = self.secret.diffie_hellman(&PublicKey::from(share));
+        // A low-order share gives the all-zero shared secret. Then the wrap
+        // key does not depend on the identity.
+        if !shared.was_contributory() {
+            return Err(invalid(InvalidStanza::LowOrderShare));
+        }
+        let mut salt = [0u8; 2 * KEY_LEN];
+        salt[..KEY_LEN].copy_from_slice(&share);
+        salt[KEY_LEN..].copy_from_slice(self.public.as_bytes());
+        let key = primitives::hkdf_sha256(Some(&salt), shared.as_bytes(), WRAP_INFO);
+        primitives::open_file_key(&key, &stanza.body)
+    }
+}
+
+impl crate::Identity for Identity {
+    /// Gives the file key of the first X25519 stanza that this identity
+    /// opens. A stanza of a different type, and a stanza that the identity
+    /// cannot open, give no error: the identity tries the next stanza.
+    ///
+    /// # Errors
+    ///
+    /// Gives [`UnwrapError::NoMatch`] if the identity opens no stanza. Gives
+    /// [`UnwrapError::Invalid`] for the first X25519 stanza with a wrong
+    /// argument count, a share that is not 32 bytes of canonical base64, a
+    /// low-order share, or a body that is not 32 bytes.
+    fn unwrap(&self, stanzas: &[Stanza]) -> Result<FileKey, UnwrapError> {
+        for stanza in stanzas {
+            match self.unwrap_stanza(stanza) {
+                Err(UnwrapError::NoMatch) => {}
+                result => return result,
+            }
+        }
+        Err(UnwrapError::NoMatch)
+    }
+}
+
 impl FromStr for Identity {
     type Err = KeyError;
 
@@ -180,8 +245,10 @@ impl fmt::Debug for Identity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Identity as _;
     use crate::bech::tests::{groups, with_checksum};
     use crate::error::Malformed;
+    use crate::testkit::{other_stanza, wrap_x25519};
 
     /// The scalar of the test identity: the bytes 1 to 32.
     fn test_scalar() -> [u8; KEY_LEN] {
@@ -529,5 +596,164 @@ mod tests {
             assert_eq!(err, KeyError::MalformedRecipient(reason), "{reason:?}");
             assert_holds_no_input(&err, &s, hrp);
         }
+    }
+
+    const FILE_KEY: [u8; 16] = [0x24; 16];
+
+    fn stanza_for(identity: &Identity) -> Stanza {
+        wrap_x25519(&FILE_KEY, identity.public.as_bytes(), [0x77; KEY_LEN])
+    }
+
+    fn unwrap(identity: &Identity, stanzas: &[Stanza]) -> Result<[u8; 16], UnwrapError> {
+        identity.unwrap(stanzas).map(|key| *key.as_bytes())
+    }
+
+    fn other_identity() -> Identity {
+        Identity::from_scalar(&[0x99; KEY_LEN])
+    }
+
+    #[test]
+    fn test_unwrap_own_stanza_gives_the_file_key() {
+        let identity = test_identity();
+        assert_eq!(unwrap(&identity, &[stanza_for(&identity)]), Ok(FILE_KEY));
+    }
+
+    #[test]
+    fn test_unwrap_skips_the_stanzas_of_other_types_and_recipients() {
+        let identity = test_identity();
+        let mut lowercase = stanza_for(&identity);
+        lowercase.tag = "x25519".to_owned();
+        let stanzas = [
+            other_stanza(),
+            lowercase,
+            stanza_for(&other_identity()),
+            stanza_for(&identity),
+        ];
+        assert_eq!(unwrap(&identity, &stanzas), Ok(FILE_KEY));
+        assert_eq!(unwrap(&identity, &stanzas[..3]), Err(UnwrapError::NoMatch));
+        assert_eq!(unwrap(&identity, &[]), Err(UnwrapError::NoMatch));
+    }
+
+    #[test]
+    fn test_unwrap_stanza_of_another_recipient_is_no_match() {
+        let stanza = stanza_for(&other_identity());
+        assert_eq!(
+            unwrap(&test_identity(), &[stanza]),
+            Err(UnwrapError::NoMatch)
+        );
+    }
+
+    /// Gives the reason of the error for a changed stanza of the identity,
+    /// and checks that the error stops the search before a good stanza.
+    fn invalid(change: impl Fn(&mut Stanza)) -> InvalidStanza {
+        let identity = test_identity();
+        let mut stanza = stanza_for(&identity);
+        change(&mut stanza);
+        match unwrap(&identity, &[stanza, stanza_for(&identity)]) {
+            Err(UnwrapError::Invalid(reason)) => reason,
+            other => panic!("want an invalid stanza, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_unwrap_wrong_argument_count_is_invalid() {
+        assert_eq!(invalid(|s| s.args.clear()), InvalidStanza::ArgumentCount);
+        assert_eq!(
+            invalid(|s| s.args.push("extra".to_owned())),
+            InvalidStanza::ArgumentCount
+        );
+    }
+
+    #[test]
+    fn test_unwrap_share_that_is_not_canonical_is_invalid() {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let change = |s: &mut Stanza| {
+            let mut share = s.args[0].clone().into_bytes();
+            // The last of 43 characters holds 2 bits of the key and 4 bits
+            // that must be zero. Make the lowest of them 1.
+            let last = share.last_mut().expect("share");
+            let index = ALPHABET.iter().position(|c| c == last).expect("base64");
+            *last = ALPHABET[index | 1];
+            s.args[0] = String::from_utf8(share).expect("ASCII");
+        };
+        assert_eq!(invalid(change), InvalidStanza::ShareEncoding);
+        assert_eq!(
+            invalid(|s| s.args[0] = "AAA=".to_owned()),
+            InvalidStanza::ShareEncoding
+        );
+    }
+
+    #[test]
+    fn test_unwrap_share_that_is_not_32_bytes_is_invalid() {
+        for len in [0, 31, 33] {
+            assert_eq!(
+                invalid(|s| s.args[0] = format::encode(&vec![9; len])),
+                InvalidStanza::ShareLength,
+                "{len}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_unwrap_low_order_share_is_invalid() {
+        // The zero point, the point 1 of order 4, and a point of order 8.
+        // Each gives the all-zero shared secret.
+        let mut one = [0u8; KEY_LEN];
+        one[0] = 1;
+        let order_8 =
+            crate::testkit::hex("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800");
+        for point in [&[0u8; KEY_LEN][..], &one, &order_8] {
+            assert_eq!(
+                invalid(|s| s.args[0] = format::encode(point)),
+                InvalidStanza::LowOrderShare
+            );
+        }
+        // The low-order check comes before the body check, as in Go.
+        assert_eq!(
+            invalid(|s| {
+                s.args[0] = format::encode(&[0; KEY_LEN]);
+                s.body.pop();
+            }),
+            InvalidStanza::LowOrderShare
+        );
+    }
+
+    #[test]
+    fn test_unwrap_body_that_is_not_32_bytes_is_invalid() {
+        assert_eq!(
+            invalid(|s| {
+                s.body.pop();
+            }),
+            InvalidStanza::BodyLength
+        );
+        assert_eq!(invalid(|s| s.body.push(0)), InvalidStanza::BodyLength);
+        assert_eq!(invalid(|s| s.body.clear()), InvalidStanza::BodyLength);
+    }
+
+    #[test]
+    fn test_unwrap_changed_body_is_no_match() {
+        let identity = test_identity();
+        let mut stanza = stanza_for(&identity);
+        stanza.body[0] ^= 1;
+        assert_eq!(unwrap(&identity, &[stanza]), Err(UnwrapError::NoMatch));
+    }
+
+    #[test]
+    fn test_unwrap_salt_has_the_share_first() {
+        // A stanza with the salt in the other sequence opens with no
+        // identity. Thus the identity puts the share first.
+        let identity = test_identity();
+        let ephemeral = [0x77; KEY_LEN];
+        let share = x25519_dalek::x25519(ephemeral, x25519_dalek::X25519_BASEPOINT_BYTES);
+        let shared = x25519_dalek::x25519(ephemeral, *identity.public.as_bytes());
+        let mut salt = identity.public.as_bytes().to_vec();
+        salt.extend_from_slice(&share);
+        let key = primitives::hkdf_sha256(Some(&salt), &shared, WRAP_INFO);
+        let stanza = Stanza {
+            tag: STANZA_TAG.to_owned(),
+            args: vec![format::encode(&share)],
+            body: crate::testkit::seal(&key, &[0; 12], &FILE_KEY),
+        };
+        assert_eq!(unwrap(&identity, &[stanza]), Err(UnwrapError::NoMatch));
     }
 }

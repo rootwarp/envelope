@@ -1,34 +1,122 @@
 //! The age v1 format of Envelope: X25519, hybrid keys and one HPKE suite.
 //!
-//! The crate will read and write the age v1 format that Envelope uses:
+//! The crate reads and will write the age v1 format that Envelope uses:
 //!
 //! - X25519 recipients and identities, and their bech32 key strings.
 //! - The header, the header MAC and the payload stream.
 //! - Hybrid `mlkem768x25519` recipients and identities, with HPKE base mode
-//!   for one suite.
+//!   for one suite (a later phase).
 //!
 //! The crate writes format code only (AD-2). Each primitive comes from a
-//! crate: `x25519-dalek` for the curve, `bech32` for the checksum of the key
+//! crate: `x25519-dalek` for the curve, `chacha20poly1305` for the AEAD,
+//! `hkdf`, `hmac` and `sha2` for the key derivation and the header MAC,
+//! `base64` for the header encoding, `bech32` for the checksum of the key
 //! strings, and `getrandom` for each random byte (AD-15). Only this crate of
 //! the workspace depends on a cipher, a curve or a KEM crate.
 //!
-//! The crate does not support scrypt, SSH keys, ASCII armor or plugins.
+//! # Decryption
 //!
-//! # Contents
+//! [`decrypt`] reads a binary age v1 file with exactly one [`Identity`]
+//! (AD-3). The caller tries the next identity when the result is
+//! [`DecryptError::NoMatch`]. The reader supports:
 //!
-//! The [`x25519`] module has the X25519 key types and their strings. The
-//! file format comes later.
+//! - The header of the specification, with a strict parser. A stanza of a
+//!   type that the identity does not know is kept and given to the identity.
+//! - X25519 stanzas, with [`x25519::Identity`].
+//! - The header MAC: HMAC-SHA256 with a key from HKDF-SHA256 of the file key
+//!   and the info `header`. The comparison takes the same time for each MAC.
+//! - The payload: a 16-byte nonce, then ChaCha20-Poly1305 chunks of 64 KiB
+//!   with a counter nonce and a last-chunk flag. The payload key is
+//!   HKDF-SHA256 of the file key with the nonce as the salt and the info
+//!   `payload`.
+//!
+//! The reader refuses these forms of the header, as `filippo.io/age` v1.3.1
+//! does ([`HeaderError`]):
+//!
+//! - A version line that is not `age-encryption.org/v1`, also with CRLF.
+//! - A stanza line with no type, an empty argument, or a byte outside the
+//!   range 33 to 126.
+//! - A body that is not canonical base64 with no padding, a body line of
+//!   more than 64 columns, and a full last line with no short line after it.
+//! - A MAC line that is not `---`, one space and the base64 of 32 bytes.
+//! - A header that stops before the MAC line, or a payload with no full
+//!   nonce.
+//!
+//! The reader refuses these headers by design, with the class of the age
+//! specification. The Go library with no passphrase gives a different class:
+//!
+//! - A header with no stanza is a header failure. Go gives no match.
+//! - A header with only an scrypt stanza is a header failure. Go gives no
+//!   match.
+//! - A header with an scrypt stanza and an X25519 stanza for the identity is
+//!   a header failure. Go decrypts the file.
+//!
+//! The specification requires one or more stanzas, and it refuses an scrypt
+//! stanza for a reader with no passphrase. Envelope has no passphrase. No
+//! Go-written set has such a header: `age.Encrypt` refuses a list of no
+//! recipients, the Go binary has no passphrase path, and the random label of
+//! an scrypt recipient stops a mix with other recipients. The file
+//! `known-differences.md` gives the Go and the Rust results of `restore`.
+//!
+//! The crate does not support ASCII armor, scrypt, SSH keys, `age1tag` or
+//! plugins.
+//!
+//! The [`StreamReader`] gives no byte of a chunk before the tag of that
+//! chunk is verified (I-1). It refuses a payload with no last chunk, an
+//! empty last chunk that is not the first chunk, and bytes after the last
+//! chunk ([`PayloadError`]). Like the Go reader, it gives the plaintext of
+//! the last chunk before the error for bytes after that chunk.
+//!
+//! The Go parser has no limit on the length of a stanza line. This parser
+//! also has none, so that it reads each file that Go reads. A hostile file
+//! can thus make the header buffer as large as the file. A caller that reads
+//! an untrusted file limits the size of the file before it calls
+//! [`decrypt`], as the Go code limits a manifest to 1 MiB.
+//!
+//! # Test vectors
+//!
+//! The tests run each C2SP CCTV age vector of `fixtures/vectors/age` that
+//! applies to an X25519 reader. That is the list of 68 vectors in
+//! `fixtures/vectors/README.md`. Each gives the class of its `expect` key.
+//! The tests skip the other 75 vectors for these reasons:
+//!
+//! - 33 vectors `armor_*`: the reader reads no ASCII armor.
+//! - 18 vectors with a hybrid identity: hybrid keys come in a later phase.
+//!   They are `hybrid`, `hybrid_and_x25519`, `hybrid_bad_tag`,
+//!   `hybrid_currupted_enc_mlkem`, `hybrid_currupted_enc_x25519`,
+//!   `hybrid_extra_argument`, `hybrid_grease`, `hybrid_identity`,
+//!   `hybrid_long_file_key`, `hybrid_long_share`, `hybrid_low_order`,
+//!   `hybrid_multiple_recipients`, `hybrid_no_match`,
+//!   `hybrid_not_canonical_body`, `hybrid_not_canonical_enc`,
+//!   `hybrid_short_share`, `hybrid_uppercase` and `hybrid_x25519_arg`.
+//! - 24 vectors `scrypt*` with a passphrase and no X25519 identity: Envelope
+//!   has no passphrase. The vector `scrypt_and_x25519` has an X25519
+//!   identity, and it runs.
 //!
 //! # Secrets
 //!
 //! A type that holds a secret has no `Clone`, and its `Debug` output shows
-//! no content. Its memory is cleared when it is dropped (AD-6). No error
-//! text holds a part of an input string, because an identity string is a
-//! secret (I-17).
+//! no content. Its memory is cleared when it is dropped (AD-6). This applies
+//! to [`FileKey`], to the identities, and to the key and the plaintext
+//! buffer of the [`StreamReader`]. No error text holds a part of an input
+//! string or a line of a header, because an identity string is a secret
+//! (I-17).
 #![forbid(unsafe_code)]
 
 mod bech;
+mod decrypt;
 mod error;
+mod format;
+mod primitives;
+mod stream;
+#[cfg(test)]
+mod testkit;
 pub mod x25519;
 
-pub use error::{KeyError, Malformed};
+pub use decrypt::{Identity, decrypt};
+pub use error::{
+    DecryptError, HeaderError, InvalidStanza, KeyError, Malformed, PayloadError, UnwrapError,
+};
+pub use format::Stanza;
+pub use primitives::FileKey;
+pub use stream::StreamReader;

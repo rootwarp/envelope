@@ -19,8 +19,18 @@ bech32 = { version = "0.12.0", default-features = false }
 getrandom = "0.4.3"
 x25519-dalek = { version = "3.0.0", default-features = false, features = ["static_secrets", "zeroize"] }
 zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
-# The digest of the payload in the acceptance tests of the binary (AD-2).
+# The digest of the payload in the acceptance tests of the binary, and the
+# hash of the key derivation and the header MAC of envelope-age (AD-2).
+# envelope-age adds the zeroize feature in its own manifest.
 sha2 = { version = "0.11.2", default-features = false }
+# The format crates of envelope-age (AD-2): the header base64, the AEAD of the
+# stanzas and of the payload, the key derivation and the header MAC.
+base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["zeroize"] }
+hkdf = "0.13.0"
+hmac = { version = "0.13.0", default-features = false, features = ["zeroize"] }
+# Test only: the zlib body of the compressed age vectors.
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 
 # Only the crates that opt in with `[lints] workspace = true` get these lints:
 # envelope-age, envelope-erasure and envelope-manifest.

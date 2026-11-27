@@ -45,3 +45,37 @@ The Go binary checks the error of `close` after it syncs a new identity
 file. The Rust standard library gives no error of `close`. The Rust binary
 closes the file only after a successful sync, so the data is on the disk
 before the close.
+
+## Age headers with no stanza or with an scrypt stanza
+
+The Rust reader of age files (`envelope-age`) uses the class of the age
+specification for three headers that no Envelope writer makes. The age CLI
+can write the second one (`age -p` gives a header with one scrypt stanza), but
+no Envelope binary reads or writes passphrase files. The Go binary uses the class of `filippo.io/age` v1.3.1 with no
+passphrase. The reviewer of the Rust reader ran `restore` of the Go binary on
+the v1 set of `fixtures/v1-shardset` with a crafted `manifest.age`:
+
+| `manifest.age` header | Go binary | Rust binary |
+|---|---|---|
+| No stanza | `no identity matched the file: <identity>`, exit code 1 | header failure |
+| One scrypt stanza and no other stanza | `no identity matched the file: <identity>`, exit code 1 | header failure |
+| An scrypt stanza and an X25519 stanza for the identity, in each order | the restore succeeds, exit code 0 | header failure |
+
+A header failure is the class of `malformed age file`. The Rust binary gives
+this class the text `malformed age file: manifest.age` and exit code 1 when
+the restore pipeline maps the classes of `envelope-age` to the Go texts.
+
+The reason: the specification requires one or more stanzas, and it refuses
+an scrypt stanza for a reader with no passphrase. Envelope has no passphrase.
+The C2SP vectors `scrypt_and_x25519` and `empty` expect a header failure, and
+the list of vectors in `fixtures/vectors/README.md` uses this rule.
+
+No set that the Go binary wrote has such a header:
+
+- `age.Encrypt` refuses a list of no recipients (`no recipients specified`),
+  so each Go-written header has a stanza.
+- The Go binary has no passphrase path (`internal/key/recipients.go`), so it
+  writes no scrypt stanza.
+- An scrypt recipient of `filippo.io/age` has a random label. `age.Encrypt`
+  refuses recipients with different labels, so no age writer puts an scrypt
+  stanza and an X25519 stanza in one header.

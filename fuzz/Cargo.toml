@@ -1,0 +1,26 @@
+# The fuzz targets of Envelope (architecture section 13). This package is not
+# a member of the root workspace. Run it with cargo-fuzz and a nightly
+# toolchain: README.md gives the commands.
+[package]
+name = "envelope-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+envelope-age = { path = "../crates/envelope-age" }
+libfuzzer-sys = "0.4.13"
+
+# An empty workspace, so that the root workspace does not include this package.
+[workspace]
+
+[[bin]]
+name = "age_header"
+path = "fuzz_targets/age_header.rs"
+test = false
+doc = false
+bench = false
