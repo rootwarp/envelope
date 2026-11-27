@@ -3,6 +3,9 @@
 //! The Go source is `cmd/envelope/recipient.go`.
 
 use std::path::Path;
+use std::sync::Arc;
+
+use envelope_pipeline::{Cancel, Session};
 
 use crate::app::{Action, Command, Io, required_path};
 use crate::error::Error;
@@ -25,7 +28,8 @@ pub(crate) const RECIPIENT: Command = Command {
 /// Prints each recipient of the identity file of `-identity` on one line of
 /// stdout.
 fn recipient(invocation: &Invocation, io: &mut Io<'_>) -> Result<(), Error> {
-    recipient_with(invocation, io, envelope_pipeline::recipient)
+    let session = Session::new(Cancel::new(Arc::clone(io.cancel)));
+    recipient_with(invocation, io, |path| session.recipient(path))
 }
 
 /// Calls `recipients` with the path of `-identity` and prints each recipient
@@ -96,18 +100,21 @@ mod tests {
         assert!(stderr.is_empty());
     }
 
+    /// The error of `recipient` for a path that does not exist.
+    fn missing_error() -> envelope_pipeline::Error {
+        let path = std::env::temp_dir()
+            .join(format!("envelope-recipient-unit-{}", std::process::id()))
+            .join("missing.txt");
+        Session::new(Cancel::default())
+            .recipient(&path)
+            .expect_err("the path does not exist")
+    }
+
     #[test]
     fn test_recipient_gives_the_pipeline_error_and_prints_nothing() {
-        let (result, stdout, stderr) = run(&["-identity", "x"], |_| {
-            Err(envelope_pipeline::Error::NotBuilt("recipient"))
-        });
+        let (result, stdout, stderr) = run(&["-identity", "x"], |_| Err(missing_error()));
         assert!(
-            matches!(
-                result,
-                Err(Error::Pipeline(envelope_pipeline::Error::NotBuilt(
-                    "recipient"
-                )))
-            ),
+            matches!(&result, Err(Error::Pipeline(e)) if e.to_string().ends_with("missing.txt: no such file or directory")),
             "{result:?}"
         );
         assert!(stdout.is_empty() && stderr.is_empty());
@@ -172,25 +179,30 @@ mod tests {
 
     #[test]
     fn test_recipient_handler_calls_the_pipeline() {
+        let dir =
+            std::env::temp_dir().join(format!("envelope-recipient-handler-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create the directory");
+        let path = dir.join("id.txt");
+        Session::new(Cancel::default())
+            .keygen(&path)
+            .expect("keygen");
+        let want = Session::new(Cancel::default())
+            .recipient(&path)
+            .expect("recipient");
         let cancel = Arc::default();
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let result = recipient(
-            &invocation(&["-identity", "x"]),
+            &invocation(&["-identity", path.to_str().expect("UTF-8")]),
             &mut Io {
                 stdout: &mut stdout,
                 stderr: &mut stderr,
                 cancel: &cancel,
             },
         );
-        assert!(
-            matches!(
-                result,
-                Err(Error::Pipeline(envelope_pipeline::Error::NotBuilt(
-                    "recipient"
-                )))
-            ),
-            "{result:?}"
-        );
-        assert!(stdout.is_empty() && stderr.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(stdout, format!("{}\n", want[0]).as_bytes());
+        assert!(stderr.is_empty());
     }
 }

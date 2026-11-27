@@ -15,7 +15,6 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 mod app;
-mod errno;
 mod error;
 mod help;
 mod isprint;
@@ -132,23 +131,27 @@ mod tests {
         )
     }
 
-    // The handlers of keygen and recipient call the pipeline. The stub of
-    // the table (Action::NotBuilt) gives the same text, but another error.
+    // The rows of keygen and recipient call the pipeline, not the stub of the
+    // table (Action::NotBuilt). A path in a missing directory gives the Go
+    // open error of the pipeline and makes no file.
     #[test]
     fn test_keygen_and_recipient_call_the_pipeline() {
-        for (args, command) in [
-            (["keygen", "-out", "x"], "keygen"),
-            (["recipient", "-identity", "x"], "recipient"),
+        let dir = std::env::temp_dir().join(format!("envelope-lib-absent-{}", std::process::id()));
+        assert!(!dir.exists(), "the test directory exists");
+        let path = dir.join("x");
+        let path_text = path.to_str().expect("UTF-8");
+        for args in [
+            ["keygen", "-out", path_text],
+            ["recipient", "-identity", path_text],
         ] {
             let result = run_production(&args);
+            let want = format!("open {path_text}: no such file or directory");
             assert!(
-                matches!(
-                    result,
-                    Err(Error::Pipeline(envelope_pipeline::Error::NotBuilt(name))) if name == command
-                ),
+                matches!(&result, Err(Error::Pipeline(e)) if e.to_string() == want),
                 "{args:?}: {result:?}"
             );
         }
+        assert!(!dir.exists(), "a command made the directory");
     }
 
     // Ported from cmd/envelope/stdout_test.go.

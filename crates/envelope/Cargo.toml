@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+envelope-filetxn = { path = "../envelope-filetxn" }
 envelope-pipeline = { path = "../envelope-pipeline" }
 signal-hook.workspace = true
 

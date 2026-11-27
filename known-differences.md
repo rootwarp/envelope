@@ -38,3 +38,10 @@ The text of a page has these differences:
 The sections, the order of the sections, the indent, the columns, the text of
 each flag and the default value of an integer flag are the same as in the Go
 binary.
+
+## The close of a file
+
+The Go binary checks the error of `close` after it syncs a new identity
+file. The Rust standard library gives no error of `close`. The Rust binary
+closes the file only after a successful sync, so the data is on the disk
+before the close.

@@ -2,11 +2,24 @@
 # Interop harness of the Rust port.
 #
 # Usage: scripts/interop.sh [path/to/rust/envelope]
+#        scripts/interop.sh identity path/to/rust/envelope
 #
 # The script builds the Go binary from this tree as envelope-go and prints
-# its version. The optional argument is the Rust binary. At this stage the
-# script only checks that the Rust binary is an executable file. A later
-# stage runs both binaries in both directions.
+# its version. The optional argument is the Rust binary. Without a stage,
+# the script only checks that the Rust binary is an executable file.
+#
+# The stage identity runs the demo of phase P1 with both binaries:
+#   1. Each binary makes an identity with keygen. The mode is 0600, and
+#      keygen prints nothing.
+#   2. Each binary prints the recipient of each of the two identities. The
+#      two lines for one identity are equal, byte for byte.
+#   3. Each binary refuses a set of bad identity files, the malformed
+#      X25519 identity files of fixtures/malformed, and an existing
+#      keygen -out path. The exit codes and the stderr bytes are equal.
+#   4. The Rust binary gives "<feature> is not built yet" and exit 1 for a
+#      bundle, a hybrid identity and a plugin identity.
+# The script prints recipients and error texts, never an identity line.
+# Each binary runs with stdin from /dev/null, so no run waits for input.
 #
 # ENVELOPE_INTEROP_DIR is the build directory. A relative value resolves
 # from the directory of the caller. The default is bin/ of the repository.
@@ -26,6 +39,12 @@ absolute() {
 	esac
 }
 
+stage=
+if [ "${1:-}" = identity ]; then
+	stage=identity
+	shift
+	[ "$#" -eq 1 ] || usage "interop: the stage identity needs the Rust binary"
+fi
 [ "$#" -le 1 ] || usage "interop: too many arguments"
 
 rust=${1:-}
@@ -48,9 +67,115 @@ go_bin="$out/envelope-go"
 go build -o "$go_bin" ./cmd/envelope
 
 printf 'envelope-go: %s\n' "$go_bin"
-"$go_bin" -version
+"$go_bin" -version </dev/null
 
-if [ -n "$rust" ]; then
-	printf 'rust binary: %s\n' "$rust"
-	printf 'interop: no interop run at this stage\n'
+if [ -z "$rust" ]; then
+	exit 0
 fi
+printf 'rust binary: %s\n' "$rust"
+if [ -z "$stage" ]; then
+	printf 'interop: no interop run at this stage\n'
+	exit 0
+fi
+
+fail() {
+	printf 'interop: %s\n' "$@" >&2
+	exit 1
+}
+
+# The identities are secrets: the work directory is private and is removed
+# at the end.
+repo=$PWD
+work=$(mktemp -d "${TMPDIR:-/tmp}/envelope-interop.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+chmod 700 "$work"
+cd "$work"
+
+# mode prints the permission bits of a file in octal.
+mode() {
+	case "$(uname -s)" in
+	Darwin) stat -f '%Lp' "$1" ;;
+	*) stat -c '%a' "$1" ;;
+	esac
+}
+
+# keygen runs "$1 keygen -out $2" and checks the mode and the empty streams.
+keygen() {
+	"$1" keygen -out "$2" </dev/null >keygen.out 2>keygen.err || fail "keygen failed: $1 -out $2"
+	[ ! -s keygen.out ] && [ ! -s keygen.err ] || fail "keygen printed: $1"
+	[ "$(mode "$2")" = 600 ] || fail "the mode of $2 is $(mode "$2"), not 600"
+	printf '%s keygen -out %s: mode 0600, prints nothing\n' "$(basename "$1")" "$2"
+}
+
+keygen "$rust" rust-id.txt
+keygen "$go_bin" go-id.txt
+
+# The recipient of each identity, from each binary.
+for id in rust-id.txt go-id.txt; do
+	"$rust" recipient -identity "$id" </dev/null >rust.out 2>rust.err || fail "rust recipient failed: $id"
+	"$go_bin" recipient -identity "$id" </dev/null >go.out 2>go.err || fail "go recipient failed: $id"
+	[ ! -s rust.err ] && [ ! -s go.err ] || fail "recipient printed on stderr: $id"
+	cmp -s rust.out go.out || fail "the recipients of $id differ"
+	printf 'recipient -identity %s: both binaries print %s' "$id" "$(cat rust.out)"
+	printf '\n'
+done
+
+# Bad identity files. Each line of the identity is made at run time.
+line=$(head -n 1 rust-id.txt)
+: >bad-empty.txt
+printf '# comment\n\n' >bad-comment.txt
+printf 'garbage\n' >bad-garbage.txt
+printf '%s\n%s\n' "$line" "$line" >bad-two.txt
+printf ' %s\n' "$line" >bad-lead.txt
+printf '%s \n' "$line" >bad-trail.txt
+printf '%s\n' "$line" | tr 'A-Z' 'a-z' >bad-lower.txt
+printf '%s\n' "${line%?}" >bad-short.txt
+head -c $((16 * 1024 * 1024 + 1)) /dev/zero >bad-big.txt
+mkdir bad-dir
+
+# same runs both binaries with the arguments and compares the exit codes and
+# the stderr bytes. stdout must be empty.
+same() {
+	local rc_rust=0 rc_go=0
+	"$rust" "$@" </dev/null >rust.out 2>rust.err || rc_rust=$?
+	"$go_bin" "$@" </dev/null >go.out 2>go.err || rc_go=$?
+	[ "$rc_rust" = "$rc_go" ] || fail "exit $rc_rust (rust) and $rc_go (go): $*"
+	cmp -s rust.err go.err || fail "the stderr differs: $*"
+	[ ! -s rust.out ] && [ ! -s go.out ] || fail "stdout is not empty: $*"
+	printf '%s: exit %s, %s' "$*" "$rc_rust" "$(cat rust.err)"
+	printf '\n'
+}
+
+for bad in bad-empty.txt bad-comment.txt bad-garbage.txt bad-two.txt \
+	bad-lead.txt bad-trail.txt bad-lower.txt bad-short.txt bad-big.txt \
+	bad-dir absent.txt; do
+	same recipient -identity "$bad"
+done
+for fixture in identity-empty/id.txt identity-comment-only/id.txt \
+	identity-garbage/id.txt; do
+	same recipient -identity "$repo/fixtures/malformed/$fixture"
+done
+
+# not_built runs "recipient -identity $1" with the Rust binary. A feature
+# of a later phase gives the stderr line $2, exit 1 and an empty stdout. The
+# Go binary already has the feature, so its output is not compared.
+not_built() {
+	local rc=0
+	"$rust" recipient -identity "$1" </dev/null >rust.out 2>rust.err || rc=$?
+	[ "$rc" = 1 ] || fail "exit $rc, not 1: recipient -identity $1"
+	printf '%s\n' "$2" | cmp -s - rust.err || fail "the stderr is not '$2': $1"
+	[ ! -s rust.out ] || fail "stdout is not empty: $1"
+	printf 'recipient -identity %s: rust exit 1, %s\n' "$1" "$2"
+}
+
+printf '# envelope-bundle: v1\n%s\n' "$line" >bundle-native.txt
+not_built bundle-native.txt 'recipient with a bundle is not built yet'
+not_built "$repo/fixtures/v2-hybrid/bundle.txt" 'recipient with a bundle is not built yet'
+not_built "$repo/fixtures/v2-plugin-and-native/bundle.txt" 'recipient with a bundle is not built yet'
+not_built "$repo/fixtures/v2-hybrid/pq.identity.txt" 'hybrid keys are not built yet'
+not_built "$repo/fixtures/malformed/identity-hybrid-corrupt/pq.identity.txt" 'hybrid keys are not built yet'
+not_built "$repo/fixtures/malformed/identity-plugin-malformed/id.txt" 'plugin identities are not built yet'
+same keygen -out rust-id.txt
+same keygen -out go-id.txt
+same keygen -out nodir/id.txt
+printf 'interop: identity stage passed\n'

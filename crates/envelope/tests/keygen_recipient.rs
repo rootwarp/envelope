@@ -1,17 +1,18 @@
 //! The command surface of `keygen` and `recipient` in the production table:
-//! the usage errors, the help pages and the stub of the pipeline.
+//! the usage errors, the help pages and the flag forms that reach the
+//! pipeline.
 //!
 //! The tests call `run` in the process. Each expected text is the text of the
 //! Go binary, except the layout changes of the help pages that
-//! `known-differences.md` lists. `tests/acceptance.rs` has the acceptance
-//! tests of the two commands, against the built binary.
+//! `known-differences.md` lists. `tests/identity.rs` has the behaviour of the
+//! two commands, and `tests/acceptance.rs` has their acceptance tests against
+//! the built binary.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 const EXIT_OK: i32 = 0;
-const EXIT_FAILURE: i32 = 1;
 const EXIT_USAGE: i32 = 2;
 
 /// A synthetic argument: never a path and never a usage substring, so an echo
@@ -119,22 +120,6 @@ impl Outcome {
         assert!(page.starts_with("NAME:\n"), "{name}: not a page: {page:?}");
         page
     }
-
-    /// Asserts the stub of the pipeline: exit code 1, nothing on stdout, and
-    /// exactly `<command> is not built yet` on stderr.
-    fn assert_not_built(&self, name: &str, command: &str) {
-        assert_eq!(self.code, EXIT_FAILURE, "{name}: {self:?}");
-        assert!(
-            self.stdout.is_empty(),
-            "{name}: stdout {:?}",
-            self.out_text()
-        );
-        assert_eq!(
-            self.err_text(),
-            format!("{command} is not built yet\n"),
-            "{name}"
-        );
-    }
 }
 
 /// Runs the production table.
@@ -149,8 +134,8 @@ fn run(list: &[&str]) -> Outcome {
     }
 }
 
-/// A path in a new directory under the temporary directory. The directory
-/// stays empty, because no test of this file makes a file.
+/// A path in a directory under the temporary directory that no test makes.
+/// The directory stays absent, because the tests that use it make no file.
 fn absent_path(name: &str) -> PathBuf {
     std::env::temp_dir()
         .join(format!("envelope-keygen-recipient-{}", std::process::id()))
@@ -242,24 +227,31 @@ fn test_keygen_and_recipient_usage_errors() {
 }
 
 #[test]
-fn test_keygen_and_recipient_are_not_built_yet() {
-    let path = absent_path("identity.txt");
-    let path = path.to_str().expect("the temporary path is UTF-8");
-    for form in [
-        ["-out", "x"],
-        ["-out=x", "--"],
-        ["--out", "x"],
-        ["--out=x", "--"],
+fn test_keygen_and_recipient_flag_forms_reach_the_pipeline() {
+    let dir = std::env::temp_dir().join(format!(
+        "envelope-keygen-recipient-forms-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create the directory");
+    let path = |name: &str| dir.join(name).to_str().expect("UTF-8").to_owned();
+    let (a, b, c, d) = (path("a.txt"), path("b.txt"), path("c.txt"), path("d.txt"));
+    for list in [
+        vec!["keygen", "-out", &a],
+        vec!["keygen", "--out", &b],
+        vec!["keygen", &format!("-out={c}"), "--"],
+        vec!["keygen", &format!("--out={d}"), "--"],
     ] {
-        let list = [&["keygen"][..], &form].concat();
-        run(&list).assert_not_built(&format!("{list:?}"), "keygen");
+        let out = run(&list);
+        assert_eq!(out.code, EXIT_OK, "{list:?}: {out:?}");
+        assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{list:?}");
     }
-    run(&["keygen", "-out", path]).assert_not_built("keygen -out path", "keygen");
-    assert!(!std::path::Path::new(path).exists(), "the stub made {path}");
-    for form in [["-identity", "x"], ["--identity=x", "--"]] {
-        let list = [&["recipient"][..], &form].concat();
-        run(&list).assert_not_built(&format!("{list:?}"), "recipient");
-    }
+    let first = run(&["recipient", "-identity", &a]);
+    assert_eq!(first.code, EXIT_OK, "{first:?}");
+    assert!(first.out_text().starts_with("age1"), "{first:?}");
+    let second = run(&["recipient", &format!("--identity={a}"), "--"]);
+    assert_eq!(second.stdout, first.stdout);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

@@ -1,0 +1,511 @@
+//! The bytes of one identity file, read with one bounded read, and the parser
+//! of a file identity.
+//!
+//! The Go sources are `internal/key/identityfile.go` and `ParseIdentities` of
+//! `filippo.io/age` v1.3.1.
+
+use std::fmt;
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use envelope_age::x25519;
+use envelope_filetxn::OsError;
+use zeroize::Zeroizing;
+
+use crate::error::Error;
+use crate::identity::Identity;
+
+/// The largest identity file that [`IdentityFile::read`] reads: 16 MiB. This
+/// is the read limit of `ParseIdentities` of the Go library. A smaller limit
+/// would refuse a file that the Go library reads in full.
+pub const IDENTITY_FILE_MAX_BYTES: u64 = 16 << 20;
+
+/// The longest line that the Go line scanner gives, plus one: the default
+/// `bufio.MaxScanTokenSize`. A line of this length or longer stops the scan.
+const MAX_LINE: usize = 64 * 1024;
+
+/// The human-readable part of an X25519 identity line. `ParseIdentities` of
+/// the Go library gives a line to the X25519 parser if the line starts with
+/// this part and the separator `1`. The source does not hold the full prefix
+/// (scripts/check-rust-discipline.sh R2).
+const X25519_HRP: &str = "AGE-SECRET-KEY-";
+
+/// The first part of the header line of an identity bundle, as Go
+/// `bundleHeaderPrefix`.
+const BUNDLE_HEADER_PREFIX: &str = "# envelope-bundle:";
+
+/// The prefix of a hybrid identity line, without the separator.
+const HYBRID_HRP: &str = "AGE-SECRET-KEY-PQ-";
+
+/// The prefix of a plugin identity line, as Go `PluginPrefix`.
+const PLUGIN_PREFIX: &str = "AGE-PLUGIN-";
+
+/// The kind of key that one line of an identity file names, from the prefix
+/// of the line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineKind {
+    /// The line starts with the prefix of an X25519 identity.
+    X25519,
+    /// The line starts with `AGE-SECRET-KEY-PQ-`: a hybrid identity.
+    Hybrid,
+    /// The line starts with `AGE-PLUGIN-`: a plugin identity stub.
+    Plugin,
+    /// Each other line.
+    Other,
+}
+
+/// The bytes of one identity file. The bytes are secret: they are cleared on
+/// drop, and the `Debug` output shows only the path.
+pub struct IdentityFile {
+    path: PathBuf,
+    data: Zeroizing<Vec<u8>>,
+}
+
+impl fmt::Debug for IdentityFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IdentityFile")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+impl IdentityFile {
+    /// Opens `path`, reads its size, and only then reads it, with one buffer
+    /// of that size.
+    ///
+    /// The open comes before the size check, so a missing path gives the Go
+    /// text `open <path>: ...`. A file that is larger than
+    /// [`IDENTITY_FILE_MAX_BYTES`] is refused before the first read. A file
+    /// that grows after the size check is refused after the read, and the
+    /// bytes are cleared.
+    ///
+    /// # Errors
+    ///
+    /// - The error of the open, the stat or a read, with the Go text.
+    /// - [`Error::IdentityTooLarge`] for a file over the limit or a file that
+    ///   grows.
+    pub fn read(path: &Path) -> Result<IdentityFile, Error> {
+        let mut file = File::open(path).map_err(|e| OsError::new("open", path, e))?;
+        let size = file
+            .metadata()
+            .map_err(|e| OsError::new("stat", path, e))?
+            .len();
+        let data = read_bounded(&mut file, size).map_err(|e| match e {
+            ReadError::TooLarge => Error::IdentityTooLarge,
+            ReadError::Io(e) => Error::from(OsError::new("read", path, e)),
+        })?;
+        Ok(IdentityFile {
+            path: path.to_path_buf(),
+            data,
+        })
+    }
+
+    /// The path of the file.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Tells if the bytes start with the header of an identity bundle, as Go
+    /// `IsBundle` does: the first line that is not blank starts with
+    /// `# envelope-bundle:` after its leading white space.
+    pub fn is_bundle(&self) -> bool {
+        for line in Lines::new(&self.data) {
+            let Some(line) = line else {
+                return false;
+            };
+            let line = trim_start_space(line);
+            if line.is_empty() {
+                continue;
+            }
+            return line.starts_with(BUNDLE_HEADER_PREFIX.as_bytes());
+        }
+        false
+    }
+
+    /// Gives the kind of each line that is not empty and not a comment, in
+    /// file order, with the line rules of [`IdentityFile::single`]. The scan
+    /// stops at a line of 64 KiB or more.
+    pub fn line_kinds(&self) -> Vec<LineKind> {
+        Lines::new(&self.data)
+            .map_while(|line| line)
+            .filter(|line| !line.is_empty() && line[0] != b'#')
+            .map(line_kind)
+            .collect()
+    }
+
+    /// Parses the bytes as exactly one X25519 identity, as Go `Single` does.
+    ///
+    /// The rules are those of `ParseIdentities` of the Go library. A line
+    /// ends at `\n`, and one `\r` before it is removed. An empty line and a
+    /// line that starts with `#` are skipped. Each other line must be an
+    /// identity. A line of 64 KiB or more stops the scan.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::NotSingleIdentity`] for a file with no identity line or with
+    ///   more than one identity.
+    /// - [`Error::InvalidIdentity`] for a line that is not an X25519 identity,
+    ///   and for a long line after an identity line. The error holds no part of
+    ///   the line.
+    pub fn single(&self) -> Result<Identity, Error> {
+        let mut found: Option<x25519::Identity> = None;
+        let mut count = 0usize;
+        for line in Lines::new(&self.data) {
+            let Some(line) = line else {
+                // The scan stopped. Go counts the identity lines before the
+                // long line: none gives NotSingleIdentity.
+                return Err(if count == 0 {
+                    Error::NotSingleIdentity
+                } else {
+                    Error::InvalidIdentity
+                });
+            };
+            if line.is_empty() || line[0] == b'#' {
+                continue;
+            }
+            let identity = parse_line(line)?;
+            count += 1;
+            if found.is_none() {
+                found = Some(identity);
+            }
+        }
+        match (found, count) {
+            (Some(identity), 1) => Ok(Identity::from_x25519(identity)),
+            _ => Err(Error::NotSingleIdentity),
+        }
+    }
+}
+
+/// Gives the kind of one line from its prefix.
+fn line_kind(line: &[u8]) -> LineKind {
+    if line.starts_with(HYBRID_HRP.as_bytes()) {
+        LineKind::Hybrid
+    } else if line.starts_with(PLUGIN_PREFIX.as_bytes()) {
+        LineKind::Plugin
+    } else if line
+        .strip_prefix(X25519_HRP.as_bytes())
+        .is_some_and(|rest| rest.starts_with(b"1"))
+    {
+        LineKind::X25519
+    } else {
+        LineKind::Other
+    }
+}
+
+/// Removes the leading white space of `line`, as the left half of Go
+/// `strings.TrimSpace` does. White space is the Unicode `White_Space`
+/// property. A byte that is not UTF-8 stops the trim.
+fn trim_start_space(line: &[u8]) -> &[u8] {
+    let mut at = 0;
+    for chunk in line.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if !c.is_whitespace() {
+                return &line[at..];
+            }
+            at += c.len_utf8();
+        }
+        if !chunk.invalid().is_empty() {
+            return &line[at..];
+        }
+    }
+    &line[at..]
+}
+
+/// Parses one identity line. Each failure is [`Error::InvalidIdentity`],
+/// because the text of the parser of `envelope-age` is not an Envelope text.
+fn parse_line(line: &[u8]) -> Result<x25519::Identity, Error> {
+    let line = std::str::from_utf8(line).map_err(|_| Error::InvalidIdentity)?;
+    if !line
+        .strip_prefix(X25519_HRP)
+        .is_some_and(|rest| rest.starts_with('1'))
+    {
+        return Err(Error::InvalidIdentity);
+    }
+    line.parse::<x25519::Identity>()
+        .map_err(|_| Error::InvalidIdentity)
+}
+
+/// The failure of [`read_bounded`].
+#[derive(Debug)]
+enum ReadError {
+    TooLarge,
+    Io(io::Error),
+}
+
+/// Reads `size` bytes from `reader` into one buffer of that size, and then
+/// reads one more byte to find growth. A size over the limit returns before
+/// the first read. A read that is interrupted is done again, as in Go.
+fn read_bounded(reader: &mut impl Read, size: u64) -> Result<Zeroizing<Vec<u8>>, ReadError> {
+    if size > IDENTITY_FILE_MAX_BYTES {
+        return Err(ReadError::TooLarge);
+    }
+    let len = usize::try_from(size).map_err(|_| ReadError::TooLarge)?;
+    let mut buf = Zeroizing::new(vec![0u8; len]);
+    let mut got = 0;
+    while got < buf.len() {
+        match reader.read(&mut buf[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(ReadError::Io(e)),
+        }
+    }
+    // The extra byte is not in the buffer, so it is cleared on drop here.
+    let mut extra = Zeroizing::new([0u8; 1]);
+    loop {
+        match reader.read(extra.as_mut_slice()) {
+            Ok(0) => break,
+            Ok(_) => return Err(ReadError::TooLarge),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(ReadError::Io(e)),
+        }
+    }
+    buf.truncate(got);
+    Ok(buf)
+}
+
+/// The lines of `bufio.Scanner` with `ScanLines` and the default buffer: each
+/// item is a line without `\n` and without one `\r` before it. `None` is a
+/// line of [`MAX_LINE`] bytes or more. The scan stops after it.
+struct Lines<'a> {
+    rest: Option<&'a [u8]>,
+}
+
+impl<'a> Lines<'a> {
+    fn new(data: &'a [u8]) -> Lines<'a> {
+        Lines { rest: Some(data) }
+    }
+}
+
+impl<'a> Iterator for Lines<'a> {
+    type Item = Option<&'a [u8]>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let rest = self.rest?;
+        if rest.is_empty() {
+            self.rest = None;
+            return None;
+        }
+        let (line, next) = match rest.iter().position(|&b| b == b'\n') {
+            Some(i) => (&rest[..i], Some(&rest[i + 1..])),
+            None => (rest, None),
+        };
+        if line.len() >= MAX_LINE {
+            self.rest = None;
+            return Some(None);
+        }
+        self.rest = next;
+        Some(Some(line.strip_suffix(b"\r").unwrap_or(line)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(data: &[u8]) -> Vec<Option<&[u8]>> {
+        Lines::new(data).collect()
+    }
+
+    #[test]
+    fn test_lines_are_the_go_scan_lines() {
+        assert!(lines(b"").is_empty());
+        assert_eq!(lines(b"\n"), [Some(&b""[..])]);
+        assert_eq!(lines(b"a"), [Some(&b"a"[..])]);
+        assert_eq!(lines(b"a\nb\n"), [Some(&b"a"[..]), Some(&b"b"[..])]);
+        assert_eq!(lines(b"a\r\n\r\n"), [Some(&b"a"[..]), Some(&b""[..])]);
+        // ScanLines drops one \r before the end of a line only.
+        assert_eq!(lines(b"a\r\r\nb\r"), [Some(&b"a\r"[..]), Some(&b"b"[..])]);
+        assert_eq!(lines(b"\r"), [Some(&b""[..])]);
+    }
+
+    #[test]
+    fn test_lines_stop_at_the_go_token_limit() {
+        let just_under = vec![b'x'; MAX_LINE - 1];
+        let mut data = just_under.clone();
+        data.push(b'\n');
+        data.extend_from_slice(&just_under);
+        assert_eq!(lines(&data), [Some(&just_under[..]), Some(&just_under[..])]);
+
+        let mut long = vec![b'x'; MAX_LINE];
+        assert_eq!(lines(&long), [None]);
+        long.extend_from_slice(b"\nnext\n");
+        assert_eq!(lines(&long), [None], "the scan stops at the long line");
+        let mut after = b"a\n".to_vec();
+        after.extend_from_slice(&long);
+        assert_eq!(lines(&after), [Some(&b"a"[..]), None]);
+    }
+
+    /// A reader that fails the test on each read.
+    struct NoRead;
+
+    impl Read for NoRead {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            panic!("a read before the size check");
+        }
+    }
+
+    // TestReadIdentityFileRefusesSparseBeforeRead: the size check comes
+    // before the first read.
+    #[test]
+    fn test_read_bounded_refuses_a_large_size_before_a_read() {
+        for size in [IDENTITY_FILE_MAX_BYTES + 1, 1 << 30, u64::MAX] {
+            assert!(
+                matches!(read_bounded(&mut NoRead, size), Err(ReadError::TooLarge)),
+                "{size}"
+            );
+        }
+    }
+
+    /// A reader that gives its bytes in chunks, with an interrupt before
+    /// each chunk.
+    struct Chunks {
+        data: Vec<u8>,
+        at: usize,
+        interrupt: bool,
+        reads: usize,
+    }
+
+    impl Chunks {
+        fn new(data: &[u8]) -> Chunks {
+            Chunks {
+                data: data.to_vec(),
+                at: 0,
+                interrupt: true,
+                reads: 0,
+            }
+        }
+    }
+
+    impl Read for Chunks {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.reads += 1;
+            self.interrupt = !self.interrupt;
+            if !self.interrupt {
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            let n = buf.len().min(3).min(self.data.len() - self.at);
+            buf[..n].copy_from_slice(&self.data[self.at..self.at + n]);
+            self.at += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn test_read_bounded_reads_in_chunks_and_retries_an_interrupt() {
+        let mut reader = Chunks::new(b"0123456789");
+        let data = read_bounded(&mut reader, 10).expect("read");
+        assert_eq!(data.as_slice(), b"0123456789");
+        assert_eq!(data.capacity(), 10, "one buffer of the stat size");
+    }
+
+    #[test]
+    fn test_read_bounded_gives_a_short_file() {
+        let data = read_bounded(&mut Chunks::new(b"0123"), 10).expect("read");
+        assert_eq!(data.as_slice(), b"0123");
+    }
+
+    // TestReadIdentityFileOverReadReturnsEmptySlice: growth after the stat.
+    #[test]
+    fn test_read_bounded_refuses_growth() {
+        let result = read_bounded(&mut Chunks::new(b"01234"), 4);
+        assert!(matches!(result, Err(ReadError::TooLarge)), "{result:?}");
+        let result = read_bounded(&mut Chunks::new(b"x"), 0);
+        assert!(matches!(result, Err(ReadError::TooLarge)), "{result:?}");
+    }
+
+    /// A reader that fails with `errno` on the read number `at`.
+    struct FailsAt {
+        at: usize,
+        errno: i32,
+    }
+
+    impl Read for FailsAt {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.at == 0 {
+                return Err(io::Error::from_raw_os_error(self.errno));
+            }
+            self.at -= 1;
+            buf[0] = b'x';
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn test_read_bounded_gives_a_read_error() {
+        for (at, size) in [(0, 4), (2, 4), (4, 4)] {
+            let result = read_bounded(&mut FailsAt { at, errno: 5 }, size);
+            assert!(
+                matches!(&result, Err(ReadError::Io(e)) if e.raw_os_error() == Some(5)),
+                "{at}: {result:?}"
+            );
+        }
+    }
+
+    fn file(data: &[u8]) -> IdentityFile {
+        IdentityFile {
+            path: PathBuf::from("id.txt"),
+            data: Zeroizing::new(data.to_vec()),
+        }
+    }
+
+    // Go isBundle: the first line that is not blank, after TrimSpace.
+    #[test]
+    fn test_is_bundle_reads_the_first_line_that_is_not_blank() {
+        for data in [
+            &b"# envelope-bundle: v1\n"[..],
+            b"# envelope-bundle:",
+            b"\n\r\n \t\n  # envelope-bundle: v2\nx\n",
+            "\u{a0}\u{3000}# envelope-bundle: v1\n".as_bytes(),
+        ] {
+            assert!(file(data).is_bundle(), "{data:?}");
+        }
+        for data in [
+            &b""[..],
+            b"\n\n",
+            b"# other\n# envelope-bundle: v1\n",
+            b"#envelope-bundle: v1\n",
+            b"\xff# envelope-bundle: v1\n",
+            b"x# envelope-bundle: v1\n",
+        ] {
+            assert!(!file(data).is_bundle(), "{data:?}");
+        }
+        let mut long = vec![b' '; MAX_LINE];
+        long.extend_from_slice(b"\n# envelope-bundle: v1\n");
+        assert!(!file(&long).is_bundle(), "the scan stops at a long line");
+    }
+
+    #[test]
+    fn test_line_kinds_classify_each_key_line() {
+        // The X25519 prefix is made at run time (check-rust-discipline.sh R2).
+        let data = format!(
+            "# AGE-PLUGIN-X\n\nAGE-SECRET-KEY-PQ-1Q\r\nAGE-PLUGIN-X-1Q\n{X25519_HRP}1Q\n garbage\n{X25519_HRP}X\n"
+        );
+        assert_eq!(
+            file(data.as_bytes()).line_kinds(),
+            [
+                LineKind::Hybrid,
+                LineKind::Plugin,
+                LineKind::X25519,
+                LineKind::Other,
+                LineKind::Other,
+            ]
+        );
+        let mut long = b"AGE-PLUGIN-X-1Q\n".to_vec();
+        long.extend_from_slice(&vec![b'x'; MAX_LINE]);
+        long.extend_from_slice(b"\nAGE-SECRET-KEY-PQ-1Q\n");
+        assert_eq!(file(&long).line_kinds(), [LineKind::Plugin]);
+    }
+
+    #[test]
+    fn test_identity_file_debug_shows_no_content() {
+        let file = IdentityFile {
+            path: PathBuf::from("id.txt"),
+            data: Zeroizing::new(b"MARKER".to_vec()),
+        };
+        let debug = format!("{file:?}");
+        assert_eq!(debug, r#"IdentityFile { path: "id.txt", .. }"#);
+        assert_eq!(file.path(), Path::new("id.txt"));
+    }
+}

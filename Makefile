@@ -1,6 +1,6 @@
 # Pins match .github/workflows/ci.yml (FR-29). Do not float tool tags.
 .PHONY: build test race lint vuln vet ci fmt clean run tidy sigstress \
-	rust-build rust-test rust-lint rust-deny
+	rust-build rust-test rust-lint rust-deny rust-interop
 
 APP_NAME := envelope
 BUILD_DIR := bin
@@ -47,7 +47,7 @@ vuln:
 
 ci: test race vet lint vuln
 	scripts/check-discipline.sh
-	$(MAKE) rust-build rust-test rust-lint rust-deny
+	$(MAKE) rust-build rust-test rust-lint rust-deny rust-interop
 
 # The Rust workspace. rust-toolchain.toml pins the toolchain.
 # CC and CXX are false, so a build script that compiles C fails the build.
@@ -67,6 +67,12 @@ rust-deny:
 		cargo install --locked cargo-deny@$(CARGO_DENY_VERSION)
 	cargo deny check
 	scripts/check-rust-deps.sh
+
+# The demo of phase P1: both binaries make and read file identities, and
+# refuse bad ones with the same exit code and the same stderr.
+rust-interop:
+	cargo build -p envelope --locked
+	scripts/interop.sh identity target/debug/envelope
 
 fmt:
 	gofmt -w .

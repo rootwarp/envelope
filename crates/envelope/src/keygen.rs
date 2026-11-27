@@ -4,6 +4,9 @@
 //! `cmd/envelope/app.go`.
 
 use std::path::Path;
+use std::sync::Arc;
+
+use envelope_pipeline::{Cancel, Session};
 
 use crate::app::{Action, Command, Io, required_path};
 use crate::error::Error;
@@ -24,8 +27,9 @@ pub(crate) const KEYGEN: Command = Command {
 };
 
 /// Makes the identity file of `-out`. On success the command prints nothing.
-fn keygen(invocation: &Invocation, _: &mut Io<'_>) -> Result<(), Error> {
-    keygen_with(invocation, envelope_pipeline::keygen)
+fn keygen(invocation: &Invocation, io: &mut Io<'_>) -> Result<(), Error> {
+    let session = Session::new(Cancel::new(Arc::clone(io.cancel)));
+    keygen_with(invocation, |path| session.keygen(path))
 }
 
 /// Calls `create` with the path of `-out`. The handler gives the pipeline
@@ -66,33 +70,63 @@ mod tests {
 
     #[test]
     fn test_keygen_gives_the_pipeline_error() {
-        let result = keygen_with(&invocation(&["-out", "x"]), |_| {
-            Err(envelope_pipeline::Error::NotBuilt("keygen"))
-        });
+        let dir = ScratchDir::new();
+        let path = dir.0.join("id.txt");
+        std::fs::write(&path, "keep").expect("write");
+        let error = Session::new(Cancel::default())
+            .keygen(&path)
+            .expect_err("the file exists");
+        let result = keygen_with(&invocation(&["-out", "x"]), |_| Err(error));
         assert!(
-            matches!(
-                result,
-                Err(Error::Pipeline(envelope_pipeline::Error::NotBuilt(
-                    "keygen"
-                )))
-            ),
+            matches!(&result, Err(Error::Pipeline(e)) if e.to_string() == "identity file already exists"),
             "{result:?}"
         );
     }
 
+    /// A new empty directory under the temporary directory. Drop removes
+    /// it.
+    struct ScratchDir(PathBuf);
+
+    impl ScratchDir {
+        fn new() -> ScratchDir {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "envelope-keygen-unit-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("create the directory");
+            ScratchDir(path)
+        }
+    }
+
+    impl Drop for ScratchDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
-    fn test_keygen_handler_prints_nothing() {
+    fn test_keygen_handler_makes_the_file_and_prints_nothing() {
+        let dir = ScratchDir::new();
+        let path = dir.0.join("id.txt");
+        let path_text = path.to_str().expect("UTF-8");
         let cancel = Arc::default();
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let result = keygen(
-            &invocation(&["-out", "x"]),
+            &invocation(&["-out", path_text]),
             &mut Io {
                 stdout: &mut stdout,
                 stderr: &mut stderr,
                 cancel: &cancel,
             },
         );
-        assert!(matches!(result, Err(Error::Pipeline(_))), "{result:?}");
+        assert!(result.is_ok(), "{result:?}");
         assert!(stdout.is_empty() && stderr.is_empty());
+        envelope_pipeline::Session::new(Cancel::default())
+            .recipient(&path)
+            .expect("the handler made an identity file");
     }
 }

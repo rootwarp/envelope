@@ -80,6 +80,28 @@ Restore onto local storage. On darwin, Go's `Sync()` is `F_FULLFSYNC` with an
 sequence is then weaker than it looks. macOS extended ACLs are invisible to the
 mode checks Envelope makes.
 
+### Durability on macOS
+
+The Rust binary makes the same sync calls as the Go binary. The evidence:
+
+- Go 1.26.6, `src/internal/poll/fd_fsync_darwin.go`: `File.Sync` calls
+  `fcntl(fd, F_FULLFSYNC)`. If that call gives `ENOTSUP`, it calls
+  `fsync(fd)`. It repeats each call on `EINTR`.
+- Rust 1.99.0, `library/std/src/sys/fs/unix.rs`, lines 1264 to 1285:
+  `File::sync_all` and `File::sync_data` call `fcntl(fd, F_FULLFSYNC)` on
+  Apple targets and `fsync` on Linux. They repeat the call on `EINTR`. They
+  have no fallback for `ENOTSUP`.
+- `envelope_filetxn::sync_file` adds the fallback of Go. On darwin, after
+  `ENOTSUP` from `sync_all`, it calls `fsync` of the C library, again after
+  each `EINTR`. That call is the only unsafe code of the crate. On Linux it
+  is `sync_all`.
+- `keygen` syncs the identity file with `sync_file`. The directory sync
+  also uses `sync_file`, and then ignores `ENOTSUP` and `EINVAL`, as the Go
+  code does.
+
+Thus the warning above is also true for the Rust binary: on SMB and some
+network mounts, a sync that succeeds can be the weaker `fsync`.
+
 ## Commands
 
 ```
@@ -113,8 +135,8 @@ The Rust binary has these commands:
 |---|---|
 | `envelope -version` | Prints `envelope 0.2.0-dev` and the version of each primitive crate in `Cargo.lock`. |
 | `envelope help [command]` | Prints help on stdout. `h`, `-h` and `--help` also print help, at the root and after a command. |
-| `envelope keygen -out identity.txt` | Not built yet. The flags, the usage errors and the help page are those of the Go binary. A valid command line prints `keygen is not built yet` on stderr and exits with code 1. |
-| `envelope recipient -identity identity.txt` | Not built yet. The flags, the usage errors and the help page are those of the Go binary. A valid command line prints `recipient is not built yet` on stderr and exits with code 1. |
+| `envelope keygen -out identity.txt` | Writes one new X25519 identity line with mode 0600 and prints nothing. The file is made with `O_EXCL`, synced, set to mode 0600, and its directory is synced. An existing path gives `identity file already exists` and exit code 1, and the path does not change. |
+| `envelope recipient -identity identity.txt` | Prints the `age1` recipient of a file identity on one line. The file is read one time, with a limit of 16 MiB, and does not change. A bundle gives `recipient with a bundle is not built yet`, a hybrid identity gives `hybrid keys are not built yet`, and a plugin identity gives `plugin identities are not built yet`, each with exit code 1. |
 
 With no argument, or with an unknown command, the Rust binary prints the usage
 text on stderr and exits with code 2. Each phase of the port adds its commands
@@ -130,4 +152,7 @@ cargo run -p envelope -- -version
 ```
 
 `make ci` runs the Go checks and then the Rust checks. The Rust checks are
-`make rust-build`, `make rust-test`, `make rust-lint` and `make rust-deny`.
+`make rust-build`, `make rust-test`, `make rust-lint`, `make rust-deny` and
+`make rust-interop`. `make rust-interop` runs `scripts/interop.sh identity`:
+each binary reads the identities of the other and prints the same recipient,
+and the two binaries refuse bad identity files with the same stderr.

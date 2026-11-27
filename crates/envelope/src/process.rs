@@ -9,7 +9,7 @@
 use std::fmt;
 use std::io::{self, Write};
 
-use crate::errno::ERRNO_TEXTS;
+use envelope_filetxn::errno_text;
 
 /// The path that the Go binary prints for its stdout.
 const STDOUT_PATH: &str = "/dev/stdout";
@@ -59,7 +59,7 @@ struct PathError {
 
 impl fmt::Display for PathError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "write {STDOUT_PATH}: {}", go_errno_text(&self.source))
+        write!(f, "write {STDOUT_PATH}: {}", errno_text(&self.source))
     }
 }
 
@@ -67,20 +67,6 @@ impl std::error::Error for PathError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(&self.source)
     }
-}
-
-/// The text of an OS error as Go `syscall.Errno.Error` gives it: the text of
-/// the Go table for the target, or `errno N` for a number that the table does
-/// not have. An error that is not an OS error keeps its own text.
-fn go_errno_text(error: &io::Error) -> String {
-    let Some(errno) = error.raw_os_error() else {
-        return error.to_string();
-    };
-    usize::try_from(errno)
-        .ok()
-        .and_then(|index| ERRNO_TEXTS.get(index))
-        .filter(|text| !text.is_empty())
-        .map_or_else(|| format!("errno {errno}"), |text| (*text).to_owned())
 }
 
 impl<W: Write> Write for ProcessStdout<W> {

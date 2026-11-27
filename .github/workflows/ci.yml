@@ -69,6 +69,11 @@ jobs:
       - name: Toolchain
         run: rustup toolchain install
 
+      # scripts/interop.sh builds the Go binary for the identity demo.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
       # CC and CXX are false, so a build script that compiles C fails the build.
       - name: Build without a C compiler
         env:
@@ -90,6 +95,9 @@ jobs:
 
       - name: Dependency tree (no age, no reed-solomon-erasure, no C build crate)
         run: scripts/check-rust-deps.sh
+
+      - name: Interop (identity demo of P1)
+        run: scripts/interop.sh identity target/${{ matrix.target }}/debug/envelope
 
       - name: cargo deny
         if: runner.os == 'Linux'

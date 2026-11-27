@@ -34,6 +34,18 @@ impl From<envelope_pipeline::Error> for Error {
     }
 }
 
+impl Error {
+    /// The text of the error, as bytes. The text of a pipeline error can hold
+    /// a path with bytes that are not UTF-8. The Go binary writes these bytes
+    /// as they are.
+    pub(crate) fn render(&self) -> Vec<u8> {
+        match self {
+            Error::Pipeline(error) => error.render(),
+            other => other.to_string().into_bytes(),
+        }
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -169,7 +181,8 @@ pub(crate) fn exit_code(result: Result<(), Error>, stderr: &mut dyn Write) -> i3
         Err(Error::Usage(_)) => EXIT_USAGE,
         Err(error) => {
             // The Go binary does not check this write either.
-            let _ = writeln!(stderr, "{error}");
+            let _ = stderr.write_all(&error.render());
+            let _ = stderr.write_all(b"\n");
             EXIT_FAILURE
         }
     }
@@ -179,6 +192,21 @@ pub(crate) fn exit_code(result: Result<(), Error>, stderr: &mut dyn Write) -> i3
 mod tests {
     use super::*;
     use crate::strconv::parse_int;
+
+    /// The pipeline error of `recipient` for the missing relative path
+    /// `name`. The name has a prefix that no test makes, in a directory that
+    /// does not exist.
+    fn missing_identity(name: &[u8]) -> envelope_pipeline::Error {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        use std::path::Path;
+
+        let path = Path::new(OsStr::from_bytes(name));
+        assert!(!path.exists(), "the test path exists");
+        envelope_pipeline::Session::new(envelope_pipeline::Cancel::default())
+            .recipient(path)
+            .expect_err("the path does not exist")
+    }
 
     fn text(reason: UsageReason) -> Vec<u8> {
         reason.render()
@@ -293,9 +321,15 @@ mod tests {
         assert_eq!(stderr, b"keygen is not built yet\n");
 
         let mut stderr = Vec::new();
-        let pipeline = Error::from(envelope_pipeline::Error::NotBuilt("recipient"));
+        let pipeline = Error::from(missing_identity(b"missing.txt"));
         assert_eq!(exit_code(Err(pipeline), &mut stderr), 1);
-        assert_eq!(stderr, b"recipient is not built yet\n");
+        assert_eq!(stderr, b"open missing.txt: no such file or directory\n");
+
+        // The bytes of a path that are not UTF-8 go to stderr as they are.
+        let mut stderr = Vec::new();
+        let pipeline = Error::from(missing_identity(b"missing\xff.txt"));
+        assert_eq!(exit_code(Err(pipeline), &mut stderr), 1);
+        assert_eq!(stderr, b"open missing\xff.txt: no such file or directory\n");
 
         let mut stderr = Vec::new();
         let broken = io::Error::new(io::ErrorKind::BrokenPipe, "io: read/write on closed pipe");
@@ -321,8 +355,11 @@ mod tests {
         assert_eq!(stdout.to_string(), "full");
         assert!(std::error::Error::source(&stdout).is_some());
         assert!(std::error::Error::source(&usage).is_none());
-        let pipeline = Error::from(envelope_pipeline::Error::NotBuilt("keygen"));
-        assert_eq!(pipeline.to_string(), "keygen is not built yet");
+        let pipeline = Error::from(missing_identity(b"missing.txt"));
+        assert_eq!(
+            pipeline.to_string(),
+            "open missing.txt: no such file or directory"
+        );
         assert!(std::error::Error::source(&pipeline).is_some());
     }
 }

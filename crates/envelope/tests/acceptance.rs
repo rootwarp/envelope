@@ -34,10 +34,26 @@ const KEY_DATA_LEN: usize = 58;
     reason = "an acceptance test runs the built binary"
 )]
 fn envelope(args: &[&Path]) -> Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_envelope"))
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_envelope"))
         .args(args)
+        .stdin(std::process::Stdio::null())
         .output()
-        .expect("run the envelope binary")
+        .expect("run the envelope binary");
+    assert_no_identity_text(&out);
+    out
+}
+
+/// Asserts that no stream of `out` holds the human-readable part of an
+/// identity line, in each case. Each run makes this check before an
+/// assertion can print the streams, so that no test log holds a secret.
+fn assert_no_identity_text(out: &Output) {
+    for stream in [&out.stdout, &out.stderr] {
+        let upper = String::from_utf8_lossy(stream).to_ascii_uppercase();
+        assert!(
+            !upper.contains(IDENTITY_HRP),
+            "a stream holds the identity prefix"
+        );
+    }
 }
 
 /// The HRP of a native identity string.
@@ -99,7 +115,6 @@ fn recipient(path: &Path) -> Output {
 // Demo line 1: keygen makes the identity file with mode 0600 and prints
 // nothing.
 #[test]
-#[ignore = "P1"]
 fn test_keygen_makes_an_identity_file_with_mode_0600() {
     let dir = ScratchDir::new("envelope-acceptance-keygen");
     let path = dir.root().join("id.txt");
@@ -117,7 +132,6 @@ fn test_keygen_makes_an_identity_file_with_mode_0600() {
 // Demo line 2: recipient prints the recipient of a new identity, and only
 // that line.
 #[test]
-#[ignore = "P1"]
 fn test_recipient_prints_the_recipient_of_a_new_identity() {
     let dir = ScratchDir::new("envelope-acceptance-recipient");
     let path = dir.root().join("id.txt");
@@ -132,9 +146,8 @@ fn test_recipient_prints_the_recipient_of_a_new_identity() {
         .strip_suffix('\n')
         .expect("the recipient line ends with a newline");
     assert_key_string(line, RECIPIENT_HRP);
-    assert_eq!(
-        fs::read(&path).expect("read the identity file"),
-        before,
+    assert!(
+        fs::read(&path).expect("read the identity file") == before,
         "recipient changed the identity file"
     );
     assert_eq!(mode(&path), 0o600, "recipient changed the mode");
@@ -163,7 +176,6 @@ fn test_recipient_prints_the_recipient_of_a_new_identity() {
 // binary reads an identity of the Rust binary) needs the Go binary, so
 // scripts/interop.sh runs it.
 #[test]
-#[ignore = "P1"]
 fn test_recipient_of_the_go_identity_is_the_go_line() {
     let data = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/v1-shardset/identity.bech32data");
@@ -183,7 +195,6 @@ fn test_recipient_of_the_go_identity_is_the_go_line() {
 // keygen refuses to overwrite a file: exit code 1, the Go text, and the file
 // does not change.
 #[test]
-#[ignore = "P1"]
 fn test_keygen_refuses_to_overwrite_an_identity() {
     let dir = ScratchDir::new("envelope-acceptance-overwrite");
     let identity = dir.root().join("id.txt");
@@ -199,7 +210,53 @@ fn test_keygen_refuses_to_overwrite_an_identity() {
         assert_eq!(out.status.code(), Some(1), "keygen: {out:?}");
         assert!(out.stdout.is_empty(), "keygen printed on stdout");
         assert_eq!(out.stderr, b"identity file already exists\n");
-        assert_eq!(fs::read(path).expect("read the file"), before);
+        assert!(
+            fs::read(path).expect("read the file") == before,
+            "keygen changed the file"
+        );
         assert_eq!(mode(path), before_mode, "keygen changed the mode");
+    }
+}
+
+/// Runs `keygen -out <path>` in a shell with the umask `mask`. The umask
+/// belongs to the process, so each run has its own.
+#[expect(
+    clippy::disallowed_types,
+    reason = "an acceptance test runs the built binary under a shell umask"
+)]
+fn keygen_with_umask(mask: &str, path: &Path) -> Output {
+    let out = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"umask "$1" && exec "$2" keygen -out "$3""#,
+            "sh",
+            mask,
+        ])
+        .arg(env!("CARGO_BIN_EXE_envelope"))
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run the envelope binary under sh");
+    assert_no_identity_text(&out);
+    out
+}
+
+// TestCreateModeUmask0022 and TestCreateModeUmask0077 of mode_unix_test.go,
+// against the binary. The masks 0277 and 0377 remove bits of 0600 at the
+// open, so only the chmod of the durability sequence gives 0600.
+#[test]
+fn test_keygen_mode_is_0600_under_each_umask() {
+    let dir = ScratchDir::new("envelope-acceptance-umask");
+    for mask in ["0022", "0077", "0277", "0377"] {
+        let path = dir.root().join(format!("id-{mask}.txt"));
+        let out = keygen_with_umask(mask, &path);
+        assert_eq!(out.status.code(), Some(0), "umask {mask}: {out:?}");
+        assert!(
+            out.stdout.is_empty() && out.stderr.is_empty(),
+            "umask {mask}"
+        );
+        assert_eq!(mode(&path), 0o600, "umask {mask}");
+        let out = recipient(&path);
+        assert_eq!(out.status.code(), Some(0), "umask {mask}: {out:?}");
     }
 }

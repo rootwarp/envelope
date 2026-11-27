@@ -4,7 +4,7 @@
 //!
 //! The tables are Go source. The Go licence (BSD-3-Clause) applies to them,
 //! not the MIT licence of this repository. The full text of the Go licence is
-//! in `crates/envelope/src/GO-LICENSE`.
+//! in `crates/envelope-filetxn/src/GO-LICENSE`.
 //!
 //! The index of a text is its errno number, as in the Go array. An empty
 //! text is a number that the Go table does not have. Go gives `errno N` for
@@ -263,6 +263,22 @@ pub(crate) const ERRNO_TEXTS: &[&str] = &[
     "state not recoverable",                             // 131
     "operation not possible due to RF-kill",             // 132
 ];
+
+/// `ENOENT`: the path does not exist. The number is the same on the two
+/// targets.
+pub(crate) const ENOENT: i32 = 2;
+
+/// `EINVAL`: the argument is not valid. The number is the same on the two
+/// targets.
+pub(crate) const EINVAL: i32 = 22;
+
+/// `ENOTSUP`: the operation is not supported.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) const ENOTSUP: i32 = 45;
+
+/// `ENOTSUP`: the operation is not supported. On Linux it is `EOPNOTSUPP`.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) const ENOTSUP: i32 = 95;
 
 #[cfg(not(any(
     all(target_os = "macos", target_arch = "aarch64"),

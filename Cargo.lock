@@ -53,6 +53,7 @@ dependencies = [
 name = "envelope"
 version = "0.2.0-dev"
 dependencies = [
+ "envelope-filetxn",
  "envelope-pipeline",
  "serde_json",
  "signal-hook",
@@ -83,6 +84,11 @@ version = "0.2.0-dev"
 [[package]]
 name = "envelope-key"
 version = "0.2.0-dev"
+dependencies = [
+ "envelope-age",
+ "envelope-filetxn",
+ "zeroize",
+]
 
 [[package]]
 name = "envelope-manifest"
@@ -91,6 +97,9 @@ version = "0.2.0-dev"
 [[package]]
 name = "envelope-pipeline"
 version = "0.2.0-dev"
+dependencies = [
+ "envelope-key",
+]
 
 [[package]]
 name = "errno"

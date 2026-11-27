@@ -7,3 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+
+[dependencies]
+envelope-age = { path = "../envelope-age" }
+envelope-filetxn = { path = "../envelope-filetxn" }
+zeroize.workspace = true
