@@ -33,8 +33,23 @@ hmac = { version = "0.13.0", default-features = false, features = ["zeroize"] }
 subtle = { version = "2.6.1", default-features = false }
 # Test only: the zlib body of the compressed age vectors.
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+# Test only: the oracle of the Reed-Solomon coder. Its output equals the output
+# of the Go coder. The std feature adds parking_lot 0.11, and the tests do not
+# need it. scripts/check-rust-deps.sh (T1) keeps it out of the normal graph.
+reed-solomon-erasure = { version = "6.0.0", default-features = false }
 
 # Only the crates that opt in with `[lints] workspace = true` get these lints:
 # envelope-age, envelope-erasure and envelope-manifest.
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# The matrix test of envelope-erasure compares 32,640 geometries with the
+# oracle. With no optimization, the test needs minutes of CPU time. These
+# settings change only `cargo test` builds. The oracle code is generic, so
+# most of it compiles into the test binary of envelope-erasure. Its field
+# arithmetic compiles in the oracle crate.
+[profile.test.package.envelope-erasure]
+opt-level = 3
+
+[profile.test.package.reed-solomon-erasure]
+opt-level = 3
