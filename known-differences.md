@@ -79,3 +79,35 @@ No set that the Go binary wrote has such a header:
 - An scrypt recipient of `filippo.io/age` has a random label. `age.Encrypt`
   refuses recipients with different labels, so no age writer puts an scrypt
   stanza and an X25519 stanza in one header.
+
+## The JSON reader of the manifest
+
+The Go binary reads the manifest body with `encoding/json`. The Rust binary
+(`envelope-manifest`) reads it with a port of the Go syntax check and of the
+Go decode rules, and it reads each value with `serde_json` (AD-10). The two
+readers use the same rules for these points:
+
+- The text of a syntax error and of a base64 error.
+- The members in the order of the text, and the first error of the text.
+- The key match: the exact name first, then the Go fold of the name. Thus
+  `"K"`, `"MAC"`, the Kelvin sign and the long s match a field, as in Go.
+- A later value of a key replaces the earlier one. `null` keeps a number
+  and clears a byte field and the digest list.
+- A byte field as base64 or as an array of numbers from 0 to 255.
+- The value of an unknown key is not decoded.
+
+The two readers differ for these bodies, and no Envelope binary writes them:
+
+| Manifest body | Go binary | Rust binary |
+|---|---|---|
+| A value of the wrong JSON type, or a number that is not an integer in the range of the field, for example `"k":3.5`, `"k":"3"` or `"version":-1` | `json: cannot unmarshal ...` | `manifest failed shape validation` |
+| A top-level value that is not an object or `null`, for example `[]` | `json: cannot unmarshal ... into Go value of type manifest.Manifest` | `manifest failed shape validation` |
+| `null` inside an array of byte numbers, for example `"mac":[1,null]` | the byte at that position keeps the value that the earlier value of the field left in memory, or 0 | `manifest failed shape validation` |
+
+The reason: the Rust error enum has no variant for each Go type error, and
+the architecture maps these values to the shape error (architecture section
+6). Go decodes an array into the memory of the earlier slice, so the result
+of the last row depends on memory that the Rust reader does not copy. The
+first two rows change only the text of a refusal. The last row makes the
+Rust reader stricter. The Rust binary never opens a body that the Go binary
+refuses. The tests of `crates/envelope-manifest` hold each row.

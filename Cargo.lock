@@ -204,6 +204,14 @@ dependencies = [
 [[package]]
 name = "envelope-manifest"
 version = "0.2.0-dev"
+dependencies = [
+ "base64",
+ "hmac",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "zeroize",
+]
 
 [[package]]
 name = "envelope-pipeline"
