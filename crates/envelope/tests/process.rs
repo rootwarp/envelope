@@ -31,7 +31,7 @@ fn test_binary_with_no_argument_gives_usage_and_exit_code_2() {
     let out = envelope(&[]);
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
-    assert_eq!(out.stderr, b"envelope -version\n");
+    assert_eq!(out.stderr, b"envelope help [command]\nenvelope -version\n");
 }
 
 #[test]
@@ -46,14 +46,49 @@ fn test_binary_version_gives_exit_code_0() {
     assert!(out.stderr.is_empty());
 }
 
-// Ported from cmd/envelope/streams_test.go: the "unknown command" case. The
-// other cases need split and help.
+/// The demo of the walking skeleton: the version, the usage text and help.
+#[test]
+fn test_phase_demo() {
+    let version = envelope(&["-version"]);
+    assert_eq!(version.status.code(), Some(0));
+    assert!(version.stdout.starts_with(b"envelope 0.2.0-dev\n"));
+    assert!(version.stderr.is_empty());
+
+    let bare = envelope(&[]);
+    assert_eq!(bare.status.code(), Some(2));
+    assert!(bare.stdout.is_empty());
+    assert_eq!(bare.stderr, b"envelope help [command]\nenvelope -version\n");
+
+    let help = envelope(&["help"]);
+    assert_eq!(help.status.code(), Some(0));
+    assert!(
+        help.stdout.starts_with(b"NAME:\n   envelope - "),
+        "{:?}",
+        help.stdout
+    );
+    assert!(
+        help.stdout
+            .windows(b"   envelope help [command]\n".len())
+            .any(|w| w == b"   envelope help [command]\n"),
+        "{:?}",
+        help.stdout
+    );
+    assert!(help.stderr.is_empty(), "{:?}", help.stderr);
+}
+
+// Ported from cmd/envelope/streams_test.go: the cases that need no command.
+// The Go case "split -h" is the case "help -h" here, and the case "split
+// missing flags" lands with split.
 #[test]
 fn test_subprocess_streams_match_run() {
     let cases: &[(&str, &[&str])] = &[
         ("unknown command", &[USAGE_MARK]),
         ("bare", &[]),
         ("version", &["-version"]),
+        ("help", &["help"]),
+        ("help -h", &["help", "-h"]),
+        ("-h", &["-h"]),
+        ("help unknown", &["help", USAGE_MARK]),
     ];
     for (name, args) in cases {
         let child = envelope(args);
@@ -174,4 +209,31 @@ fn test_broken_pipe_on_stdout_stops_with_sigpipe() {
         "stderr {:?}",
         String::from_utf8_lossy(&child.stderr)
     );
+}
+
+// Help on a stdout that cannot take a write gives exit code 0 and an empty
+// stderr, as in the Go binary: its help printer discards the write error.
+#[test]
+fn test_help_on_a_read_only_stdout_exits_ok() {
+    for args in [&["help"][..], &["-h"], &["help", "-h"]] {
+        let read_only = File::open("/dev/null").expect("open /dev/null");
+        let child = envelope_with_stdout(args, Stdio::from(read_only));
+        assert_eq!(child.status.code(), Some(0), "{args:?}: {:?}", child.status);
+        assert!(
+            child.stderr.is_empty(),
+            "{args:?}: stderr {:?}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+    }
+}
+
+// Help on a pipe with no reader stops the process with SIGPIPE, as in the Go
+// binary.
+#[test]
+fn test_help_on_a_broken_pipe_stops_with_sigpipe() {
+    let (reader, writer) = std::io::pipe().expect("make a pipe");
+    drop(reader);
+    let child = envelope_with_stdout(&["help"], Stdio::from(writer));
+    assert_eq!(child.status.signal(), Some(SIGPIPE), "{:?}", child.status);
+    assert!(child.stderr.is_empty());
 }

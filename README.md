@@ -112,10 +112,12 @@ The Rust binary has these commands:
 | Command | What it does |
 |---|---|
 | `envelope -version` | Prints `envelope 0.2.0-dev` and the version of each primitive crate in `Cargo.lock`. |
+| `envelope help [command]` | Prints help on stdout. `h`, `-h` and `--help` also print help, at the root and after a command. |
 
 With no argument, or with an unknown command, the Rust binary prints the usage
 text on stderr and exits with code 2. Each phase of the port adds its commands
-to this table.
+to this table. [known-differences.md](known-differences.md) lists each accepted
+difference from the Go binary.
 
 `rust-toolchain.toml` pins the toolchain. To build the Rust workspace and run
 the Rust binary, run:

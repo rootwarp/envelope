@@ -23,7 +23,7 @@ const EXIT_USAGE: i32 = 2;
 const USAGE_MARK: &str = "MARKERxyzzy";
 
 /// The usage text of the production table at this phase.
-const PRODUCTION_USAGE: &str = "envelope -version\n";
+const PRODUCTION_USAGE: &str = "envelope help [command]\nenvelope -version\n";
 
 const USAGE_KEYGEN: &str = "envelope keygen  -out identity.txt";
 const USAGE_SPLIT: &str =
@@ -34,8 +34,8 @@ const USAGE_STUB: &str = "envelope stub";
 const USAGE_CARELESS: &str = "envelope careless";
 const USAGE_TOKEN: &str = "envelope token";
 
-/// The usage text of the test table: each usage line, then the line of
-/// `-version`.
+/// The usage text of the test table: each usage line, then the lines of
+/// `help` and `-version`.
 fn test_usage() -> String {
     [
         USAGE_KEYGEN,
@@ -45,6 +45,7 @@ fn test_usage() -> String {
         USAGE_STUB,
         USAGE_CARELESS,
         USAGE_TOKEN,
+        "envelope help [command]",
         "envelope -version",
     ]
     .join("\n")
@@ -57,13 +58,17 @@ fn test_usage() -> String {
 const COMMANDS: &[Command] = &[
     Command {
         name: "keygen",
+        summary: "",
         usage: USAGE_KEYGEN,
+        description: "",
         flags: &[Flag::required("out", FlagKind::Path)],
         action: Action::Run(record),
     },
     Command {
         name: "split",
+        summary: "",
         usage: USAGE_SPLIT,
+        description: "",
         flags: &[
             Flag::required("identity", FlagKind::Path),
             Flag::optional("recipient", FlagKind::StringList),
@@ -76,7 +81,9 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "restore",
+        summary: "",
         usage: USAGE_RESTORE,
+        description: "",
         flags: &[
             Flag::required("identity", FlagKind::PathList),
             Flag::required("in", FlagKind::PathList),
@@ -86,7 +93,9 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "probe",
+        summary: "",
         usage: USAGE_PROBE,
+        description: "",
         flags: &[
             Flag::optional("path", FlagKind::Path),
             Flag::optional("paths", FlagKind::PathList),
@@ -98,19 +107,25 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "stub",
+        summary: "",
         usage: USAGE_STUB,
+        description: "",
         flags: &[],
         action: Action::NotBuilt,
     },
     Command {
         name: "careless",
+        summary: "",
         usage: USAGE_CARELESS,
+        description: "",
         flags: &[],
         action: Action::Run(careless),
     },
     Command {
         name: "token",
+        summary: "",
         usage: USAGE_TOKEN,
+        description: "",
         flags: &[],
         action: Action::Run(token),
     },
@@ -377,7 +392,7 @@ struct UsageRow {
 }
 
 // Ported from cmd/envelope/matrix_test.go: the rows at the root that need no
-// command and no help.
+// command and no help. tests/help.rs has the rows of help.
 #[test]
 fn test_usage_matrix() {
     let usage = Some(PRODUCTION_USAGE);
@@ -801,8 +816,8 @@ fn test_usage_errors() {
             USAGE_KEYGEN,
         ),
         (
-            vec!["keygen", "-h"],
-            "flag provided but not defined: -h",
+            vec!["keygen", "-H"],
+            "flag provided but not defined: -H",
             USAGE_KEYGEN,
         ),
         (

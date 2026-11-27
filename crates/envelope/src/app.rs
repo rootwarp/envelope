@@ -3,7 +3,7 @@
 //! The Go source is `cmd/envelope/app.go`. Each later phase adds its commands
 //! to [`COMMANDS`].
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -11,18 +11,23 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use crate::error::{Error, UsageReason, usage_fail};
-use crate::parser::{Flag, FlagKind, Invocation, parse};
+use crate::help::{self, HELP_FLAG, Parsed, parse_with_help};
+use crate::parser::{Flag, FlagKind, Invocation};
 use crate::suggest::suggest;
-use crate::usage::USAGE_VERSION;
+use crate::usage::{USAGE_HELP, USAGE_VERSION};
 
-/// The commands of the binary. The table is empty at this phase. The root
-/// flag `-version` is in [`ROOT_FLAGS`].
+/// The commands of the binary. The table is empty at this phase. The help
+/// command is not in the table, because each table has it. The root flag
+/// `-version` is in [`ROOT_FLAGS`].
 pub(crate) const COMMANDS: &[Command] = &[];
 
 /// The flags of the root. `-version` is a branch before the dispatch. At the
 /// root it is also a flag, so `--version=true` parses and gives the usage text,
 /// as in the Go binary.
-const ROOT_FLAGS: &[Flag] = &[Flag::optional("version", FlagKind::Boolean)];
+pub(crate) const ROOT_FLAGS: &[Flag] = &[
+    Flag::optional("version", FlagKind::Boolean).with_help("print version and dependency pins"),
+    HELP_FLAG,
+];
 
 /// The function of a command. It gets the parsed command line and the
 /// streams of the run.
@@ -38,14 +43,27 @@ pub enum Action {
     Run(Handler),
 }
 
+/// What a run did, if it succeeded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Done {
+    /// A command or `-version` ran. A stdout write error gives exit code 1.
+    Command,
+    /// A help page was printed. A stdout write error has no effect.
+    Help,
+}
+
 /// One row of the command table.
 #[derive(Debug, Clone, Copy)]
 pub struct Command {
     /// The name on the command line.
     pub name: &'static str,
+    /// The summary on the help pages.
+    pub summary: &'static str,
     /// The usage line, the contract that a usage error prints. The usage text
     /// of the root has the usage line of each command.
     pub usage: &'static str,
+    /// The description on the help page of the command. It can be empty.
+    pub description: &'static str,
     /// The flag table.
     pub flags: &'static [Flag],
     /// What the command does.
@@ -71,17 +89,27 @@ impl fmt::Debug for Io<'_> {
     }
 }
 
-/// The usage text of the root: the usage line of each command, then the line
-/// of `-version`.
-fn usage_text(commands: &[Command]) -> String {
+/// The usage text of the root: the usage line of each command, then the lines
+/// of `help` and `-version`.
+pub(crate) fn usage_text(commands: &[Command]) -> String {
     let mut text = String::new();
-    for command in commands {
-        text.push_str(command.usage.strip_suffix('\n').unwrap_or(command.usage));
+    for usage in commands
+        .iter()
+        .map(|command| command.usage)
+        .chain([USAGE_HELP, USAGE_VERSION])
+    {
+        text.push_str(usage.strip_suffix('\n').unwrap_or(usage));
         text.push('\n');
     }
-    text.push_str(USAGE_VERSION);
-    text.push('\n');
     text
+}
+
+/// The command with the name `name`. The name must be equal to the raw
+/// argument, as in the Go binary.
+pub(crate) fn find_command<'a>(commands: &'a [Command], name: &OsStr) -> Option<&'a Command> {
+    commands
+        .iter()
+        .find(|command| command.name.as_bytes() == name.as_bytes())
 }
 
 /// Parses the root flags and runs the command that the first positional
@@ -90,21 +118,30 @@ pub(crate) fn dispatch(
     commands: &[Command],
     args: &[OsString],
     io: &mut Io<'_>,
-) -> Result<(), Error> {
-    let is_command = |name: &[u8]| commands.iter().any(|c| c.name.as_bytes() == name);
-    let root = parse(args, ROOT_FLAGS, is_command)
-        .map_err(|reason| usage_fail(io.stderr, &usage_text(commands), Some(reason)))?;
+) -> Result<Done, Error> {
+    let is_command = |name: &[u8]| {
+        help::is_help_name(name) || commands.iter().any(|c| c.name.as_bytes() == name)
+    };
+    let root = match parse_with_help(args, ROOT_FLAGS, is_command) {
+        Parsed::Run(root) => root,
+        Parsed::Help(topic) => return help::root_help(commands, topic.as_deref(), io),
+        Parsed::Failed(reason) => {
+            return Err(usage_fail(io.stderr, &usage_text(commands), Some(reason)));
+        }
+    };
     let Some((name, rest)) = root.positionals().split_first() else {
         return Err(usage_fail(io.stderr, &usage_text(commands), None));
     };
     // The parse finds a command with the trimmed argument, but the dispatch
     // uses the raw argument, as in the Go binary.
-    match commands
-        .iter()
-        .find(|c| c.name.as_bytes() == name.as_bytes())
-    {
-        Some(command) => run_command(command, rest, io),
+    if help::is_help_name(name.as_bytes()) {
+        return help::run_help(commands, rest, io);
+    }
+    match find_command(commands, name) {
+        Some(command) => run_command(commands, command, rest, io),
         None => {
+            // The table has no help command, so help is not a suggestion
+            // target.
             let reason = suggest(name.as_bytes(), commands.iter().map(|c| c.name))
                 .map(UsageReason::DidYouMean);
             Err(usage_fail(io.stderr, &usage_text(commands), reason))
@@ -113,11 +150,23 @@ pub(crate) fn dispatch(
 }
 
 /// Parses the flags of `command` and runs it. The checks come in the
-/// sequence of the Go binary: the parse, the required flags, then the
-/// positional arguments.
-fn run_command(command: &Command, args: &[OsString], io: &mut Io<'_>) -> Result<(), Error> {
+/// sequence of the Go binary: the parse and the help flag, the required
+/// flags, then the positional arguments. Help does not call the handler.
+fn run_command(
+    commands: &[Command],
+    command: &Command,
+    args: &[OsString],
+    io: &mut Io<'_>,
+) -> Result<Done, Error> {
     let fail = |stderr: &mut dyn Write, reason| usage_fail(stderr, command.usage, Some(reason));
-    let invocation = parse(args, command.flags, |_| false).map_err(|r| fail(io.stderr, r))?;
+    let flags = [command.flags, &[HELP_FLAG]].concat();
+    let invocation = match parse_with_help(args, &flags, |_| false) {
+        Parsed::Run(invocation) => invocation,
+        Parsed::Help(topic) => {
+            return help::command_help(commands, command, topic.as_deref(), io);
+        }
+        Parsed::Failed(reason) => return Err(fail(io.stderr, reason)),
+    };
     let missing = invocation.missing_required();
     if !missing.is_empty() {
         return Err(fail(io.stderr, UsageReason::RequiredFlags(missing)));
@@ -127,6 +176,6 @@ fn run_command(command: &Command, args: &[OsString], io: &mut Io<'_>) -> Result<
     }
     match command.action {
         Action::NotBuilt => Err(Error::NotBuilt(command.name)),
-        Action::Run(handler) => handler(&invocation, io),
+        Action::Run(handler) => handler(&invocation, io).map(|()| Done::Command),
     }
 }

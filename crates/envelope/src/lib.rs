@@ -17,6 +17,7 @@ use std::sync::atomic::AtomicBool;
 mod app;
 mod errno;
 mod error;
+mod help;
 mod isprint;
 #[cfg(test)]
 mod lockfile;
@@ -49,7 +50,9 @@ pub fn run(
 /// table of the binary, and tests call it with a test table.
 ///
 /// A write error on stdout gives exit code 1, also if the command does not
-/// look at the error, because stdout is a [`StickyWriter`].
+/// look at the error, because stdout is a [`StickyWriter`]. Help is the
+/// exception: the help printer of the Go binary discards a write error, so a
+/// help run gives exit code 0.
 pub fn run_with(
     commands: &[Command],
     args: &[OsString],
@@ -69,15 +72,22 @@ pub fn run_with(
     );
     // The error of the command comes first. If it is a stdout error, the
     // sticky writer has the same error, and it is printed one time.
-    let result = result.and_then(|()| stdout.finish().map_err(Error::Stdout));
+    let result = match result {
+        Ok(app::Done::Help) => {
+            let _ = stdout.finish();
+            Ok(())
+        }
+        Ok(app::Done::Command) => stdout.finish().map_err(Error::Stdout),
+        Err(error) => Err(error),
+    };
     error::exit_code(result, stderr)
 }
 
 /// The run before the mapping to an exit code.
-fn run_err(commands: &[Command], args: &[OsString], io: &mut Io<'_>) -> Result<(), Error> {
+fn run_err(commands: &[Command], args: &[OsString], io: &mut Io<'_>) -> Result<app::Done, Error> {
     // -version is a flag, not a command. It is a branch before the dispatch.
     if version::is_version_arg(args) {
-        return version::print_version(io.stdout);
+        return version::print_version(io.stdout).map(|()| app::Done::Command);
     }
     app::dispatch(commands, args, io)
 }

@@ -47,10 +47,15 @@ pub enum FlagKind {
 pub struct Flag {
     /// The name, without dashes.
     pub name: &'static str,
+    /// A second name, without dashes. The two names set one value.
+    pub alias: Option<&'static str>,
     /// The kind of value.
     pub kind: FlagKind,
     /// If true, the command line must set the flag.
     pub required: bool,
+    /// The text of the flag on a help page. A word in backticks is the
+    /// placeholder of the value, as in `urfave/cli`: "identity `FILE`".
+    pub help: &'static str,
 }
 
 impl Flag {
@@ -58,8 +63,10 @@ impl Flag {
     pub const fn required(name: &'static str, kind: FlagKind) -> Flag {
         Flag {
             name,
+            alias: None,
             kind,
             required: true,
+            help: "",
         }
     }
 
@@ -67,9 +74,35 @@ impl Flag {
     pub const fn optional(name: &'static str, kind: FlagKind) -> Flag {
         Flag {
             name,
+            alias: None,
             kind,
             required: false,
+            help: "",
         }
+    }
+
+    /// The same flag with the help text `help`.
+    #[must_use]
+    pub const fn with_help(self, help: &'static str) -> Flag {
+        Flag { help, ..self }
+    }
+
+    /// The same flag with the second name `alias`.
+    #[must_use]
+    pub const fn with_alias(self, alias: &'static str) -> Flag {
+        Flag {
+            alias: Some(alias),
+            ..self
+        }
+    }
+
+    /// Gives the name of the flag that is equal to `name`: the name or the
+    /// alias.
+    pub(crate) fn matches(&self, name: &[u8]) -> Option<&'static str> {
+        [Some(self.name), self.alias]
+            .into_iter()
+            .flatten()
+            .find(|candidate| candidate.as_bytes() == name)
     }
 }
 
@@ -176,19 +209,19 @@ impl Invocation {
             .collect()
     }
 
-    fn slot_mut(&mut self, name: &[u8]) -> Option<&mut Slot> {
+    /// Gives the slot of the flag `name` and the name that matched.
+    fn slot_mut(&mut self, name: &[u8]) -> Option<(&mut Slot, &'static str)> {
         self.slots
             .iter_mut()
-            .find(|slot| slot.flag.name.as_bytes() == name)
+            .find_map(|slot| slot.flag.matches(name).map(|matched| (slot, matched)))
     }
 }
 
 impl Slot {
     /// Sets the value from the command line, as the `Set` method and the
-    /// validator of the Go flag do.
-    fn set(&mut self, value: &[u8]) -> Result<(), UsageReason> {
+    /// validator of the Go flag do. `name` is the name on the command line.
+    fn set(&mut self, name: &'static str, value: &[u8]) -> Result<(), UsageReason> {
         self.set = true;
-        let name = self.flag.name;
         let invalid = |cause| UsageReason::InvalidValue {
             value: value.to_vec(),
             flag: name,
@@ -222,6 +255,16 @@ fn os_string(bytes: &[u8]) -> OsString {
     OsStr::from_bytes(bytes).to_os_string()
 }
 
+/// A parse that stopped at a usage error.
+#[derive(Debug)]
+pub(crate) struct ParseError {
+    /// The reason of the error.
+    pub(crate) reason: UsageReason,
+    /// The flags and the positional arguments before the error. The help flag
+    /// is set before an error if it comes first on the command line.
+    pub(crate) partial: Invocation,
+}
+
 /// Parses `args` against `flags`.
 ///
 /// `is_command` tells if an argument names a command. At the root, the parse
@@ -231,15 +274,31 @@ fn os_string(bytes: &[u8]) -> OsString {
 /// # Errors
 ///
 /// Returns the reason of the first usage error: an unknown flag, a flag with
-/// no value, or a value that is not valid. The parser does not check the
-/// required flags and the positional arguments. The caller does that after a
-/// parse with no error, in the sequence of the Go binary.
+/// no value, or a value that is not valid. The error also has the partial
+/// result of the parse. The parser does not check the required flags and the
+/// positional arguments. The caller does that after a parse with no error, in
+/// the sequence of the Go binary.
 pub(crate) fn parse(
     args: &[OsString],
     flags: &[Flag],
     is_command: impl Fn(&[u8]) -> bool,
-) -> Result<Invocation, UsageReason> {
+) -> Result<Invocation, ParseError> {
     let mut invocation = Invocation::new(flags);
+    match parse_into(&mut invocation, args, is_command) {
+        Ok(()) => Ok(invocation),
+        Err(reason) => Err(ParseError {
+            reason,
+            partial: invocation,
+        }),
+    }
+}
+
+/// Parses `args` into `invocation` and stops at the first usage error.
+fn parse_into(
+    invocation: &mut Invocation,
+    args: &[OsString],
+    is_command: impl Fn(&[u8]) -> bool,
+) -> Result<(), UsageReason> {
     let mut rest = args;
     while let Some((arg, after)) = rest.split_first() {
         rest = after;
@@ -288,7 +347,7 @@ pub(crate) fn parse(
             }
             None => (name_and_value, None),
         };
-        let Some(slot) = invocation.slot_mut(name) else {
+        let Some((slot, name)) = invocation.slot_mut(name) else {
             return Err(UsageReason::UnknownFlag(name.to_vec()));
         };
         let value: &[u8] = if slot.flag.kind == FlagKind::Boolean {
@@ -304,7 +363,7 @@ pub(crate) fn parse(
         } else {
             return Err(UsageReason::MissingValue(first.to_vec()));
         };
-        slot.set(value)?;
+        slot.set(name, value)?;
     }
-    Ok(invocation)
+    Ok(())
 }
