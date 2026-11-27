@@ -13,6 +13,7 @@ cargo-fuzz = true
 
 [dependencies]
 envelope-age = { path = "../crates/envelope-age" }
+envelope-erasure = { path = "../crates/envelope-erasure" }
 libfuzzer-sys = "0.4.13"
 
 # An empty workspace, so that the root workspace does not include this package.
@@ -21,6 +22,13 @@ libfuzzer-sys = "0.4.13"
 [[bin]]
 name = "age_header"
 path = "fuzz_targets/age_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "reconstruct_data"
+path = "fuzz_targets/reconstruct_data.rs"
 test = false
 doc = false
 bench = false

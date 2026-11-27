@@ -1,4 +1,5 @@
-//! The limits of a geometry `(k, n)` and the encoding matrix of the Go coder.
+//! The limits of a geometry `(k, n)`, the encoding matrix of the Go coder
+//! and the coder.
 
 use crate::error::Error;
 use crate::gf;
@@ -29,6 +30,161 @@ pub fn validate(k: usize, n: usize) -> Result<(), Error> {
     Ok(())
 }
 
+/// The Reed-Solomon coder of one geometry: `k` data shards and `n - k`
+/// parity shards.
+///
+/// The coder holds the parity rows of the encoding matrix. It holds no
+/// shard. The caller owns the shards and gives them to each call.
+#[derive(Clone, Debug)]
+pub struct Coder {
+    k: usize,
+    n: usize,
+    /// The rows `k..n` of the encoding matrix: `n - k` rows of `k` entries.
+    parity: Matrix,
+}
+
+impl Coder {
+    /// Makes the coder of `k` data shards and `n` shards in total.
+    ///
+    /// # Errors
+    ///
+    /// The error of [`validate`] if `(k, n)` is not a valid geometry.
+    pub fn new(k: usize, n: usize) -> Result<Coder, Error> {
+        let matrix = encoding_matrix(k, n)?;
+        Ok(Coder {
+            k,
+            n,
+            parity: matrix.sub_matrix(k, 0, n, k),
+        })
+    }
+
+    /// The number of data shards.
+    #[must_use]
+    pub fn k(&self) -> usize {
+        self.k
+    }
+
+    /// The number of shards in total.
+    #[must_use]
+    pub fn n(&self) -> usize {
+        self.n
+    }
+
+    /// Gives the length of each shard for a ciphertext of `ciphertext_len`
+    /// bytes: `ceil(ciphertext_len / k)`.
+    ///
+    /// The data region is `k · stripe_len` bytes. The bytes after the
+    /// ciphertext are zero.
+    #[must_use]
+    pub fn stripe_len(&self, ciphertext_len: u64) -> u64 {
+        // validate keeps k <= 255, so the cast keeps all bits.
+        ciphertext_len.div_ceil(self.k as u64)
+    }
+
+    /// Fills each missing data shard from `k` shards that are present.
+    ///
+    /// `shards` has `n` positional slots: slot `i` holds shard `i` or is
+    /// `None`. The function never moves a shard to a different slot. A
+    /// shard with no bytes is an absent shard, as in Go. The function
+    /// takes the first `k` present shards in index order. It inverts the
+    /// `k × k` matrix of their rows, and computes only the missing data
+    /// rows. A missing parity slot stays `None`.
+    ///
+    /// The coder cannot find a shard that is present but corrupt. It uses
+    /// the bytes of that shard. The caller removes each shard that fails
+    /// its digest before the call.
+    ///
+    /// # Errors
+    ///
+    /// These errors, in this order. On an error, no slot changes.
+    ///
+    /// - [`Error::WrongSliceLength`] if `shards` does not have `n` slots.
+    /// - [`Error::TooFewShards`] if fewer than `k` slots hold a shard.
+    /// - [`Error::ShardSize`] if the present shards do not all have the
+    ///   same length.
+    pub fn reconstruct_data(&self, shards: &mut [Option<Vec<u8>>]) -> Result<(), Error> {
+        if shards.len() != self.n {
+            return Err(Error::WrongSliceLength);
+        }
+        let present: Vec<usize> = (0..self.n).filter(|&i| is_present(&shards[i])).collect();
+        if present.len() < self.k {
+            return Err(Error::TooFewShards {
+                need: self.k,
+                have: present.len(),
+            });
+        }
+        let common_len = shard_len(&shards[present[0]]);
+        if present.iter().any(|&i| shard_len(&shards[i]) != common_len) {
+            return Err(Error::ShardSize);
+        }
+        let missing: Vec<usize> = (0..self.k).filter(|&i| !is_present(&shards[i])).collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+
+        let used = &present[..self.k];
+        let mut rows = Matrix::zero(self.k, self.k);
+        for (r, &i) in used.iter().enumerate() {
+            if i < self.k {
+                rows.set(r, i, 1);
+            } else {
+                for (c, &value) in self.parity.row(i - self.k).iter().enumerate() {
+                    rows.set(r, c, value);
+                }
+            }
+        }
+        // Each k rows of the encoding matrix are independent: the matrix is
+        // a Vandermonde matrix of distinct points times an invertible matrix.
+        let decode = rows
+            .invert()
+            .expect("each k rows of the encoding matrix have an inverse");
+
+        // Row i of the inverse gives data shard i from the used shards.
+        let mut filled = Vec::with_capacity(missing.len());
+        for &i in &missing {
+            let out = shards[i].take().unwrap_or_default();
+            let mut out = donated_or_new(out, common_len);
+            for (&coefficient, &j) in decode.row(i).iter().zip(used) {
+                gf::mul_add(coefficient, shard_bytes(&shards[j]), &mut out);
+            }
+            filled.push((i, out));
+        }
+        for (i, out) in filled {
+            shards[i] = Some(out);
+        }
+        Ok(())
+    }
+}
+
+/// Gives a buffer of `len` zero bytes for a reconstructed shard.
+///
+/// If the donated buffer of an empty slot has enough capacity, the function
+/// uses it. If not, it allocates exactly `len` bytes, as Go does. A resize
+/// of a small buffer can double its capacity, and then one shard can use
+/// almost two stripes of memory (architecture section 11).
+fn donated_or_new(mut donated: Vec<u8>, len: usize) -> Vec<u8> {
+    if donated.capacity() < len {
+        return vec![0; len];
+    }
+    donated.clear();
+    donated.resize(len, 0);
+    donated
+}
+
+/// A slot holds a shard if it is `Some` and the shard has bytes. Go counts
+/// an empty shard as an absent shard.
+fn is_present(slot: &Option<Vec<u8>>) -> bool {
+    slot.as_ref().is_some_and(|shard| !shard.is_empty())
+}
+
+fn shard_bytes(slot: &Option<Vec<u8>>) -> &[u8] {
+    slot.as_deref().unwrap_or_default()
+}
+
+fn shard_len(slot: &Option<Vec<u8>>) -> usize {
+    shard_bytes(slot).len()
+}
+
 /// Gives the `n × k` encoding matrix of the Go coder `klauspost/reedsolomon`
 /// with default options.
 ///
@@ -50,13 +206,6 @@ pub fn validate(k: usize, n: usize) -> Result<(), Error> {
 /// # Errors
 ///
 /// The error of [`validate`] if `(k, n)` is not a valid geometry.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "only the tests use the matrix before the coder exists"
-    )
-)]
 pub(crate) fn encoding_matrix(k: usize, n: usize) -> Result<Matrix, Error> {
     validate(k, n)?;
     // validate keeps n <= 256, so each index is a field element.
@@ -89,3 +238,6 @@ pub(crate) fn encoding_matrix(k: usize, n: usize) -> Result<Matrix, Error> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod reconstruct_tests;

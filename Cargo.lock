@@ -200,6 +200,7 @@ name = "envelope-erasure"
 version = "0.2.0-dev"
 dependencies = [
  "reed-solomon-erasure",
+ "sha2",
 ]
 
 [[package]]

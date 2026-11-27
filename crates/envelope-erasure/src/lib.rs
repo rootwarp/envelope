@@ -16,30 +16,30 @@
 //! `1 <= k < n <= 256`: the `n × k` Vandermonde matrix times the inverse of
 //! its top `k × k` part. The coder is scalar and has no `unsafe` code.
 //!
+//! # Positional slots
+//!
+//! [`Coder::reconstruct_data`] takes `n` slots. Slot `i` holds shard `i`, or
+//! `None` if the shard is absent or failed its digest. No code of the crate
+//! compacts the slots or moves a shard to a different slot. The row of the
+//! encoding matrix that a shard uses is the index of its slot, so a
+//! compacted slot list gives wrong data.
+//!
+//! The crate has no `Split` and no `Join`. The caller owns the ciphertext
+//! buffer and gives views of it to the coder. The data region is
+//! `k · stripe_len` bytes, and the bytes after the ciphertext are zero.
+//!
 //! # This build
 //!
-//! This build has [`validate`], the field and the encoding matrix. The
-//! coder that uses them is not built yet.
+//! This build has [`validate`], [`Coder::reconstruct_data`] and the
+//! digest. The parity encoder is not built yet.
 #![forbid(unsafe_code)]
 
 mod coder;
+mod digest;
 mod error;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "only the tests use the field before the coder exists"
-    )
-)]
 mod gf;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "only the tests use the matrix before the coder exists"
-    )
-)]
 mod matrix;
 
-pub use coder::validate;
+pub use coder::{Coder, validate};
+pub use digest::{DIGEST_LEN, ShardHasher, digest};
 pub use error::Error;

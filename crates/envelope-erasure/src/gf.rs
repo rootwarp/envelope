@@ -9,6 +9,7 @@ pub(crate) const POLYNOMIAL: u16 = 0x11d;
 
 /// The generator of the multiplicative group. Its 255 powers are the 255
 /// non-zero elements.
+#[cfg(test)]
 pub(crate) const GENERATOR: u8 = 2;
 
 /// The number of non-zero elements, and the period of each power.
@@ -87,8 +88,47 @@ pub(crate) fn div(a: u8, b: u8) -> u8 {
     mul(a, inv(b))
 }
 
+/// Multiplies each byte of `input` by `c` and adds the product to the byte
+/// at the same index of `out`. This is one term of a matrix row times the
+/// shards, the inner loop of the coder.
+///
+/// The function makes the 256 products of `c` one time. Then each byte
+/// costs one table read and one XOR.
+///
+/// # Panics
+///
+/// Panics if `input` and `out` have different lengths. A caller that gives
+/// different lengths has a bug.
+pub(crate) fn mul_add(c: u8, input: &[u8], out: &mut [u8]) {
+    assert_eq!(
+        input.len(),
+        out.len(),
+        "the input and the output have different lengths"
+    );
+    match c {
+        0 => {}
+        1 => {
+            for (o, &x) in out.iter_mut().zip(input) {
+                *o ^= x;
+            }
+        }
+        _ => {
+            let mut products = [0; 256];
+            for (x, product) in (0..=u8::MAX).zip(products.iter_mut()) {
+                *product = mul(c, x);
+            }
+            for (o, &x) in out.iter_mut().zip(input) {
+                *o ^= products[usize::from(x)];
+            }
+        }
+    }
+}
+
 /// Raises `a` to the power `n`. As in the Go function `galExp`, `exp(0, 0)`
 /// is 1.
+// Only the tests use the powers: the Vandermonde matrix of the Go
+// construction.
+#[cfg(test)]
 pub(crate) fn exp(a: u8, n: usize) -> u8 {
     if n == 0 {
         return 1;
@@ -103,3 +143,6 @@ pub(crate) fn exp(a: u8, n: usize) -> u8 {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod mul_add_tests;

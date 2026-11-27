@@ -188,7 +188,7 @@ fn fixtures() -> PathBuf {
 }
 
 /// Reads the `n` shards of a Go-written shard set.
-fn read_shards(dir: &Path, n: usize) -> Vec<Vec<u8>> {
+pub(super) fn read_shards(dir: &Path, n: usize) -> Vec<Vec<u8>> {
     (0..n)
         .map(|i| {
             let path = dir.join(format!("shard-{i:02}"));
@@ -198,7 +198,7 @@ fn read_shards(dir: &Path, n: usize) -> Vec<Vec<u8>> {
 }
 
 /// The Go-written shard sets of v1 and their geometries.
-fn go_shard_sets() -> Vec<(PathBuf, usize, usize)> {
+pub(super) fn go_shard_sets() -> Vec<(PathBuf, usize, usize)> {
     let geometry = fixtures().join("geometry");
     let mut sets: Vec<(PathBuf, usize, usize)> = fs::read_dir(&geometry)
         .expect("read fixtures/geometry")

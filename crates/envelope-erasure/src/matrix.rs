@@ -11,6 +11,7 @@ use crate::gf;
 
 /// The largest row count of a Vandermonde matrix: each row index is a field
 /// element.
+#[cfg(test)]
 const MAX_VANDERMONDE_ROWS: usize = 256;
 
 /// A matrix with at least one row and one column, in row-major order.
@@ -71,6 +72,9 @@ impl Matrix {
     /// # Panics
     ///
     /// Panics if `rows` is more than 256, or if `rows` or `cols` is zero.
+    // Only the tests use the Go construction. The coder uses the Lagrange
+    // form of `encoding_matrix`.
+    #[cfg(test)]
     pub(crate) fn vandermonde(rows: usize, cols: usize) -> Matrix {
         assert!(
             rows <= MAX_VANDERMONDE_ROWS,
@@ -86,11 +90,13 @@ impl Matrix {
     }
 
     /// The number of rows.
+    #[cfg(test)]
     pub(crate) fn rows(&self) -> usize {
         self.rows
     }
 
     /// The number of columns.
+    #[cfg(test)]
     pub(crate) fn cols(&self) -> usize {
         self.cols
     }
@@ -119,6 +125,7 @@ impl Matrix {
     /// # Panics
     ///
     /// Panics if the columns of this matrix are not the rows of `right`.
+    #[cfg(test)]
     pub(crate) fn mul(&self, right: &Matrix) -> Matrix {
         assert_eq!(
             self.cols, right.rows,
