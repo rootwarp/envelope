@@ -127,7 +127,12 @@ fn test_usage() -> String {
 }
 
 /// The usage text of the production table at this phase.
-const PRODUCTION_USAGE: &str = "envelope help [command]\nenvelope -version\n";
+const PRODUCTION_USAGE: &str = "\
+envelope keygen  -out identity.txt
+envelope recipient -identity identity.txt
+envelope help [command]
+envelope -version
+";
 
 /// The streams and the exit code of one run.
 #[derive(Debug)]
@@ -216,11 +221,15 @@ NAME:
    envelope - encrypt one file with age, then Reed-Solomon it into n shards
 
 USAGE:
+   envelope keygen  -out identity.txt
+   envelope recipient -identity identity.txt
    envelope help [command]
    envelope -version
 
 COMMANDS:
-   help, h  show help for envelope or one command
+   help, h    show help for envelope or one command
+   keygen     create an identity file
+   recipient  print the public recipient of an identity file
 
 GLOBAL OPTIONS:
    -version   print version and dependency pins

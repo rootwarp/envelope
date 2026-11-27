@@ -21,8 +21,17 @@ pub enum Error {
     Usage(UsageFailed),
     /// The command has no pipeline function yet. The exit code is 1.
     NotBuilt(&'static str),
+    /// A pipeline function failed. The text is the text of the pipeline
+    /// error. The exit code is 1.
+    Pipeline(envelope_pipeline::Error),
     /// A write to stdout failed. The exit code is 1.
     Stdout(io::Error),
+}
+
+impl From<envelope_pipeline::Error> for Error {
+    fn from(error: envelope_pipeline::Error) -> Error {
+        Error::Pipeline(error)
+    }
 }
 
 impl fmt::Display for Error {
@@ -33,6 +42,7 @@ impl fmt::Display for Error {
                 None => f.write_str("invalid usage"),
             },
             Error::NotBuilt(command) => write!(f, "{command} is not built yet"),
+            Error::Pipeline(error) => write!(f, "{error}"),
             Error::Stdout(error) => write!(f, "{error}"),
         }
     }
@@ -41,6 +51,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Error::Pipeline(error) => Some(error),
             Error::Stdout(error) => Some(error),
             Error::Usage(_) | Error::NotBuilt(_) => None,
         }
@@ -282,6 +293,11 @@ mod tests {
         assert_eq!(stderr, b"keygen is not built yet\n");
 
         let mut stderr = Vec::new();
+        let pipeline = Error::from(envelope_pipeline::Error::NotBuilt("recipient"));
+        assert_eq!(exit_code(Err(pipeline), &mut stderr), 1);
+        assert_eq!(stderr, b"recipient is not built yet\n");
+
+        let mut stderr = Vec::new();
         let broken = io::Error::new(io::ErrorKind::BrokenPipe, "io: read/write on closed pipe");
         assert_eq!(exit_code(Err(Error::Stdout(broken)), &mut stderr), 1);
         assert_eq!(stderr, b"io: read/write on closed pipe\n");
@@ -305,5 +321,8 @@ mod tests {
         assert_eq!(stdout.to_string(), "full");
         assert!(std::error::Error::source(&stdout).is_some());
         assert!(std::error::Error::source(&usage).is_none());
+        let pipeline = Error::from(envelope_pipeline::Error::NotBuilt("keygen"));
+        assert_eq!(pipeline.to_string(), "keygen is not built yet");
+        assert!(std::error::Error::source(&pipeline).is_some());
     }
 }

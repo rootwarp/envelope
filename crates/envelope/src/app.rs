@@ -7,19 +7,22 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use crate::error::{Error, UsageReason, usage_fail};
 use crate::help::{self, HELP_FLAG, Parsed, parse_with_help};
+use crate::keygen::KEYGEN;
 use crate::parser::{Flag, FlagKind, Invocation};
+use crate::recipient::RECIPIENT;
 use crate::suggest::suggest;
 use crate::usage::{USAGE_HELP, USAGE_VERSION};
 
-/// The commands of the binary. The table is empty at this phase. The help
+/// The commands of the binary, in the order of the Go binary. The help
 /// command is not in the table, because each table has it. The root flag
 /// `-version` is in [`ROOT_FLAGS`].
-pub(crate) const COMMANDS: &[Command] = &[];
+pub(crate) const COMMANDS: &[Command] = &[KEYGEN, RECIPIENT];
 
 /// The flags of the root. `-version` is a branch before the dispatch. At the
 /// root it is also a flag, so `--version=true` parses and gives the usage text,
@@ -87,6 +90,14 @@ impl fmt::Debug for Io<'_> {
             .field("cancel", &self.cancel)
             .finish_non_exhaustive()
     }
+}
+
+/// The value of the required path flag `name`. The dispatch checks each
+/// required flag before it calls the handler, so the value is set. If the
+/// flag table has no path flag `name`, the path is empty, as the value that
+/// `c.String` gives in the Go binary.
+pub(crate) fn required_path<'a>(invocation: &'a Invocation, name: &str) -> &'a Path {
+    invocation.path(name).unwrap_or_else(|| Path::new(""))
 }
 
 /// The usage text of the root: the usage line of each command, then the lines
@@ -177,5 +188,22 @@ fn run_command(
     match command.action {
         Action::NotBuilt => Err(Error::NotBuilt(command.name)),
         Action::Run(handler) => handler(&invocation, io).map(|()| Done::Command),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::*;
+    use crate::parser::parse;
+
+    #[test]
+    fn test_required_path() {
+        let flags = [Flag::required("out", FlagKind::Path)];
+        let args = [OsString::from("-out"), OsString::from("a b")];
+        let invocation = parse(&args, &flags, |_| false).expect("the arguments parse");
+        assert_eq!(required_path(&invocation, "out"), Path::new("a b"));
+        assert_eq!(required_path(&invocation, "identity"), Path::new(""));
     }
 }

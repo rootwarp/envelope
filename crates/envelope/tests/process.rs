@@ -15,6 +15,14 @@ const SIGPIPE: i32 = 13;
 /// A synthetic argument: never a path and never a usage substring.
 const USAGE_MARK: &str = "MARKERxyzzy";
 
+/// The usage text of the production table at this phase.
+const PRODUCTION_USAGE: &str = "\
+envelope keygen  -out identity.txt
+envelope recipient -identity identity.txt
+envelope help [command]
+envelope -version
+";
+
 #[expect(
     clippy::disallowed_types,
     reason = "a process test runs the built binary"
@@ -31,7 +39,7 @@ fn test_binary_with_no_argument_gives_usage_and_exit_code_2() {
     let out = envelope(&[]);
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
-    assert_eq!(out.stderr, b"envelope help [command]\nenvelope -version\n");
+    assert_eq!(out.stderr, PRODUCTION_USAGE.as_bytes());
 }
 
 #[test]
@@ -57,7 +65,7 @@ fn test_phase_demo() {
     let bare = envelope(&[]);
     assert_eq!(bare.status.code(), Some(2));
     assert!(bare.stdout.is_empty());
-    assert_eq!(bare.stderr, b"envelope help [command]\nenvelope -version\n");
+    assert_eq!(bare.stderr, PRODUCTION_USAGE.as_bytes());
 
     let help = envelope(&["help"]);
     assert_eq!(help.status.code(), Some(0));
@@ -76,9 +84,9 @@ fn test_phase_demo() {
     assert!(help.stderr.is_empty(), "{:?}", help.stderr);
 }
 
-// Ported from cmd/envelope/streams_test.go: the cases that need no command.
-// The Go case "split -h" is the case "help -h" here, and the case "split
-// missing flags" lands with split.
+// Ported from cmd/envelope/streams_test.go: the cases that need no command,
+// and new cases of keygen and recipient. The Go case "split -h" is the case
+// "help -h" here, and the case "split missing flags" lands with split.
 #[test]
 fn test_subprocess_streams_match_run() {
     let cases: &[(&str, &[&str])] = &[
@@ -89,6 +97,10 @@ fn test_subprocess_streams_match_run() {
         ("help -h", &["help", "-h"]),
         ("-h", &["-h"]),
         ("help unknown", &["help", USAGE_MARK]),
+        ("keygen missing flags", &["keygen"]),
+        ("keygen -h", &["keygen", "-h"]),
+        ("recipient missing flags", &["recipient"]),
+        ("recipient -h", &["recipient", "-h"]),
     ];
     for (name, args) in cases {
         let child = envelope(args);

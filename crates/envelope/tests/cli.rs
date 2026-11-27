@@ -23,7 +23,12 @@ const EXIT_USAGE: i32 = 2;
 const USAGE_MARK: &str = "MARKERxyzzy";
 
 /// The usage text of the production table at this phase.
-const PRODUCTION_USAGE: &str = "envelope help [command]\nenvelope -version\n";
+const PRODUCTION_USAGE: &str = "\
+envelope keygen  -out identity.txt
+envelope recipient -identity identity.txt
+envelope help [command]
+envelope -version
+";
 
 const USAGE_KEYGEN: &str = "envelope keygen  -out identity.txt";
 const USAGE_SPLIT: &str =

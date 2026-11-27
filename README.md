@@ -113,6 +113,8 @@ The Rust binary has these commands:
 |---|---|
 | `envelope -version` | Prints `envelope 0.2.0-dev` and the version of each primitive crate in `Cargo.lock`. |
 | `envelope help [command]` | Prints help on stdout. `h`, `-h` and `--help` also print help, at the root and after a command. |
+| `envelope keygen -out identity.txt` | Not built yet. The flags, the usage errors and the help page are those of the Go binary. A valid command line prints `keygen is not built yet` on stderr and exits with code 1. |
+| `envelope recipient -identity identity.txt` | Not built yet. The flags, the usage errors and the help page are those of the Go binary. A valid command line prints `recipient is not built yet` on stderr and exits with code 1. |
 
 With no argument, or with an unknown command, the Rust binary prints the usage
 text on stderr and exits with code 2. Each phase of the port adds its commands

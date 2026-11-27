@@ -6,6 +6,7 @@ version = 4
 name = "envelope"
 version = "0.2.0-dev"
 dependencies = [
+ "envelope-pipeline",
  "serde_json",
  "signal-hook",
 ]

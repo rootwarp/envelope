@@ -19,10 +19,12 @@ mod errno;
 mod error;
 mod help;
 mod isprint;
+mod keygen;
 #[cfg(test)]
 mod lockfile;
 mod parser;
 mod process;
+mod recipient;
 mod sticky;
 mod strconv;
 mod suggest;
@@ -111,6 +113,41 @@ mod tests {
 
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
+        }
+    }
+
+    /// Runs `args` against the production table with buffers.
+    fn run_production(args: &[&str]) -> Result<app::Done, Error> {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let cancel = Arc::default();
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        run_err(
+            app::COMMANDS,
+            &args,
+            &mut Io {
+                stdout: &mut stdout,
+                stderr: &mut stderr,
+                cancel: &cancel,
+            },
+        )
+    }
+
+    // The handlers of keygen and recipient call the pipeline. The stub of
+    // the table (Action::NotBuilt) gives the same text, but another error.
+    #[test]
+    fn test_keygen_and_recipient_call_the_pipeline() {
+        for (args, command) in [
+            (["keygen", "-out", "x"], "keygen"),
+            (["recipient", "-identity", "x"], "recipient"),
+        ] {
+            let result = run_production(&args);
+            assert!(
+                matches!(
+                    result,
+                    Err(Error::Pipeline(envelope_pipeline::Error::NotBuilt(name))) if name == command
+                ),
+                "{args:?}: {result:?}"
+            );
         }
     }
 
