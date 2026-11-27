@@ -8,5 +8,11 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+bech32.workspace = true
+getrandom.workspace = true
+x25519-dalek.workspace = true
+zeroize.workspace = true
+
 [lints]
 workspace = true
