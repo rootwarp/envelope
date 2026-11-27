@@ -25,6 +25,7 @@ const USAGE_MARK: &str = "MARKERxyzzy";
 /// The usage text of the production table at this phase.
 const PRODUCTION_USAGE: &str = "\
 envelope keygen  -out identity.txt
+envelope restore -identity identity.txt -in shards/ -out secret.bin
 envelope recipient -identity identity.txt
 envelope help [command]
 envelope -version

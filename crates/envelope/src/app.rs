@@ -7,7 +7,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -16,13 +16,14 @@ use crate::help::{self, HELP_FLAG, Parsed, parse_with_help};
 use crate::keygen::KEYGEN;
 use crate::parser::{Flag, FlagKind, Invocation};
 use crate::recipient::RECIPIENT;
+use crate::restore::RESTORE;
 use crate::suggest::suggest;
 use crate::usage::{USAGE_HELP, USAGE_VERSION};
 
 /// The commands of the binary, in the order of the Go binary. The help
 /// command is not in the table, because each table has it. The root flag
 /// `-version` is in [`ROOT_FLAGS`].
-pub(crate) const COMMANDS: &[Command] = &[KEYGEN, RECIPIENT];
+pub(crate) const COMMANDS: &[Command] = &[KEYGEN, RESTORE, RECIPIENT];
 
 /// The flags of the root. `-version` is a branch before the dispatch. At the
 /// root it is also a flag, so `--version=true` parses and gives the usage text,
@@ -98,6 +99,20 @@ impl fmt::Debug for Io<'_> {
 /// `c.String` gives in the Go binary.
 pub(crate) fn required_path<'a>(invocation: &'a Invocation, name: &str) -> &'a Path {
     invocation.path(name).unwrap_or_else(|| Path::new(""))
+}
+
+/// The values of the required path list flag `name`, in the order of the
+/// command line. The dispatch checks each required flag before it calls the
+/// handler, so the list has at least one value. If the flag table has no list
+/// flag `name`, the list is empty, as the value that `c.StringSlice` gives in
+/// the Go binary.
+pub(crate) fn required_paths(invocation: &Invocation, name: &str) -> Vec<PathBuf> {
+    invocation
+        .list(name)
+        .unwrap_or_default()
+        .iter()
+        .map(PathBuf::from)
+        .collect()
 }
 
 /// The usage text of the root: the usage line of each command, then the lines
@@ -205,5 +220,21 @@ mod tests {
         let invocation = parse(&args, &flags, |_| false).expect("the arguments parse");
         assert_eq!(required_path(&invocation, "out"), Path::new("a b"));
         assert_eq!(required_path(&invocation, "identity"), Path::new(""));
+    }
+
+    #[test]
+    fn test_required_paths() {
+        let flags = [
+            Flag::required("in", FlagKind::PathList),
+            Flag::required("out", FlagKind::Path),
+        ];
+        let args = ["-in", "b", "-out", "o", "--in=a,c"].map(OsString::from);
+        let invocation = parse(&args, &flags, |_| false).expect("the arguments parse");
+        assert_eq!(
+            required_paths(&invocation, "in"),
+            [PathBuf::from("b"), PathBuf::from("a,c")]
+        );
+        assert!(required_paths(&invocation, "out").is_empty());
+        assert!(required_paths(&invocation, "identity").is_empty());
     }
 }

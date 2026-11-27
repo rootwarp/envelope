@@ -10,12 +10,15 @@
 #[allow(dead_code, reason = "this file does not use each helper of the module")]
 mod common;
 
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use common::ScratchDir;
+use sha2::{Digest, Sha256};
 
 /// The recipient that the Go binary of this tree prints for the identity of
 /// `fixtures/v1-shardset` (`envelope recipient -identity identity.txt`).
@@ -258,5 +261,576 @@ fn test_keygen_mode_is_0600_under_each_umask() {
         assert_eq!(mode(&path), 0o600, "umask {mask}");
         let out = recipient(&path);
         assert_eq!(out.status.code(), Some(0), "umask {mask}: {out:?}");
+    }
+}
+
+// Phase P2: restore.
+//
+// The demo of the phase:
+//
+//     envelope-go split -identity id.txt -in secret.bin -out shards/ -k 3 -n 5
+//     rm shards/shard-00 shards/shard-01
+//     envelope restore -identity id.txt -in shards/ -out restored.bin
+//     cmp secret.bin restored.bin
+//
+// The tests read the shard sets that the Go binary wrote into `fixtures/`.
+// They copy a set into a scratch directory before the binary reads it, and
+// they compare the restored file with `payload.sha256` of the set. Each
+// expected stderr is the stderr of the Go binary of this tree for the same
+// command line.
+
+/// The ten geometry fixtures, `fixtures/geometry/<k>-<n>`.
+const GEOMETRIES: [(usize, usize); 10] = [
+    (1, 2),
+    (2, 3),
+    (3, 5),
+    (4, 5),
+    (10, 14),
+    (17, 20),
+    (100, 101),
+    (1, 256),
+    (128, 256),
+    (255, 256),
+];
+
+/// The geometry fixture of the demo: a `(3, 5)` set.
+const DEMO_SET: &str = "geometry/3-5";
+
+/// The directory of the Go-written fixtures.
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
+}
+
+/// The bytes of `path`. A path can hold bytes that are not UTF-8, and the
+/// binary writes them as they are.
+fn path_bytes(path: &Path) -> &[u8] {
+    path.as_os_str().as_bytes()
+}
+
+/// The bytes of `text`, then the bytes of `path`, then a newline.
+fn line_with_path(text: &str, path: &Path) -> Vec<u8> {
+    [text.as_bytes(), path_bytes(path), b"\n"].concat()
+}
+
+/// Asserts that stderr is exactly `want`, byte for byte. The message shows
+/// the two texts, with each byte that is not UTF-8 replaced.
+fn assert_stderr(out: &Output, want: &[u8], name: &str) {
+    assert!(
+        out.stderr == want,
+        "{name}: stderr\n got: {:?}\nwant: {:?}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(want)
+    );
+}
+
+/// The name of the shard file of index `index`.
+fn shard_name(index: usize) -> String {
+    format!("shard-{index:02}")
+}
+
+/// Runs the binary with `args` in the directory `dir`.
+#[expect(
+    clippy::disallowed_types,
+    reason = "an acceptance test runs the built binary"
+)]
+fn envelope_in<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_envelope"))
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("run the envelope binary")
+}
+
+/// Writes the identity of the fixture `set` to `path` with mode 0600. The
+/// line is assembled at run time.
+fn write_identity(set: &Path, path: &Path) {
+    let data = fs::read_to_string(set.join("identity.bech32data"))
+        .expect("read the bech32 data of the fixture");
+    fs::write(path, format!("{}{}\n", identity_prefix(), data.trim_end()))
+        .expect("write the identity file");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("set the mode");
+}
+
+/// The digest and the length of the payload of a fixture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Payload {
+    digest: String,
+    len: usize,
+}
+
+impl Payload {
+    /// Reads `payload.sha256` of the fixture `set`.
+    fn of(set: &Path) -> Payload {
+        let text = fs::read_to_string(set.join("payload.sha256")).expect("read payload.sha256");
+        let (digest, len) = text
+            .trim_end()
+            .split_once("  ")
+            .expect("payload.sha256 is '<digest>  <length>'");
+        Payload {
+            digest: digest.to_owned(),
+            len: len.parse().expect("the payload length is a number"),
+        }
+    }
+
+    /// The digest and the length of the file at `path`.
+    fn of_file(path: &Path) -> Payload {
+        let bytes = fs::read(path).expect("read the restored file");
+        Payload {
+            digest: Sha256::digest(&bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+            len: bytes.len(),
+        }
+    }
+}
+
+/// A copy of one Go-written shard set in a scratch directory: the shard
+/// directory `shards/`, the identity file `id.txt` and the output path
+/// `restored.bin`.
+struct ShardSet {
+    dir: ScratchDir,
+    fixture: PathBuf,
+}
+
+impl ShardSet {
+    /// Copies `manifest.age` and each shard of `fixtures/<name>`, and writes
+    /// its identity.
+    fn copy(name: &str) -> ShardSet {
+        let fixture = fixtures().join(name);
+        let dir = ScratchDir::new("envelope-acceptance-restore");
+        let set = ShardSet { dir, fixture };
+        set.copy_into(&set.shards());
+        write_identity(&set.fixture, &set.identity());
+        set
+    }
+
+    /// Copies the manifest and the shards of the fixture into `dest`.
+    fn copy_into(&self, dest: &Path) {
+        fs::create_dir_all(dest).expect("create the shard directory");
+        for entry in fs::read_dir(&self.fixture).expect("read the fixture") {
+            let entry = entry.expect("read a fixture entry");
+            let name = entry.file_name();
+            let name = name.to_str().expect("a fixture name is UTF-8");
+            if name == "manifest.age" || name.starts_with("shard-") {
+                fs::copy(entry.path(), dest.join(name)).expect("copy a fixture file");
+            }
+        }
+    }
+
+    fn root(&self) -> &Path {
+        self.dir.root()
+    }
+
+    fn shards(&self) -> PathBuf {
+        self.root().join("shards")
+    }
+
+    fn identity(&self) -> PathBuf {
+        self.root().join("id.txt")
+    }
+
+    fn out(&self) -> PathBuf {
+        self.root().join("restored.bin")
+    }
+
+    fn payload(&self) -> Payload {
+        Payload::of(&self.fixture)
+    }
+
+    /// Removes the shard of index `index` from the shard directory.
+    fn remove_shard(&self, index: usize) {
+        fs::remove_file(self.shards().join(shard_name(index))).expect("remove a shard");
+    }
+
+    /// Changes one byte of the shard of index `index`.
+    fn corrupt_shard(&self, index: usize) {
+        let path = self.shards().join(shard_name(index));
+        let mut bytes = fs::read(&path).expect("read a shard");
+        let at = bytes.len() / 2;
+        bytes[at] ^= 0x01;
+        fs::write(&path, bytes).expect("write a shard");
+    }
+
+    /// Runs `restore -identity id.txt -in shards -out restored.bin` with
+    /// absolute paths.
+    fn restore(&self) -> Output {
+        self.restore_with(&[&self.identity()], &self.shards())
+    }
+
+    /// Runs restore with the identity files `identities` and the shard
+    /// directory `shards`.
+    fn restore_with(&self, identities: &[&Path], shards: &Path) -> Output {
+        let mut args: Vec<&OsStr> = vec![OsStr::new("restore")];
+        for identity in identities {
+            args.extend([OsStr::new("-identity"), identity.as_os_str()]);
+        }
+        let out = self.out();
+        args.extend([OsStr::new("-in"), shards.as_os_str()]);
+        args.extend([OsStr::new("-out"), out.as_os_str()]);
+        envelope_in(self.root(), &args)
+    }
+
+    /// Asserts a restore that printed `lines` and then the status line of
+    /// the Go binary, and that wrote the payload of the fixture with mode
+    /// 0600 and left no `.partial`.
+    fn assert_restored(&self, out: &Output, lines: &str) {
+        let name = self.fixture.display();
+        let payload = self.payload();
+        assert_eq!(out.status.code(), Some(0), "{name}: {out:?}");
+        assert!(out.stdout.is_empty(), "{name}: restore printed on stdout");
+        let status = [
+            lines.as_bytes(),
+            &line_with_path(&format!("restored {} bytes to ", payload.len), &self.out()),
+        ]
+        .concat();
+        assert_stderr(out, &status, &name.to_string());
+        assert_eq!(Payload::of_file(&self.out()), payload, "{name}");
+        assert_eq!(mode(&self.out()), 0o600, "{name}: the mode of -out");
+        assert!(!self.partial().exists(), "{name}: a .partial is left");
+    }
+
+    /// Asserts a refusal with exit code 1, exactly `stderr`, nothing on
+    /// stdout, and no output file and no `.partial`.
+    fn assert_refused(&self, out: &Output, stderr: &[u8]) {
+        let name = self.fixture.display();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        assert!(out.stdout.is_empty(), "{name}: restore printed on stdout");
+        assert_stderr(out, stderr, &name.to_string());
+        assert!(!self.out().exists(), "{name}: restore wrote -out");
+        assert!(!self.partial().exists(), "{name}: a .partial is left");
+    }
+
+    fn partial(&self) -> PathBuf {
+        self.root().join("restored.bin.partial")
+    }
+}
+
+// The tests below name each geometry fixture. A new or a removed fixture
+// directory must change GEOMETRIES.
+#[test]
+fn test_geometry_fixtures_are_the_ten_sets() {
+    let mut found: Vec<String> = fs::read_dir(fixtures().join("geometry"))
+        .expect("read fixtures/geometry")
+        .map(|entry| entry.expect("read an entry").path())
+        .filter(|path| path.is_dir())
+        .map(|path| {
+            path.file_name()
+                .and_then(OsStr::to_str)
+                .expect("a UTF-8 name")
+                .to_owned()
+        })
+        .collect();
+    found.sort();
+    let mut want: Vec<String> = GEOMETRIES.iter().map(|(k, n)| format!("{k}-{n}")).collect();
+    want.sort();
+    assert_eq!(found, want);
+    for (k, n) in GEOMETRIES {
+        let set = fixtures().join(format!("geometry/{k}-{n}"));
+        for index in 0..n {
+            assert!(
+                set.join(shard_name(index)).is_file(),
+                "{k}-{n}: no {}",
+                shard_name(index)
+            );
+        }
+        assert!(
+            !set.join(shard_name(n)).exists(),
+            "{k}-{n}: too many shards"
+        );
+    }
+}
+
+// The demo of the phase. The Go binary wrote fixtures/geometry/3-5 with
+// split -k 3 -n 5. Two data shards are deleted, and the restore gives the
+// payload back byte for byte.
+#[test]
+#[ignore = "P2"]
+fn test_restore_phase_demo() {
+    let set = ShardSet::copy(DEMO_SET);
+    set.remove_shard(0);
+    set.remove_shard(1);
+    let out = set.restore();
+    set.assert_restored(&out, "");
+}
+
+// The golden v1 set of the Go tree restores. An existing -out with other
+// content and mode 0644 is replaced, and the result has mode 0600.
+#[test]
+#[ignore = "P2"]
+fn test_restore_the_v1_shardset() {
+    let set = ShardSet::copy("v1-shardset");
+    let out = set.restore();
+    set.assert_restored(&out, "");
+
+    fs::write(set.out(), b"older content").expect("write an older -out");
+    fs::set_permissions(set.out(), fs::Permissions::from_mode(0o644)).expect("set the mode");
+    let out = set.restore();
+    set.assert_restored(&out, "");
+}
+
+// Each geometry fixture restores with no lost shard.
+#[test]
+#[ignore = "P2"]
+fn test_restore_each_geometry_with_no_loss() {
+    for (k, n) in GEOMETRIES {
+        let set = ShardSet::copy(&format!("geometry/{k}-{n}"));
+        let out = set.restore();
+        set.assert_restored(&out, "");
+    }
+}
+
+// Each geometry fixture restores with its first min(k, n - k) data shards
+// deleted: the most data shards that a set can lose.
+#[test]
+#[ignore = "P2"]
+fn test_restore_each_geometry_with_lost_data_shards() {
+    for (k, n) in GEOMETRIES {
+        let set = ShardSet::copy(&format!("geometry/{k}-{n}"));
+        for index in 0..k.min(n - k) {
+            set.remove_shard(index);
+        }
+        let out = set.restore();
+        set.assert_restored(&out, "");
+    }
+}
+
+// A shard with a changed byte fails its digest. The Go binary names its
+// index and restores from the other shards.
+#[test]
+#[ignore = "P2"]
+fn test_restore_with_a_corrupt_shard() {
+    let set = ShardSet::copy(DEMO_SET);
+    set.corrupt_shard(1);
+    let out = set.restore();
+    set.assert_restored(&out, "failed digest at index 1\n");
+}
+
+// The stderr lines come in two phases, as in the Go binary: each "unusable"
+// line, then each "failed digest" line, and not in index order. shard-00
+// fails its digest, and shard-01 is too short to be usable.
+#[test]
+#[ignore = "P2"]
+fn test_restore_reports_unusable_shards_before_failed_digests() {
+    let set = ShardSet::copy(DEMO_SET);
+    set.corrupt_shard(0);
+    let short = set.shards().join(shard_name(1));
+    let bytes = fs::read(&short).expect("read a shard");
+    fs::write(&short, &bytes[..10]).expect("truncate a shard");
+    let out = set.restore();
+    set.assert_restored(
+        &out,
+        "unusable shard at index 1\nfailed digest at index 0\n",
+    );
+}
+
+// A failure after the decrypt: -out is a directory that is not empty, so
+// the commit by rename fails. The restore removes its .partial, and the
+// directory and its file do not change. Go os.Rename gives EEXIST for a
+// directory as the new name before it calls rename(2), on darwin and on
+// linux (src/os/file_unix.go of go1.26.6). Thus the text is the same on
+// each target.
+#[test]
+#[ignore = "P2"]
+fn test_restore_onto_a_directory_fails_and_removes_the_partial() {
+    let set = ShardSet::copy(DEMO_SET);
+    fs::create_dir(set.out()).expect("create -out as a directory");
+    let kept = set.out().join("keep");
+    fs::write(&kept, b"keep\n").expect("write a file in -out");
+    let out = set.restore();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(out.stdout.is_empty(), "restore printed on stdout");
+    let want = [
+        b"rename onto ".as_slice(),
+        path_bytes(&set.out()),
+        b": rename ",
+        path_bytes(&set.partial()),
+        b" ",
+        path_bytes(&set.out()),
+        b": file exists\n",
+    ]
+    .concat();
+    assert_stderr(&out, &want, "-out is a directory");
+    assert!(!set.partial().exists(), "a .partial is left");
+    assert!(set.out().is_dir(), "-out is not a directory");
+    assert_eq!(
+        fs::read(&kept).ok().as_deref(),
+        Some(b"keep\n".as_slice()),
+        "restore changed the file in -out"
+    );
+    let names: Vec<_> = fs::read_dir(set.out())
+        .expect("read -out")
+        .map(|entry| entry.expect("read an entry").file_name())
+        .collect();
+    assert_eq!(names, ["keep"], "restore changed -out");
+}
+
+// Ported from TestAcceptance_TooManyLosses of cmd/envelope/acceptance_test.go
+// and TestTooFewShardsCountsInStderr of main_test.go: with fewer than k
+// usable shards, restore fails with the two counts and writes nothing.
+#[test]
+#[ignore = "P2"]
+fn test_restore_with_too_few_shards() {
+    let set = ShardSet::copy(DEMO_SET);
+    for index in 0..3 {
+        set.remove_shard(index);
+    }
+    let out = set.restore();
+    set.assert_refused(&out, b"need at least 3 usable shards, have 2\n");
+
+    // A corrupt shard is not usable: its line comes before the error.
+    let set = ShardSet::copy(DEMO_SET);
+    set.remove_shard(0);
+    set.remove_shard(1);
+    set.corrupt_shard(3);
+    let out = set.restore();
+    set.assert_refused(
+        &out,
+        b"failed digest at index 3\nneed at least 3 usable shards, have 2\n",
+    );
+}
+
+// Ported from TestAcceptance_WrongIdentity of cmd/envelope/acceptance_test.go:
+// the identity of a different set opens nothing and writes nothing.
+#[test]
+#[ignore = "P2"]
+fn test_restore_with_a_wrong_identity() {
+    let set = ShardSet::copy(DEMO_SET);
+    let other = set.root().join("other.txt");
+    write_identity(&fixtures().join("geometry/2-3"), &other);
+    let out = set.restore_with(&[&other], &set.shards());
+    set.assert_refused(
+        &out,
+        &line_with_path("no identity matched the file: ", &other),
+    );
+
+    // The identities are tried in the order given, so a wrong identity
+    // before the right one does not stop the restore.
+    let out = set.restore_with(&[&other, &set.identity()], &set.shards());
+    set.assert_restored(&out, "");
+}
+
+// A shard directory with no manifest.age.
+#[test]
+#[ignore = "P2"]
+fn test_restore_with_no_manifest() {
+    let set = ShardSet::copy(DEMO_SET);
+    fs::remove_file(set.shards().join("manifest.age")).expect("remove the manifest");
+    let out = set.restore();
+    set.assert_refused(
+        &out,
+        &line_with_path(
+            "no manifest.age in the shard directory: ",
+            &set.shards().join("manifest.age"),
+        ),
+    );
+}
+
+// A .partial of an earlier run blocks the restore and does not change.
+#[test]
+#[ignore = "P2"]
+fn test_restore_refuses_a_leftover_partial() {
+    let set = ShardSet::copy(DEMO_SET);
+    fs::write(set.partial(), b"leftover").expect("write a .partial");
+    let out = set.restore();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(out.stdout.is_empty(), "restore printed on stdout");
+    assert_stderr(
+        &out,
+        &line_with_path(
+            "a .partial file from a previous run is present: ",
+            &set.partial(),
+        ),
+        "leftover .partial",
+    );
+    assert!(!set.out().exists(), "restore wrote -out");
+    assert_eq!(
+        fs::read(set.partial()).expect("read the .partial"),
+        b"leftover"
+    );
+}
+
+// Ported from TestCommaDirectoryIsOneDirectory and TestTrailingSpaceDirectory
+// of cmd/envelope/indir_test.go: a comma and a trailing space are plain
+// characters of the -in directory.
+#[test]
+#[ignore = "P2"]
+fn test_restore_from_a_directory_with_a_comma_or_a_space() {
+    for dir_name in ["a,b", "shards "] {
+        let set = ShardSet::copy(DEMO_SET);
+        // Only the directory with the comma or the space has a set. Thus a
+        // restore that splits or trims the value finds no set.
+        fs::remove_dir_all(set.shards()).expect("remove the shard directory");
+        let dir = set.root().join(dir_name);
+        set.copy_into(&dir);
+        let out = set.restore_with(&[&set.identity()], &dir);
+        set.assert_restored(&out, "");
+    }
+}
+
+/// The malformed fixtures that this phase does not restore: bundles and
+/// manifest v2 (P6), and hybrid identities (P7).
+const MALFORMED_LATER: [&str; 2] = ["bundle-", "identity-hybrid-"];
+
+/// The number of malformed restore cases of this phase.
+const MALFORMED_CASES: usize = 20;
+
+// Each malformed fixture of a v1 set and a file identity: the exit code and
+// the stderr that the Go binary recorded, byte for byte, and no output.
+#[test]
+#[ignore = "P2"]
+fn test_restore_the_malformed_fixtures() {
+    let mut cases: Vec<PathBuf> = fs::read_dir(fixtures().join("malformed"))
+        .expect("read fixtures/malformed")
+        .map(|entry| entry.expect("read an entry").path())
+        .filter(|path| path.is_dir())
+        .filter(|path| {
+            let name = path.file_name().and_then(OsStr::to_str).expect("UTF-8");
+            !MALFORMED_LATER
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+        })
+        .collect();
+    cases.sort();
+    assert_eq!(cases.len(), MALFORMED_CASES, "{cases:?}");
+    for case in cases {
+        let name = case.display();
+        let dir = ScratchDir::new("envelope-acceptance-malformed");
+        let recorded = [
+            "README.md",
+            "args",
+            "exit-code",
+            "stderr",
+            "identity.bech32data",
+        ];
+        for entry in fs::read_dir(&case).expect("read the case") {
+            let entry = entry.expect("read an entry");
+            let file = entry.file_name();
+            if !recorded.iter().any(|r| OsStr::new(r) == file) {
+                fs::copy(entry.path(), dir.root().join(&file)).expect("copy a case file");
+            }
+        }
+        if case.join("identity.bech32data").exists() {
+            write_identity(&case, &dir.root().join("identity.txt"));
+        }
+        let args = fs::read_to_string(case.join("args")).expect("read args");
+        let args: Vec<&str> = args.lines().collect();
+        assert_eq!(args.first(), Some(&"restore"), "{name}: not a restore case");
+        let code: i32 = fs::read_to_string(case.join("exit-code"))
+            .expect("read exit-code")
+            .trim()
+            .parse()
+            .expect("the exit code is a number");
+        let stderr = fs::read(case.join("stderr")).expect("read stderr");
+
+        let out = envelope_in(dir.root(), &args);
+        assert_eq!(out.status.code(), Some(code), "{name}: {out:?}");
+        assert!(out.stdout.is_empty(), "{name}: restore printed on stdout");
+        assert_stderr(&out, &stderr, &name.to_string());
+        assert!(!dir.root().join("out.bin").exists(), "{name}: wrote -out");
+        assert!(
+            !dir.root().join("out.bin.partial").exists(),
+            "{name}: a .partial is left"
+        );
     }
 }

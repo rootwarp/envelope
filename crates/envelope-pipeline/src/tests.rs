@@ -235,10 +235,86 @@ fn test_not_built_texts() {
         (Feature::RecipientBundle, BUNDLE),
         (Feature::HybridKeys, HYBRID),
         (Feature::PluginIdentities, PLUGIN),
+        (Feature::Restore, "restore is not built yet"),
+        (
+            Feature::RestoreManyDirectories,
+            "restore from many directories is not built yet",
+        ),
     ] {
         let error = Error::NotBuilt(feature);
         assert_eq!(error.to_string(), want);
         assert_eq!(error.render(), want.as_bytes());
         assert!(std::error::Error::source(&error).is_none());
     }
+}
+
+/// The options of a restore into `dir`, with `in_dirs` shard directories.
+fn restore_options(dir: &TempDir, in_dirs: &[&str]) -> RestoreOptions {
+    RestoreOptions {
+        identity_paths: vec![dir.join("identity.txt")],
+        in_dirs: in_dirs.iter().map(|name| dir.join(name)).collect(),
+        out_path: dir.join("out.bin"),
+    }
+}
+
+/// The names of the entries of `dir`, sorted.
+fn entries(dir: &TempDir) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(&dir.0)
+        .expect("read the directory")
+        .map(|entry| {
+            entry
+                .expect("read an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn test_restore_is_not_built_yet() {
+    let dir = TempDir::new();
+    fs::create_dir(dir.join("shards")).expect("create the shard directory");
+    let mut status = Vec::new();
+    let error = session()
+        .restore(&restore_options(&dir, &["shards"]), &mut status)
+        .expect_err("restore is a stub");
+    assert!(
+        matches!(error, Error::NotBuilt(Feature::Restore)),
+        "{error:?}"
+    );
+    assert_eq!(error.to_string(), "restore is not built yet");
+    assert_eq!(error.render(), b"restore is not built yet");
+    assert!(std::error::Error::source(&error).is_none());
+    assert!(status.is_empty(), "the stub wrote a status line");
+    assert_eq!(entries(&dir), ["shards"], "the stub made a file");
+}
+
+// More than one -in is a feature of a later phase. The text names the
+// feature, and the stub touches no file.
+#[test]
+fn test_restore_from_many_directories_is_not_built_yet() {
+    let dir = TempDir::new();
+    for in_dirs in [&["a", "b"][..], &["a", "a"], &["a", "b", "c"]] {
+        let mut status = Vec::new();
+        let error = session()
+            .restore(&restore_options(&dir, in_dirs), &mut status)
+            .expect_err("restore is a stub");
+        assert!(
+            matches!(error, Error::NotBuilt(Feature::RestoreManyDirectories)),
+            "{in_dirs:?}: {error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "restore from many directories is not built yet",
+            "{in_dirs:?}"
+        );
+        assert!(
+            status.is_empty(),
+            "{in_dirs:?}: the stub wrote a status line"
+        );
+    }
+    assert!(entries(&dir).is_empty(), "the stub made a file");
 }

@@ -18,6 +18,7 @@ const USAGE_MARK: &str = "MARKERxyzzy";
 /// The usage text of the production table at this phase.
 const PRODUCTION_USAGE: &str = "\
 envelope keygen  -out identity.txt
+envelope restore -identity identity.txt -in shards/ -out secret.bin
 envelope recipient -identity identity.txt
 envelope help [command]
 envelope -version
@@ -85,8 +86,9 @@ fn test_phase_demo() {
 }
 
 // Ported from cmd/envelope/streams_test.go: the cases that need no command,
-// and new cases of keygen and recipient. The Go case "split -h" is the case
-// "help -h" here, and the case "split missing flags" lands with split.
+// and new cases of keygen, recipient and restore. The Go case "split -h" is
+// the case "help -h" here, and the case "split missing flags" lands with
+// split.
 #[test]
 fn test_subprocess_streams_match_run() {
     let cases: &[(&str, &[&str])] = &[
@@ -101,6 +103,21 @@ fn test_subprocess_streams_match_run() {
         ("keygen -h", &["keygen", "-h"]),
         ("recipient missing flags", &["recipient"]),
         ("recipient -h", &["recipient", "-h"]),
+        ("restore missing flags", &["restore"]),
+        ("restore -h", &["restore", "-h"]),
+        (
+            "restore stray (marker)",
+            &[
+                "restore",
+                "-identity",
+                "i",
+                "-in",
+                "d",
+                "-out",
+                "o",
+                USAGE_MARK,
+            ],
+        ),
     ];
     for (name, args) in cases {
         let child = envelope(args);

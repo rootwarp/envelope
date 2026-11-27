@@ -19,6 +19,8 @@ bech32 = { version = "0.12.0", default-features = false }
 getrandom = "0.4.3"
 x25519-dalek = { version = "3.0.0", default-features = false, features = ["static_secrets", "zeroize"] }
 zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+# The digest of the payload in the acceptance tests of the binary (AD-2).
+sha2 = { version = "0.11.2", default-features = false }
 
 # Only the crates that opt in with `[lints] workspace = true` get these lints:
 # envelope-age, envelope-erasure and envelope-manifest.

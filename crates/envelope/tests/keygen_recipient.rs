@@ -25,6 +25,7 @@ const USAGE_RECIPIENT: &str = "envelope recipient -identity identity.txt";
 /// The usage text of the production table at this phase.
 const PRODUCTION_USAGE: &str = "\
 envelope keygen  -out identity.txt
+envelope restore -identity identity.txt -in shards/ -out secret.bin
 envelope recipient -identity identity.txt
 envelope help [command]
 envelope -version
@@ -283,6 +284,7 @@ NAME:
 
 USAGE:
    envelope keygen  -out identity.txt
+   envelope restore -identity identity.txt -in shards/ -out secret.bin
    envelope recipient -identity identity.txt
    envelope help [command]
    envelope -version
@@ -290,6 +292,7 @@ USAGE:
 COMMANDS:
    help, h    show help for envelope or one command
    keygen     create an identity file
+   restore    restore a file from k shards
    recipient  print the public recipient of an identity file
 
 GLOBAL OPTIONS:

@@ -136,6 +136,7 @@ The Rust binary has these commands:
 | `envelope -version` | Prints `envelope 0.2.0-dev` and the version of each primitive crate in `Cargo.lock`. |
 | `envelope help [command]` | Prints help on stdout. `h`, `-h` and `--help` also print help, at the root and after a command. |
 | `envelope keygen -out identity.txt` | Writes one new X25519 identity line with mode 0600 and prints nothing. The file is made with `O_EXCL`, synced, set to mode 0600, and its directory is synced. An existing path gives `identity file already exists` and exit code 1, and the path does not change. |
+| `envelope restore -identity identity.txt -in shards/ -out secret.bin` | Not built yet. The command has the flags, the usage line and the help page of the Go binary. `-identity` and `-in` can be repeated, and a comma is a plain character of a value. A valid command line gives `restore is not built yet` and exit code 1, and no file changes. With more than one `-in`, the text is `restore from many directories is not built yet`. |
 | `envelope recipient -identity identity.txt` | Prints the `age1` recipient of a file identity on one line. The file is read one time, with a limit of 16 MiB, and does not change. A bundle gives `recipient with a bundle is not built yet`, a hybrid identity gives `hybrid keys are not built yet`, and a plugin identity gives `plugin identities are not built yet`, each with exit code 1. |
 
 With no argument, or with an unknown command, the Rust binary prints the usage

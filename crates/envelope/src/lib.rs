@@ -24,6 +24,7 @@ mod lockfile;
 mod parser;
 mod process;
 mod recipient;
+mod restore;
 mod sticky;
 mod strconv;
 mod suggest;
@@ -152,6 +153,55 @@ mod tests {
             );
         }
         assert!(!dir.exists(), "a command made the directory");
+    }
+
+    // The row of restore calls the pipeline, not the stub of the table
+    // (Action::NotBuilt). The two errors have the same text, so the test
+    // compares the variants. The stub makes no file.
+    #[test]
+    fn test_restore_calls_the_pipeline() {
+        let dir = std::env::temp_dir().join(format!("envelope-lib-restore-{}", std::process::id()));
+        assert!(!dir.exists(), "the test directory exists");
+        let path = |name: &str| dir.join(name).to_str().expect("UTF-8").to_owned();
+        let (identity, shards, out) = (path("id.txt"), path("shards"), path("out.bin"));
+        for (args, feature) in [
+            (
+                vec![
+                    "restore",
+                    "-identity",
+                    &identity,
+                    "-in",
+                    &shards,
+                    "-out",
+                    &out,
+                ],
+                envelope_pipeline::Feature::Restore,
+            ),
+            (
+                vec![
+                    "restore",
+                    "-identity",
+                    &identity,
+                    "-in",
+                    &shards,
+                    "-in",
+                    &shards,
+                    "-out",
+                    &out,
+                ],
+                envelope_pipeline::Feature::RestoreManyDirectories,
+            ),
+        ] {
+            let result = run_production(&args);
+            assert!(
+                matches!(
+                    &result,
+                    Err(Error::Pipeline(envelope_pipeline::Error::NotBuilt(f))) if *f == feature
+                ),
+                "{args:?}: {result:?}"
+            );
+        }
+        assert!(!dir.exists(), "restore made the directory");
     }
 
     // Ported from cmd/envelope/stdout_test.go.

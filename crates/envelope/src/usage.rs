@@ -4,6 +4,10 @@
 /// The usage line of `keygen`.
 pub(crate) const USAGE_KEYGEN: &str = "envelope keygen  -out identity.txt";
 
+/// The usage line of `restore`.
+pub(crate) const USAGE_RESTORE: &str =
+    "envelope restore -identity identity.txt -in shards/ -out secret.bin";
+
 /// The usage line of `recipient`.
 pub(crate) const USAGE_RECIPIENT: &str = "envelope recipient -identity identity.txt";
 
@@ -20,6 +24,9 @@ pub(crate) const SUMMARY_ROOT: &str =
 /// The summary of `keygen`.
 pub(crate) const SUMMARY_KEYGEN: &str = "create an identity file";
 
+/// The summary of `restore`.
+pub(crate) const SUMMARY_RESTORE: &str = "restore a file from k shards";
+
 /// The summary of `recipient`.
 pub(crate) const SUMMARY_RECIPIENT: &str = "print the public recipient of an identity file";
 
@@ -33,6 +40,17 @@ Losing the identity is unrecoverable.
 
 Examples:
   envelope keygen -out identity.txt";
+
+/// The description of `restore`.
+pub(crate) const DESCRIPTION_RESTORE: &str = "Restores a file from at least k shards and a manifest.age in -in.
+-identity may be repeated. Identities are tried in the order given.
+-in may be repeated. Directories are searched in the order given; the first usable copy of each shard wins. A manifest is needed in at least one of them.
+The result is mode 0600. An existing -out is overwritten.
+Only a leftover .partial blocks restore; an existing destination file is replaced without asking.
+
+Examples:
+  envelope restore -identity identity.txt -in shards/ -out secret.bin
+  envelope restore -identity identity.txt -in /mnt/a -in /mnt/b -in /mnt/c -out secret.bin";
 
 /// The description of `recipient`.
 pub(crate) const DESCRIPTION_RECIPIENT: &str = "Prints the public age1 recipient of -identity.

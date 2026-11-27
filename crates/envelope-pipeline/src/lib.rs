@@ -9,15 +9,19 @@
 //!   `internal/pipeline/keygen.go`.
 //! - [`Session::recipient`] gives the recipient of a file identity. The Go
 //!   source is `internal/pipeline/recipient.go`, the file identity part.
+//! - [`Session::restore`] restores a file from a shard set. The Go source is
+//!   `internal/pipeline/restore.go`. At this stage the function is a stub: it
+//!   gives [`Error::NotBuilt`] and touches no file.
 //!
 //! A feature of a built command that a later phase adds gives
 //! [`Error::NotBuilt`] and exit code 1: `recipient` with a bundle, a hybrid
-//! key or a plugin identity.
+//! key or a plugin identity, and `restore` from more than one directory.
 
 use std::ffi::OsStr;
 use std::fmt;
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -49,7 +53,20 @@ pub struct Session {
     cancel: Cancel,
 }
 
-/// A feature of a built command that a later phase adds.
+/// The options of [`Session::restore`]. The Go source is `RestoreOptions`
+/// in `internal/pipeline/restore.go`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreOptions {
+    /// The identity files, in the order of `-identity`.
+    pub identity_paths: Vec<PathBuf>,
+    /// The shard directories, in the order of `-in`.
+    pub in_dirs: Vec<PathBuf>,
+    /// The output file.
+    pub out_path: PathBuf,
+}
+
+/// A feature that a later phase adds: a command that is not built yet, or a
+/// feature of a built command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Feature {
     /// `recipient` of an identity bundle.
@@ -58,6 +75,10 @@ pub enum Feature {
     HybridKeys,
     /// Plugin identity stubs.
     PluginIdentities,
+    /// The command `restore`.
+    Restore,
+    /// `restore` from more than one `-in` directory.
+    RestoreManyDirectories,
 }
 
 impl Feature {
@@ -67,6 +88,8 @@ impl Feature {
             Feature::RecipientBundle => "recipient with a bundle is not built yet",
             Feature::HybridKeys => "hybrid keys are not built yet",
             Feature::PluginIdentities => "plugin identities are not built yet",
+            Feature::Restore => "restore is not built yet",
+            Feature::RestoreManyDirectories => "restore from many directories is not built yet",
         }
     }
 }
@@ -163,6 +186,23 @@ impl Session {
         }
         let identity = file.single()?;
         Ok(vec![identity.recipient_string()?])
+    }
+
+    /// Restores the file of the shard set in `options.in_dirs` to
+    /// `options.out_path`. The status lines go to `status`.
+    ///
+    /// # Errors
+    ///
+    /// The function is a stub. It gives [`Error::NotBuilt`] with
+    /// [`Feature::RestoreManyDirectories`] for more than one `-in`
+    /// directory, and with [`Feature::Restore`] in each other case. It reads
+    /// no file, writes no file and writes nothing to `status`.
+    pub fn restore(&self, options: &RestoreOptions, status: &mut dyn Write) -> Result<(), Error> {
+        let _ = status;
+        if options.in_dirs.len() > 1 {
+            return Err(Error::NotBuilt(Feature::RestoreManyDirectories));
+        }
+        Err(Error::NotBuilt(Feature::Restore))
     }
 }
 
