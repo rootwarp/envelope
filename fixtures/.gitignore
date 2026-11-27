@@ -1,0 +1,5 @@
+# The root .gitignore excludes age files and shard files. The fixtures are
+# committed test data, so this directory includes them again. Identity files
+# that a test makes from the split form stay excluded.
+!*.age
+!shard-*

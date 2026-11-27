@@ -1,0 +1,7 @@
+restore
+-identity
+identity.txt
+-in
+.
+-out
+out.bin
