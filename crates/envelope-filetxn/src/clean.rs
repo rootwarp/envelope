@@ -1,5 +1,6 @@
-//! `Dir` and `Clean` of Go `path/filepath` for Unix, ported from
-//! `src/internal/filepathlite/path.go` of go1.26.6.
+//! `Dir`, `Clean` and `Join` of Go `path/filepath` for Unix, ported from
+//! `src/internal/filepathlite/path.go` and `src/path/filepath/path_unix.go`
+//! of go1.26.6.
 //!
 //! The notice of the source file, kept as BSD-3-Clause clause 1 requires:
 //!
@@ -33,6 +34,24 @@ pub fn dir(path: &Path) -> PathBuf {
         .rposition(|&b| b == SEPARATOR)
         .map_or(0, |i| i + 1);
     PathBuf::from(OsStr::from_bytes(&clean(&bytes[..end])))
+}
+
+/// Joins `dir` and `name` with one separator and cleans the result, as Go
+/// `filepath.Join(dir, name)` does on Unix. An empty element is ignored. Two
+/// empty elements give an empty path.
+///
+/// The pipeline names each file of a shard directory with this function.
+/// Thus `-in .` gives `manifest.age`, not `./manifest.age`, as in the Go
+/// binary.
+pub fn join(dir: &Path, name: &str) -> PathBuf {
+    let dir = dir.as_os_str().as_bytes();
+    let joined = match (dir.is_empty(), name.is_empty()) {
+        (true, true) => return PathBuf::new(),
+        (true, false) => clean(name.as_bytes()),
+        (false, true) => clean(dir),
+        (false, false) => clean(&[dir, b"/", name.as_bytes()].concat()),
+    };
+    PathBuf::from(OsStr::from_bytes(&joined))
 }
 
 /// Gives the shortest path that names the same file as `path` by text
@@ -174,6 +193,37 @@ mod tests {
         ];
         for (path, want) in cases {
             assert_eq!(dir(Path::new(path)), Path::new(want), "{path:?}");
+        }
+    }
+
+    // The cases of jointests in src/path/filepath/path_test.go of go1.26.6
+    // with two elements, and the shard names of the pipeline.
+    #[test]
+    fn test_join_gives_the_go_result() {
+        let cases = [
+            ("a", "b", "a/b"),
+            ("a", "", "a"),
+            ("", "b", "b"),
+            ("/", "a", "/a"),
+            ("/", "a/b", "/a/b"),
+            ("/", "", "/"),
+            ("//", "a", "/a"),
+            ("/a", "b", "/a/b"),
+            ("a/", "b", "a/b"),
+            ("a/", "", "a"),
+            ("", "", ""),
+            (".", "manifest.age", "manifest.age"),
+            ("./shards/", "shard-00", "shards/shard-00"),
+            ("a,b", "manifest.age", "a,b/manifest.age"),
+            ("shards ", "manifest.age", "shards /manifest.age"),
+            ("../x/../y", "shard-01", "../y/shard-01"),
+        ];
+        for (dir, name, want) in cases {
+            assert_eq!(
+                join(Path::new(dir), name),
+                Path::new(want),
+                "{dir:?} {name:?}"
+            );
         }
     }
 

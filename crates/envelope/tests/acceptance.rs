@@ -545,7 +545,6 @@ fn test_geometry_fixtures_are_the_ten_sets() {
 // split -k 3 -n 5. Two data shards are deleted, and the restore gives the
 // payload back byte for byte.
 #[test]
-#[ignore = "P2"]
 fn test_restore_phase_demo() {
     let set = ShardSet::copy(DEMO_SET);
     set.remove_shard(0);
@@ -557,7 +556,6 @@ fn test_restore_phase_demo() {
 // The golden v1 set of the Go tree restores. An existing -out with other
 // content and mode 0644 is replaced, and the result has mode 0600.
 #[test]
-#[ignore = "P2"]
 fn test_restore_the_v1_shardset() {
     let set = ShardSet::copy("v1-shardset");
     let out = set.restore();
@@ -571,7 +569,6 @@ fn test_restore_the_v1_shardset() {
 
 // Each geometry fixture restores with no lost shard.
 #[test]
-#[ignore = "P2"]
 fn test_restore_each_geometry_with_no_loss() {
     for (k, n) in GEOMETRIES {
         let set = ShardSet::copy(&format!("geometry/{k}-{n}"));
@@ -583,7 +580,6 @@ fn test_restore_each_geometry_with_no_loss() {
 // Each geometry fixture restores with its first min(k, n - k) data shards
 // deleted: the most data shards that a set can lose.
 #[test]
-#[ignore = "P2"]
 fn test_restore_each_geometry_with_lost_data_shards() {
     for (k, n) in GEOMETRIES {
         let set = ShardSet::copy(&format!("geometry/{k}-{n}"));
@@ -598,7 +594,6 @@ fn test_restore_each_geometry_with_lost_data_shards() {
 // A shard with a changed byte fails its digest. The Go binary names its
 // index and restores from the other shards.
 #[test]
-#[ignore = "P2"]
 fn test_restore_with_a_corrupt_shard() {
     let set = ShardSet::copy(DEMO_SET);
     set.corrupt_shard(1);
@@ -610,7 +605,6 @@ fn test_restore_with_a_corrupt_shard() {
 // line, then each "failed digest" line, and not in index order. shard-00
 // fails its digest, and shard-01 is too short to be usable.
 #[test]
-#[ignore = "P2"]
 fn test_restore_reports_unusable_shards_before_failed_digests() {
     let set = ShardSet::copy(DEMO_SET);
     set.corrupt_shard(0);
@@ -631,7 +625,6 @@ fn test_restore_reports_unusable_shards_before_failed_digests() {
 // linux (src/os/file_unix.go of go1.26.6). Thus the text is the same on
 // each target.
 #[test]
-#[ignore = "P2"]
 fn test_restore_onto_a_directory_fails_and_removes_the_partial() {
     let set = ShardSet::copy(DEMO_SET);
     fs::create_dir(set.out()).expect("create -out as a directory");
@@ -669,7 +662,6 @@ fn test_restore_onto_a_directory_fails_and_removes_the_partial() {
 // and TestTooFewShardsCountsInStderr of main_test.go: with fewer than k
 // usable shards, restore fails with the two counts and writes nothing.
 #[test]
-#[ignore = "P2"]
 fn test_restore_with_too_few_shards() {
     let set = ShardSet::copy(DEMO_SET);
     for index in 0..3 {
@@ -693,7 +685,6 @@ fn test_restore_with_too_few_shards() {
 // Ported from TestAcceptance_WrongIdentity of cmd/envelope/acceptance_test.go:
 // the identity of a different set opens nothing and writes nothing.
 #[test]
-#[ignore = "P2"]
 fn test_restore_with_a_wrong_identity() {
     let set = ShardSet::copy(DEMO_SET);
     let other = set.root().join("other.txt");
@@ -712,7 +703,6 @@ fn test_restore_with_a_wrong_identity() {
 
 // A shard directory with no manifest.age.
 #[test]
-#[ignore = "P2"]
 fn test_restore_with_no_manifest() {
     let set = ShardSet::copy(DEMO_SET);
     fs::remove_file(set.shards().join("manifest.age")).expect("remove the manifest");
@@ -728,7 +718,6 @@ fn test_restore_with_no_manifest() {
 
 // A .partial of an earlier run blocks the restore and does not change.
 #[test]
-#[ignore = "P2"]
 fn test_restore_refuses_a_leftover_partial() {
     let set = ShardSet::copy(DEMO_SET);
     fs::write(set.partial(), b"leftover").expect("write a .partial");
@@ -754,7 +743,6 @@ fn test_restore_refuses_a_leftover_partial() {
 // of cmd/envelope/indir_test.go: a comma and a trailing space are plain
 // characters of the -in directory.
 #[test]
-#[ignore = "P2"]
 fn test_restore_from_a_directory_with_a_comma_or_a_space() {
     for dir_name in ["a,b", "shards "] {
         let set = ShardSet::copy(DEMO_SET);
@@ -769,31 +757,79 @@ fn test_restore_from_a_directory_with_a_comma_or_a_space() {
 }
 
 /// The malformed fixtures that this phase does not restore: bundles and
-/// manifest v2 (P6), and hybrid identities (P7).
-const MALFORMED_LATER: [&str; 2] = ["bundle-", "identity-hybrid-"];
+/// manifest v2, hybrid identities and plugin identities. A later phase
+/// builds each of them. Until then, the binary refuses each case with the
+/// text of the feature that is not built yet, before it parses the line.
+const MALFORMED_LATER: [(&str, &str); 3] = [
+    ("bundle-", "restore with a bundle is not built yet"),
+    ("identity-hybrid-", "hybrid keys are not built yet"),
+    ("identity-plugin-", "plugin identities are not built yet"),
+];
 
 /// The number of malformed restore cases of this phase.
-const MALFORMED_CASES: usize = 20;
+const MALFORMED_CASES: usize = 19;
+
+/// The number of malformed cases of a later phase.
+const MALFORMED_LATER_CASES: usize = 10;
+
+/// The text of the later feature of the malformed case `name`, if any.
+fn later_feature(name: &str) -> Option<&'static str> {
+    MALFORMED_LATER
+        .iter()
+        .find(|(prefix, _)| name.starts_with(prefix))
+        .map(|(_, text)| *text)
+}
 
 // Each malformed fixture of a v1 set and a file identity: the exit code and
 // the stderr that the Go binary recorded, byte for byte, and no output.
 #[test]
-#[ignore = "P2"]
 fn test_restore_the_malformed_fixtures() {
     let mut cases: Vec<PathBuf> = fs::read_dir(fixtures().join("malformed"))
         .expect("read fixtures/malformed")
         .map(|entry| entry.expect("read an entry").path())
         .filter(|path| path.is_dir())
-        .filter(|path| {
-            let name = path.file_name().and_then(OsStr::to_str).expect("UTF-8");
-            !MALFORMED_LATER
-                .iter()
-                .any(|prefix| name.starts_with(prefix))
-        })
+        .filter(|path| later_feature(&case_name(path)).is_none())
         .collect();
     cases.sort();
     assert_eq!(cases.len(), MALFORMED_CASES, "{cases:?}");
     for case in cases {
+        run_malformed_case(&case, None);
+    }
+}
+
+/// The name of the case directory `path`.
+fn case_name(path: &Path) -> String {
+    path.file_name()
+        .and_then(OsStr::to_str)
+        .expect("UTF-8")
+        .to_owned()
+}
+
+// The malformed fixtures of a bundle, a hybrid identity and a plugin
+// identity: the Rust binary does not have the feature yet. It gives the text
+// of the feature, exit code 1, and no output. The exit code is the code of
+// the Go binary for each case.
+#[test]
+fn test_restore_the_malformed_fixtures_of_later_features() {
+    let mut cases: Vec<PathBuf> = fs::read_dir(fixtures().join("malformed"))
+        .expect("read fixtures/malformed")
+        .map(|entry| entry.expect("read an entry").path())
+        .filter(|path| path.is_dir())
+        .filter(|path| later_feature(&case_name(path)).is_some())
+        .collect();
+    cases.sort();
+    assert_eq!(cases.len(), MALFORMED_LATER_CASES, "{cases:?}");
+    for case in cases {
+        let text = later_feature(&case_name(&case)).expect("a later case");
+        run_malformed_case(&case, Some(text));
+    }
+}
+
+/// Runs the malformed case `case` from a copy. With `feature`, the stderr is
+/// that text. Without it, the stderr is the recorded stderr of the Go
+/// binary. The exit code is the recorded code.
+fn run_malformed_case(case: &Path, feature: Option<&str>) {
+    {
         let name = case.display();
         let dir = ScratchDir::new("envelope-acceptance-malformed");
         let recorded = [
@@ -803,7 +839,7 @@ fn test_restore_the_malformed_fixtures() {
             "stderr",
             "identity.bech32data",
         ];
-        for entry in fs::read_dir(&case).expect("read the case") {
+        for entry in fs::read_dir(case).expect("read the case") {
             let entry = entry.expect("read an entry");
             let file = entry.file_name();
             if !recorded.iter().any(|r| OsStr::new(r) == file) {
@@ -811,7 +847,7 @@ fn test_restore_the_malformed_fixtures() {
             }
         }
         if case.join("identity.bech32data").exists() {
-            write_identity(&case, &dir.root().join("identity.txt"));
+            write_identity(case, &dir.root().join("identity.txt"));
         }
         let args = fs::read_to_string(case.join("args")).expect("read args");
         let args: Vec<&str> = args.lines().collect();
@@ -821,7 +857,10 @@ fn test_restore_the_malformed_fixtures() {
             .trim()
             .parse()
             .expect("the exit code is a number");
-        let stderr = fs::read(case.join("stderr")).expect("read stderr");
+        let stderr = match feature {
+            Some(text) => format!("{text}\n").into_bytes(),
+            None => fs::read(case.join("stderr")).expect("read stderr"),
+        };
 
         let out = envelope_in(dir.root(), &args);
         assert_eq!(out.status.code(), Some(code), "{name}: {out:?}");
@@ -833,4 +872,94 @@ fn test_restore_the_malformed_fixtures() {
             "{name}: a .partial is left"
         );
     }
+}
+
+/// Runs the restore of `set` in a shell with a file size limit of one
+/// block. stderr is a pipe, which the limit does not cover.
+#[expect(
+    clippy::disallowed_types,
+    reason = "an acceptance test runs the built binary under a shell limit"
+)]
+fn restore_under_file_size_limit(set: &ShardSet) -> Output {
+    let out = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"ulimit -f 1 && exec "$1" restore -identity "$2" -in "$3" -out "$4""#,
+            "sh",
+        ])
+        .arg(env!("CARGO_BIN_EXE_envelope"))
+        .arg(set.identity())
+        .arg(set.shards())
+        .arg(set.out())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run the envelope binary under sh");
+    assert_no_identity_text(&out);
+    out
+}
+
+// A write error of the .partial has the Go text: the op, the path and the
+// Go errno text. The Go binary gives "payload: write <partial>: file too
+// large" under a file size limit. The restore removes its .partial.
+#[test]
+fn test_restore_under_a_file_size_limit_gives_the_go_text() {
+    let set = ShardSet::copy("v1-shardset");
+    let out = restore_under_file_size_limit(&set);
+    let want = [
+        b"payload: write ".as_slice(),
+        path_bytes(&set.partial()),
+        b": file too large\n",
+    ]
+    .concat();
+    set.assert_refused(&out, &want);
+}
+
+/// Runs `args` with fd 2 on a pipe that has no reader.
+#[expect(
+    clippy::disallowed_types,
+    reason = "an acceptance test runs the built binary"
+)]
+fn envelope_with_closed_stderr<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Output {
+    let (reader, writer) = std::io::pipe().expect("make a pipe");
+    drop(reader);
+    std::process::Command::new(env!("CARGO_BIN_EXE_envelope"))
+        .args(args)
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::from(writer))
+        .output()
+        .expect("run the envelope binary")
+}
+
+/// The signal number of SIGPIPE on Linux and on macOS.
+const SIGPIPE: i32 = 13;
+
+// A write to fd 2 with no reader stops the process with SIGPIPE, as the Go
+// runtime does for fd 1 and fd 2. A status line of restore stops the run
+// before the commit, so -out is not written.
+#[test]
+fn test_status_line_to_a_closed_stderr_stops_with_sigpipe() {
+    use std::os::unix::process::ExitStatusExt;
+    let set = ShardSet::copy(DEMO_SET);
+    set.corrupt_shard(1);
+    let (out, identity, shards) = (set.out(), set.identity(), set.shards());
+    let args = [
+        OsStr::new("restore"),
+        OsStr::new("-identity"),
+        identity.as_os_str(),
+        OsStr::new("-in"),
+        shards.as_os_str(),
+        OsStr::new("-out"),
+        out.as_os_str(),
+    ];
+    let child = envelope_with_closed_stderr(set.root(), &args);
+    assert_eq!(child.status.signal(), Some(SIGPIPE), "{:?}", child.status);
+    assert!(child.stdout.is_empty());
+    assert!(!set.out().exists(), "restore wrote -out");
+    assert!(!set.partial().exists(), "a .partial is left");
+
+    // The error line of a failed command does the same.
+    let child = envelope_with_closed_stderr(set.root(), &["recipient", "-identity", "absent.txt"]);
+    assert_eq!(child.status.signal(), Some(SIGPIPE), "{:?}", child.status);
+    assert!(child.stdout.is_empty());
 }

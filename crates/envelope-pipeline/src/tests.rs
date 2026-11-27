@@ -235,7 +235,10 @@ fn test_not_built_texts() {
         (Feature::RecipientBundle, BUNDLE),
         (Feature::HybridKeys, HYBRID),
         (Feature::PluginIdentities, PLUGIN),
-        (Feature::Restore, "restore is not built yet"),
+        (
+            Feature::RestoreBundle,
+            "restore with a bundle is not built yet",
+        ),
         (
             Feature::RestoreManyDirectories,
             "restore from many directories is not built yet",
@@ -246,6 +249,25 @@ fn test_not_built_texts() {
         assert_eq!(error.render(), want.as_bytes());
         assert!(std::error::Error::source(&error).is_none());
     }
+}
+
+// The production seams are empty, and their Debug output names only the
+// fields.
+#[test]
+fn test_production_deps_have_no_seam() {
+    let deps = Deps::production();
+    assert_eq!(
+        format!("{deps:?}"),
+        "Deps { wrap_dst: false, sync_partial: false, txn: false, at_reconstruct: false, \
+         at_load_shard: false }"
+    );
+    let options = deps.txn_options();
+    assert!(options.rename.is_none() && options.remove.is_none() && options.sync_dir.is_none());
+    assert_eq!(
+        format!("{:?}", session()),
+        "Session { cancel: Cancel { flag: false }, deps: Deps { wrap_dst: false, sync_partial: false, \
+         txn: false, at_reconstruct: false, at_load_shard: false } }"
+    );
 }
 
 /// The options of a restore into `dir`, with `in_dirs` shard directories.
@@ -273,27 +295,40 @@ fn entries(dir: &TempDir) -> Vec<String> {
     names
 }
 
+// The stub of restore is gone: a directory with no manifest gives the Go
+// text with the joined path, and the command makes no file.
 #[test]
-fn test_restore_is_not_built_yet() {
+fn test_restore_of_an_empty_directory_gives_no_manifest() {
     let dir = TempDir::new();
     fs::create_dir(dir.join("shards")).expect("create the shard directory");
     let mut status = Vec::new();
     let error = session()
         .restore(&restore_options(&dir, &["shards"]), &mut status)
-        .expect_err("restore is a stub");
-    assert!(
-        matches!(error, Error::NotBuilt(Feature::Restore)),
-        "{error:?}"
+        .expect_err("no manifest");
+    assert!(matches!(error, Error::NoManifest(_)), "{error:?}");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "no manifest.age in the shard directory: {}",
+            dir.join("shards").join("manifest.age").display()
+        )
     );
-    assert_eq!(error.to_string(), "restore is not built yet");
-    assert_eq!(error.render(), b"restore is not built yet");
     assert!(std::error::Error::source(&error).is_none());
-    assert!(status.is_empty(), "the stub wrote a status line");
-    assert_eq!(entries(&dir), ["shards"], "the stub made a file");
+    assert!(status.is_empty(), "restore wrote a status line");
+    assert_eq!(entries(&dir), ["shards"], "restore made a file");
+}
+
+#[test]
+fn test_restore_with_no_directory_gives_the_go_text() {
+    let dir = TempDir::new();
+    let error = session()
+        .restore(&restore_options(&dir, &[]), &mut Vec::new())
+        .expect_err("no -in");
+    assert_eq!(error.to_string(), "at least one -in directory is required");
 }
 
 // More than one -in is a feature of a later phase. The text names the
-// feature, and the stub touches no file.
+// feature, and the command touches no file.
 #[test]
 fn test_restore_from_many_directories_is_not_built_yet() {
     let dir = TempDir::new();
@@ -301,7 +336,7 @@ fn test_restore_from_many_directories_is_not_built_yet() {
         let mut status = Vec::new();
         let error = session()
             .restore(&restore_options(&dir, in_dirs), &mut status)
-            .expect_err("restore is a stub");
+            .expect_err("many directories");
         assert!(
             matches!(error, Error::NotBuilt(Feature::RestoreManyDirectories)),
             "{in_dirs:?}: {error:?}"
@@ -313,8 +348,152 @@ fn test_restore_from_many_directories_is_not_built_yet() {
         );
         assert!(
             status.is_empty(),
-            "{in_dirs:?}: the stub wrote a status line"
+            "{in_dirs:?}: restore wrote a status line"
         );
     }
-    assert!(entries(&dir).is_empty(), "the stub made a file");
+    assert!(entries(&dir).is_empty(), "restore made a file");
+}
+
+/// Helpers of the tests of this crate: a temporary directory and the copies
+/// of the Go-written shard sets of `fixtures/`.
+///
+/// No tracked file holds a native identity line, so [`write_identity`]
+/// assembles the prefix of the line at run time.
+pub(crate) mod kit {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A new empty directory under the temporary directory. Drop removes it.
+    pub(crate) struct TempDir(PathBuf);
+
+    impl TempDir {
+        pub(crate) fn new() -> TempDir {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "envelope-pipeline-kit-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("create the temporary directory");
+            TempDir(path)
+        }
+
+        pub(crate) fn path(&self) -> &Path {
+            &self.0
+        }
+
+        pub(crate) fn join(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The path of `fixtures/<relative>`.
+    pub(crate) fn fixture(relative: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join(relative)
+    }
+
+    /// Writes the identity of the fixture directory `set` to `path`.
+    pub(crate) fn write_identity(set: &Path, path: &Path) {
+        let data =
+            fs::read_to_string(set.join("identity.bech32data")).expect("read the bech32 data");
+        let prefix = format!("{}{}", "AGE-SECRET-KEY-", 1);
+        fs::write(path, format!("{prefix}{}\n", data.trim_end())).expect("write the identity");
+    }
+
+    /// A copy of one Go-written shard set: `shards/`, `id.txt` and the output
+    /// path `out.bin`.
+    pub(crate) struct Copied {
+        pub(crate) dir: TempDir,
+        pub(crate) fixture: PathBuf,
+    }
+
+    impl Copied {
+        /// Copies `manifest.age` and each shard of `fixtures/<name>`, and writes
+        /// its identity.
+        pub(crate) fn new(name: &str) -> Copied {
+            let fixture = fixture(name);
+            let dir = TempDir::new();
+            let shards = dir.join("shards");
+            fs::create_dir(&shards).expect("create the shard directory");
+            for entry in fs::read_dir(&fixture).expect("read the fixture") {
+                let entry = entry.expect("read an entry");
+                let file = entry.file_name();
+                let file = file.to_str().expect("UTF-8");
+                if file == "manifest.age" || file.starts_with("shard-") {
+                    fs::copy(entry.path(), shards.join(file)).expect("copy");
+                }
+            }
+            write_identity(&fixture, &dir.join("id.txt"));
+            Copied { dir, fixture }
+        }
+
+        pub(crate) fn shards(&self) -> PathBuf {
+            self.dir.join("shards")
+        }
+
+        pub(crate) fn shard(&self, index: usize) -> PathBuf {
+            self.shards().join(format!("shard-{index:02}"))
+        }
+
+        pub(crate) fn identity(&self) -> PathBuf {
+            self.dir.join("id.txt")
+        }
+
+        pub(crate) fn out(&self) -> PathBuf {
+            self.dir.join("out.bin")
+        }
+
+        pub(crate) fn partial(&self) -> PathBuf {
+            self.dir.join("out.bin.partial")
+        }
+
+        /// The options of a restore of this copy.
+        pub(crate) fn options(&self) -> crate::RestoreOptions {
+            crate::RestoreOptions {
+                identity_paths: vec![self.identity()],
+                in_dirs: vec![self.shards()],
+                out_path: self.out(),
+            }
+        }
+
+        /// The length and the SHA-256 hex of the payload, from `payload.sha256`.
+        pub(crate) fn payload(&self) -> (usize, String) {
+            let text = fs::read_to_string(self.fixture.join("payload.sha256"))
+                .expect("read payload.sha256");
+            let (digest, len) = text.trim_end().split_once("  ").expect("digest and length");
+            (len.parse().expect("a length"), digest.to_owned())
+        }
+
+        /// Changes one byte of the shard `index`.
+        pub(crate) fn corrupt(&self, index: usize) {
+            let path = self.shard(index);
+            let mut bytes = fs::read(&path).expect("read a shard");
+            let at = bytes.len() / 2;
+            bytes[at] ^= 1;
+            fs::write(&path, bytes).expect("write a shard");
+        }
+
+        /// Removes the shard `index`.
+        pub(crate) fn remove(&self, index: usize) {
+            fs::remove_file(self.shard(index)).expect("remove a shard");
+        }
+    }
+
+    /// The SHA-256 hex of `bytes`, with the digest of `envelope-erasure`.
+    pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+        envelope_erasure::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
 }

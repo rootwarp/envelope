@@ -749,3 +749,50 @@ gate in front of an exportable key.
 Interactive identities need a terminal; with none, the run is refused before any plugin starts, with `this identity needs a PIN and there is no terminal to ask on`.
 
 A failed restore never leaves a partial output file behind.
+
+## Rust binary (in progress)
+
+A Rust port of Envelope is in `crates/`. Use the Go binary for your data
+until the port is complete. The Rust binary reads each v1 shard set that the Go
+binary writes, and it has the same exit codes: 0 (success), 1 (failure) and
+2 (usage).
+
+The Rust binary has these commands:
+
+- `keygen -out identity.txt` makes a new X25519 identity file with mode
+  0600.
+- `recipient -identity identity.txt` prints the `age1` recipient of a file
+  identity.
+- `restore -identity identity.txt -in shards/ -out secret.bin` restores a v1
+  shard set from one directory. The stderr lines, the error texts and the
+  `.partial` rules are those of [Restore](#3-restore).
+- `help` and `-version`.
+
+The commands `split`, `verify` and `bind` are not in the Rust binary yet.
+The binary gives the usage text and exit code 2 for each of them, as for an
+unknown command.
+
+These features of a built command are not built yet. Each one gives the
+text in the table and exit code 1, and no file changes:
+
+| Input | Text |
+|---|---|
+| `restore` with more than one `-in` | `restore from many directories is not built yet` |
+| `restore` with an identity bundle | `restore with a bundle is not built yet` |
+| `recipient` with an identity bundle | `recipient with a bundle is not built yet` |
+| A hybrid identity | `hybrid keys are not built yet` |
+| A plugin identity | `plugin identities are not built yet` |
+
+### Memory of the Rust restore
+
+The Rust `restore` joins nothing. It holds at most `k` shards and the data
+shards that it reconstructs. `C` is the ciphertext size, and `d` is the
+number of data shards with no usable copy:
+
+- restore ≤ (1 + d/k) × C + 16 MiB, by design
+- the test limit is (1 + min(k, n − k)/k + 0.5) × C + 16 MiB
+
+At the default 3-of-5 with a 36 MiB file, the release binary measured
+1.08 × C with no lost shard and 1.75 × C with shard-00 and shard-01 lost.
+The test limit is 2.17 × C. `scripts/interop.sh restore` measures these
+values. The input must be a regular file, as for the Go binary.

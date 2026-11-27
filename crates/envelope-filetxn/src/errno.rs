@@ -268,6 +268,9 @@ pub(crate) const ERRNO_TEXTS: &[&str] = &[
 /// targets.
 pub(crate) const ENOENT: i32 = 2;
 
+/// `EEXIST`: the path exists. The number is the same on the two targets.
+pub(crate) const EEXIST: i32 = 17;
+
 /// `EINVAL`: the argument is not valid. The number is the same on the two
 /// targets.
 pub(crate) const EINVAL: i32 = 22;

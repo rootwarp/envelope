@@ -85,10 +85,17 @@ jobs:
         run: cargo fmt --all --check
 
       - name: clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy -p envelope --all-targets --locked --features signaltest -- -D warnings
 
       - name: Test
         run: cargo test --workspace --locked
+
+      # The binary of the feature signaltest parks restore after its first
+      # plaintext write. Never run the workspace tests with the feature.
+      - name: Signal tests
+        run: cargo test -p envelope --locked --features signaltest --test signal
 
       - name: Discipline
         run: scripts/check-rust-discipline.sh
@@ -98,6 +105,12 @@ jobs:
 
       - name: Interop (identity demo of P1)
         run: scripts/interop.sh identity target/${{ matrix.target }}/debug/envelope
+
+      # The memory test of restore measures the release binary.
+      - name: Interop (restore demo and memory test of P2)
+        run: |
+          cargo build -p envelope --release --locked --target ${{ matrix.target }}
+          scripts/interop.sh restore target/${{ matrix.target }}/release/envelope
 
       - name: cargo deny
         if: runner.os == 'Linux'

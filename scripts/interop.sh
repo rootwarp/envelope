@@ -3,6 +3,7 @@
 #
 # Usage: scripts/interop.sh [path/to/rust/envelope]
 #        scripts/interop.sh identity path/to/rust/envelope
+#        scripts/interop.sh restore path/to/rust/envelope
 #
 # The script builds the Go binary from this tree as envelope-go and prints
 # its version. The optional argument is the Rust binary. Without a stage,
@@ -18,6 +19,21 @@
 #      keygen -out path. The exit codes and the stderr bytes are equal.
 #   4. The Rust binary gives "<feature> is not built yet" and exit 1 for a
 #      bundle, a hybrid identity and a plugin identity.
+#
+# The stage restore runs the demo of phase P2 and the memory test of
+# restore. Give it the release binary, because the memory test measures it:
+#   1. The Go binary splits a file of 36 MiB with -k 3 -n 5. The two data
+#      shards shard-00 and shard-01 are removed, the Rust binary restores,
+#      and cmp compares the file.
+#   2. Each binary restores the same shard sets: with lost, corrupt and
+#      short shards, too few shards, no matching shard, a wrong identity, no
+#      manifest, a leftover .partial, a directory as -out and a file size
+#      limit. The exit codes and the stderr bytes are equal, and the
+#      restored files are equal.
+#   3. The maximum resident set of the Rust restore, with no lost shard and
+#      with the n - k data shards lost, is at or below the test factor of
+#      architecture section 11 times the ciphertext length, plus 16 MiB.
+#      python3 reads the getrusage value of the child.
 # The script prints recipients and error texts, never an identity line.
 # Each binary runs with stdin from /dev/null, so no run waits for input.
 #
@@ -40,11 +56,13 @@ absolute() {
 }
 
 stage=
-if [ "${1:-}" = identity ]; then
-	stage=identity
+case "${1:-}" in
+identity | restore)
+	stage=$1
 	shift
-	[ "$#" -eq 1 ] || usage "interop: the stage identity needs the Rust binary"
-fi
+	[ "$#" -eq 1 ] || usage "interop: the stage $stage needs the Rust binary"
+	;;
+esac
 [ "$#" -le 1 ] || usage "interop: too many arguments"
 
 rust=${1:-}
@@ -86,6 +104,7 @@ fail() {
 # The identities are secrets: the work directory is private and is removed
 # at the end.
 repo=$PWD
+stage_restore=$repo/scripts/interop-restore.sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/envelope-interop.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 chmod 700 "$work"
@@ -106,6 +125,12 @@ keygen() {
 	[ "$(mode "$2")" = 600 ] || fail "the mode of $2 is $(mode "$2"), not 600"
 	printf '%s keygen -out %s: mode 0600, prints nothing\n' "$(basename "$1")" "$2"
 }
+
+if [ "$stage" = restore ]; then
+	# shellcheck source=scripts/interop-restore.sh
+	. "$stage_restore"
+	exit 0
+fi
 
 keygen "$rust" rust-id.txt
 keygen "$go_bin" go-id.txt

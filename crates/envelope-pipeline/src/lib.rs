@@ -2,30 +2,46 @@
 //!
 //! Only the `envelope` crate depends on this crate.
 //!
-//! A [`Session`] owns the state of one command: at this stage, the
-//! [`Cancel`] token. Each command is a method of the session.
+//! A [`Session`] owns the state of one command: the [`Cancel`] token and
+//! the seams of the run. Each command is a method of the session.
 //!
 //! - [`Session::keygen`] makes a new identity file. The Go source is
 //!   `internal/pipeline/keygen.go`.
 //! - [`Session::recipient`] gives the recipient of a file identity. The Go
 //!   source is `internal/pipeline/recipient.go`, the file identity part.
-//! - [`Session::restore`] restores a file from a shard set. The Go source is
-//!   `internal/pipeline/restore.go`. At this stage the function is a stub: it
-//!   gives [`Error::NotBuilt`] and touches no file.
+//! - [`Session::restore`] restores the file of a v1 shard set from one
+//!   directory. The Go sources are `internal/pipeline/restore.go` and
+//!   `internal/pipeline/inset.go`. Every v1 set that the Go binary wrote
+//!   restores byte for byte.
 //!
 //! A feature of a built command that a later phase adds gives
-//! [`Error::NotBuilt`] and exit code 1: `recipient` with a bundle, a hybrid
-//! key or a plugin identity, and `restore` from more than one directory.
+//! [`Error::NotBuilt`] and exit code 1, before any file changes:
+//! `recipient` with a bundle, `restore` with a bundle, a hybrid key, a
+//! plugin identity, and `restore` from more than one directory.
+//!
+//! # Memory
+//!
+//! `restore` holds at most `k` kept shards and `d` reconstructed shards,
+//! where `d` is the number of data shards with no usable copy (I-12,
+//! architecture section 11). It joins nothing: the decrypt reads a chain of
+//! the data shards.
 
-use std::ffi::OsStr;
-use std::fmt;
 use std::io::Write;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use envelope_key::{IdentityFile, LineKind};
+
+mod deps;
+mod error;
+mod inset;
+mod keys;
+mod restore;
+
+pub use error::{Error, Feature};
+
+use deps::Deps;
 
 /// The cancellation token of one run. The signal handlers of the binary set
 /// the flag (AD-11). A command reads it immediately before an irreversible
@@ -45,12 +61,18 @@ impl Cancel {
     pub fn is_set(&self) -> bool {
         self.flag.load(Ordering::SeqCst)
     }
+
+    /// The flag of the token.
+    pub(crate) fn flag(&self) -> &Arc<AtomicBool> {
+        &self.flag
+    }
 }
 
 /// The state of one command. The binary makes one session for each run.
 #[derive(Debug)]
 pub struct Session {
     cancel: Cancel,
+    deps: Deps,
 }
 
 /// The options of [`Session::restore`]. The Go source is `RestoreOptions`
@@ -65,81 +87,24 @@ pub struct RestoreOptions {
     pub out_path: PathBuf,
 }
 
-/// A feature that a later phase adds: a command that is not built yet, or a
-/// feature of a built command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Feature {
-    /// `recipient` of an identity bundle.
-    RecipientBundle,
-    /// Hybrid `mlkem768x25519` keys.
-    HybridKeys,
-    /// Plugin identity stubs.
-    PluginIdentities,
-    /// The command `restore`.
-    Restore,
-    /// `restore` from more than one `-in` directory.
-    RestoreManyDirectories,
-}
-
-impl Feature {
-    /// The text of the error: `<feature> is not built yet`.
-    fn text(self) -> &'static str {
-        match self {
-            Feature::RecipientBundle => "recipient with a bundle is not built yet",
-            Feature::HybridKeys => "hybrid keys are not built yet",
-            Feature::PluginIdentities => "plugin identities are not built yet",
-            Feature::Restore => "restore is not built yet",
-            Feature::RestoreManyDirectories => "restore from many directories is not built yet",
-        }
-    }
-}
-
-/// The error of a command.
-#[derive(Debug)]
-pub enum Error {
-    /// An identity operation failed. The text is the Go text.
-    Key(envelope_key::Error),
-    /// The input needs a feature that is not built yet. The command changed
-    /// no file. The exit code is 1.
-    NotBuilt(Feature),
-}
-
-impl Error {
-    /// The Go text of the error, as bytes. A path can hold bytes that are not
-    /// UTF-8, and the binary writes them as they are.
-    pub fn render(&self) -> Vec<u8> {
-        match self {
-            Error::Key(error) => error.render(),
-            Error::NotBuilt(feature) => feature.text().as_bytes().to_vec(),
-        }
-    }
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&OsStr::from_bytes(&self.render()).to_string_lossy())
-    }
-}
-
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Error::Key(error) => Some(error),
-            Error::NotBuilt(_) => None,
-        }
-    }
-}
-
-impl From<envelope_key::Error> for Error {
-    fn from(error: envelope_key::Error) -> Error {
-        Error::Key(error)
-    }
-}
-
 impl Session {
     /// Starts the session of one run.
     pub fn new(cancel: Cancel) -> Session {
-        Session { cancel }
+        Session {
+            cancel,
+            deps: Deps::production(),
+        }
+    }
+
+    /// Starts a session with the seams `deps`, for a test.
+    #[cfg(test)]
+    pub(crate) fn with_deps(cancel: Cancel, deps: Deps) -> Session {
+        Session { cancel, deps }
+    }
+
+    /// The seams of the run.
+    pub(crate) fn deps(&self) -> &Deps {
+        &self.deps
     }
 
     /// The cancellation token of the run.
@@ -189,20 +154,30 @@ impl Session {
     }
 
     /// Restores the file of the shard set in `options.in_dirs` to
-    /// `options.out_path`. The status lines go to `status`.
+    /// `options.out_path`, mode 0600. The status lines go to `status`: each
+    /// "unusable" line, then each "failed digest" line, then `restored <n>
+    /// bytes to <out>`.
+    ///
+    /// The plaintext goes to `<out>.partial` and appears at `<out>` by rename
+    /// only after the decrypt and the sync succeed. On a failure, the
+    /// command removes the `.partial` that it made, and `<out>` does not
+    /// change.
     ///
     /// # Errors
     ///
-    /// The function is a stub. It gives [`Error::NotBuilt`] with
-    /// [`Feature::RestoreManyDirectories`] for more than one `-in`
-    /// directory, and with [`Feature::Restore`] in each other case. It reads
-    /// no file, writes no file and writes nothing to `status`.
+    /// - [`Error::NotBuilt`] with [`Feature::RestoreManyDirectories`] for
+    ///   more than one `-in` directory, before any file is read.
+    /// - [`Error::PartialExists`] for a leftover `.partial`, which does not
+    ///   change.
+    /// - The manifest errors, the identity errors and the errors of the
+    ///   selection, of the reconstruction, of the decrypt and of the commit,
+    ///   each with the Go text.
     pub fn restore(&self, options: &RestoreOptions, status: &mut dyn Write) -> Result<(), Error> {
-        let _ = status;
-        if options.in_dirs.len() > 1 {
-            return Err(Error::NotBuilt(Feature::RestoreManyDirectories));
+        match options.in_dirs.as_slice() {
+            [dir] => restore::restore(self, options, dir, status),
+            [] => Err(Error::NoInDirectory),
+            _ => Err(Error::NotBuilt(Feature::RestoreManyDirectories)),
         }
-        Err(Error::NotBuilt(Feature::Restore))
     }
 }
 

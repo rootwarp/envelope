@@ -8,6 +8,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# The binary of the signal tests: restore parks after its first plaintext
+# write until a signal sets the cancel token. Never a default feature. Only
+# `cargo test -p envelope --features signaltest --test signal` uses it.
+signaltest = ["envelope-pipeline/signaltest"]
+
 [dependencies]
 envelope-filetxn = { path = "../envelope-filetxn" }
 envelope-pipeline = { path = "../envelope-pipeline" }

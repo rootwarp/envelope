@@ -241,7 +241,11 @@ dependencies = [
 name = "envelope-pipeline"
 version = "0.2.0-dev"
 dependencies = [
+ "envelope-crypt",
+ "envelope-erasure",
+ "envelope-filetxn",
  "envelope-key",
+ "envelope-manifest",
 ]
 
 [[package]]

@@ -34,6 +34,7 @@ mod errno;
 #[cfg(target_vendor = "apple")]
 mod fsync;
 mod os_error;
+mod rename;
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -43,9 +44,12 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub use clean::dir;
+pub use clean::{dir, join};
 pub use os_error::{OsError, errno_text};
+pub use rename::rename;
 
+#[cfg(test)]
+use errno::EEXIST;
 use errno::{EINVAL, ENOENT, ENOTSUP};
 use os_error::write_lossy;
 
@@ -56,7 +60,7 @@ pub type RemoveFn = Box<dyn Fn(&Path) -> Result<(), Error>>;
 /// A function that syncs one directory.
 pub type SyncDirFn = Box<dyn Fn(&Path) -> Result<(), Error>>;
 
-/// The seams of a transaction. Each `None` is production: [`fs::rename`],
+/// The seams of a transaction. Each `None` is production: [`rename`],
 /// [`fs::remove_file`], and a directory sync that opens the directory and
 /// calls [`sync_file`].
 #[derive(Default)]
@@ -225,7 +229,7 @@ impl Txn {
         }
         match &self.options.rename {
             Some(rename) => rename(from, to)?,
-            None => fs::rename(from, to).map_err(|e| OsError::link("rename", from, to, e))?,
+            None => rename(from, to)?,
         }
         self.committed = true;
         self.sync_dir()

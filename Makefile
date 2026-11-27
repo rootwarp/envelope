@@ -54,12 +54,16 @@ ci: test race vet lint vuln
 rust-build:
 	CC=false CXX=false cargo build --workspace --locked
 
+# The signal tests need the binary of the feature signaltest. Never run the
+# workspace tests with the feature: each in-process restore would park.
 rust-test:
 	cargo test --workspace --locked
+	cargo test -p envelope --locked --features signaltest --test signal
 
 rust-lint:
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings
+	cargo clippy -p envelope --all-targets --locked --features signaltest -- -D warnings
 	scripts/check-rust-discipline.sh
 
 rust-deny:
@@ -69,10 +73,15 @@ rust-deny:
 	scripts/check-rust-deps.sh
 
 # The demo of phase P1: both binaries make and read file identities, and
-# refuse bad ones with the same exit code and the same stderr.
+# refuse bad ones with the same exit code and the same stderr. The demo of
+# phase P2: the Go binary splits, the Rust binary restores, and both
+# binaries give the same stderr for each restore case. The memory test of
+# restore measures the release binary.
 rust-interop:
 	cargo build -p envelope --locked
 	scripts/interop.sh identity target/debug/envelope
+	cargo build -p envelope --release --locked
+	scripts/interop.sh restore target/release/envelope
 
 fmt:
 	gofmt -w .

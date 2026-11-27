@@ -7,13 +7,9 @@ use std::os::fd::AsFd;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use envelope::ProcessStdout;
+use envelope::ProcessStream;
 use signal_hook::consts::{SIGINT, SIGPIPE, SIGTERM, SIGXFSZ};
 use signal_hook::{flag, low_level};
-
-/// The exit status after a second signal is this number plus the signal
-/// number, as a shell reports a process that a signal stopped.
-const SIGNAL_EXIT_BASE: i32 = 128;
 
 #[expect(
     clippy::disallowed_methods,
@@ -23,9 +19,13 @@ fn main() {
     let cancel = Arc::new(AtomicBool::new(false));
     for signal in [SIGINT, SIGTERM] {
         // The handlers run in the order of registration. On the first signal
-        // the token is not set, so the shutdown does nothing and the second
-        // handler sets the token. A second signal stops the process.
-        flag::register_conditional_shutdown(signal, SIGNAL_EXIT_BASE + signal, Arc::clone(&cancel))
+        // the token is not set, so the first handler does nothing and the
+        // second handler sets the token. A second signal finds the token
+        // set: the first handler restores the default action and raises the
+        // signal again, so the signal stops the process. This is the Go
+        // binary, which calls stop() after the first signal of
+        // signal.NotifyContext.
+        flag::register_conditional_default(signal, Arc::clone(&cancel))
             .expect("SIGINT and SIGTERM accept a handler");
         flag::register(signal, Arc::clone(&cancel)).expect("SIGINT and SIGTERM accept a handler");
     }
@@ -42,19 +42,22 @@ fn main() {
         Ok(fd) => Box::new(LineWriter::new(File::from(fd))),
         Err(_) => Box::new(stdout),
     };
-    let mut stdout = ProcessStdout::new(raw, stop_with_sigpipe);
+    let mut stdout = ProcessStream::stdout(raw, stop_with_sigpipe);
+
+    // The same for fd 2. stderr has no buffer, as in the Go binary.
+    let stderr = std::io::stderr();
+    let raw: Box<dyn Write> = match stderr.as_fd().try_clone_to_owned() {
+        Ok(fd) => Box::new(File::from(fd)),
+        Err(_) => Box::new(stderr),
+    };
+    let mut stderr = ProcessStream::stderr(raw, stop_with_sigpipe);
 
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    std::process::exit(envelope::run(
-        &args,
-        &mut stdout,
-        &mut std::io::stderr(),
-        cancel,
-    ));
+    std::process::exit(envelope::run(&args, &mut stdout, &mut stderr, cancel));
 }
 
 /// Stops the process with SIGPIPE, as the Go runtime does for a write to a
-/// pipe with no reader on fd 1. Rust std ignores SIGPIPE at the start of the
+/// pipe with no reader on fd 1 or fd 2. Rust std ignores SIGPIPE at the start of the
 /// process, so the write gives EPIPE first. If the emulation fails, the run
 /// continues and reports the error.
 fn stop_with_sigpipe() {

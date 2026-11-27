@@ -42,9 +42,31 @@ binary.
 ## The close of a file
 
 The Go binary checks the error of `close` after it syncs a new identity
-file. The Rust standard library gives no error of `close`. The Rust binary
-closes the file only after a successful sync, so the data is on the disk
+file, and after it syncs the `.partial` file of `restore`. The Go text of
+that failure is `close <path>: <error>`. The Rust standard library gives no
+error of `close`, so the Rust binary never gives this text. The Rust binary
+closes each file only after a successful sync, so the data is on the disk
 before the close.
+
+## Features of a later phase of the port
+
+The Rust binary refuses some inputs with the text of a feature that is not
+built yet. The Go binary has the feature, so its result is different. Each
+row gives the exit code and the file effect of each binary. The Rust binary
+gives exit code 1 and changes no file in each row. A later phase of the port
+builds each feature and removes its row.
+
+| Input | Go binary | Rust binary |
+|---|---|---|
+| `restore` with `fixtures/malformed/identity-plugin-malformed` (a plugin identity line with a bad checksum) | `identity file is invalid`, exit code 1, no file changes | `plugin identities are not built yet`, exit code 1, no file changes |
+| `restore` with `fixtures/malformed/identity-hybrid-corrupt` (a hybrid identity line with a bad checksum) | `identity file is invalid`, exit code 1, no file changes | `hybrid keys are not built yet`, exit code 1, no file changes |
+| `restore -in d -in ./d`: two names of one directory | removes the duplicate name, restores from `d`, exit code 0, and writes `-out` | `restore from many directories is not built yet`, exit code 1, no file changes |
+
+The reason: the Rust binary checks the kind of each identity line before it
+parses the line, and it counts the `-in` values before it reads a
+directory. Thus an input of a later feature never gets a text that hides
+the feature, for example `identity file is invalid` for a valid plugin
+line.
 
 ## Age headers with no stanza or with an scrypt stanza
 

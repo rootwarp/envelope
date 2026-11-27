@@ -1,0 +1,240 @@
+//! The error of a command. Each text is the Go text.
+
+use std::ffi::OsStr;
+use std::fmt;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+use envelope_filetxn::OsError;
+
+/// A feature that a later phase adds: a command that is not built yet, or a
+/// feature of a built command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feature {
+    /// `recipient` of an identity bundle.
+    RecipientBundle,
+    /// `restore` with an identity bundle: manifest v2 and bundles come in a
+    /// later phase.
+    RestoreBundle,
+    /// Hybrid `mlkem768x25519` keys.
+    HybridKeys,
+    /// Plugin identity stubs.
+    PluginIdentities,
+    /// `restore` from more than one `-in` directory.
+    RestoreManyDirectories,
+}
+
+impl Feature {
+    /// The text of the error: `<feature> is not built yet`.
+    fn text(self) -> &'static str {
+        match self {
+            Feature::RecipientBundle => "recipient with a bundle is not built yet",
+            Feature::RestoreBundle => "restore with a bundle is not built yet",
+            Feature::HybridKeys => "hybrid keys are not built yet",
+            Feature::PluginIdentities => "plugin identities are not built yet",
+            Feature::RestoreManyDirectories => "restore from many directories is not built yet",
+        }
+    }
+}
+
+/// The error of a command.
+///
+/// Each variant that names a path holds the path as the operator gave it, or
+/// as Go `filepath.Join` makes it. [`Error::render`] gives the Go text with
+/// the bytes of each path.
+#[derive(Debug)]
+pub enum Error {
+    /// An identity operation failed. The text is the Go text.
+    Key(envelope_key::Error),
+    /// The input needs a feature that is not built yet. The command changed
+    /// no file. The exit code is 1.
+    NotBuilt(Feature),
+    /// The command has no `-in` directory. The parser of the binary refuses
+    /// this case first.
+    NoInDirectory,
+    /// The `.partial` file of an earlier restore exists. Go
+    /// `ErrPartialExists` with the path.
+    PartialExists(PathBuf),
+    /// The shard directory has no `manifest.age`. Go `ErrNoManifest` with the
+    /// path of the manifest.
+    NoManifest(PathBuf),
+    /// `manifest.age` is not a regular file.
+    ManifestNotRegular(PathBuf),
+    /// `manifest.age` is larger than the cap of `envelope-crypt`. Go
+    /// `ErrManifestTooLarge` with the path.
+    ManifestTooLarge(PathBuf),
+    /// A call of the operating system failed, with the text of Go
+    /// `*os.PathError`.
+    File(OsError),
+    /// The manifest did not open. The text is the error and the path: the
+    /// path of the manifest, or the identity path for a wrong identity, as
+    /// in Go.
+    Manifest {
+        /// The error of `envelope_manifest::open`.
+        error: envelope_manifest::Error,
+        /// The path after the error text.
+        path: PathBuf,
+    },
+    /// An error of the coder, for example too few usable shards.
+    Erasure(envelope_erasure::Error),
+    /// No shard matched the manifest. Go `ErrStaleManifest` in the text of
+    /// the Go restore.
+    StaleManifest {
+        /// The number of shards of the manifest.
+        n: usize,
+        /// The number of shards that a restore needs: `k`.
+        need: usize,
+    },
+    /// The cancel token was set. The text is the Go text of
+    /// `context.Canceled`.
+    Canceled,
+    /// The `.partial` file could not be made. Go `create <path>: <error>`.
+    CreatePartial(OsError),
+    /// The decrypt of the payload failed, or the token was set before the
+    /// commit. Go `payload: <error>`.
+    Payload(Box<Error>),
+    /// The sync of the `.partial` file failed. Go `sync <path>: <error>`.
+    SyncPartial(OsError),
+    /// The rename succeeded, and the sync of the directory failed. Go
+    /// `ErrDirSync` with the output path.
+    DirSync {
+        /// The output path.
+        out: PathBuf,
+        /// The error of the directory sync.
+        error: envelope_filetxn::Error,
+    },
+    /// The rename onto the output path failed. Go `rename onto <out>:
+    /// <error>`.
+    Rename {
+        /// The output path.
+        out: PathBuf,
+        /// The error of the rename.
+        error: envelope_filetxn::Error,
+    },
+    /// A command failed, and the removal of its own files also failed. The
+    /// text has one line for each error, as Go `errors.Join` gives.
+    Abort {
+        /// The error of the command.
+        error: Box<Error>,
+        /// The error of the removal.
+        abort: envelope_filetxn::Error,
+    },
+}
+
+/// Gives `text`, `": "` and the bytes of `path`.
+fn with_path(text: &[u8], path: &Path) -> Vec<u8> {
+    [text, b": ", path.as_os_str().as_bytes()].concat()
+}
+
+/// Gives `prefix`, the bytes of `path`, `": "` and `inner`.
+fn path_prefix(prefix: &[u8], path: &Path, inner: &[u8]) -> Vec<u8> {
+    [prefix, path.as_os_str().as_bytes(), b": ", inner].concat()
+}
+
+/// The text of an error of `envelope_manifest::open`. The error of the key
+/// source is an [`envelope_key::Error`], whose bytes the function keeps.
+fn manifest_text(error: &envelope_manifest::Error) -> Vec<u8> {
+    match error {
+        envelope_manifest::Error::Other(inner) => match inner.downcast_ref::<envelope_key::Error>()
+        {
+            Some(key) => key.render(),
+            None => inner.to_string().into_bytes(),
+        },
+        other => other.to_string().into_bytes(),
+    }
+}
+
+impl Error {
+    /// The Go text of the error, as bytes. A path can hold bytes that are not
+    /// UTF-8, and the binary writes them as they are.
+    pub fn render(&self) -> Vec<u8> {
+        match self {
+            Error::Key(error) => error.render(),
+            Error::NotBuilt(feature) => feature.text().as_bytes().to_vec(),
+            Error::NoInDirectory => b"at least one -in directory is required".to_vec(),
+            Error::PartialExists(path) => {
+                with_path(b"a .partial file from a previous run is present", path)
+            }
+            Error::NoManifest(path) => with_path(b"no manifest.age in the shard directory", path),
+            Error::ManifestNotRegular(path) => {
+                with_path(b"manifest.age is not a regular file", path)
+            }
+            Error::ManifestTooLarge(path) => with_path(b"manifest.age exceeds size limit", path),
+            Error::File(error) => error.render(),
+            Error::Manifest { error, path } => with_path(&manifest_text(error), path),
+            Error::Erasure(error) => error.to_string().into_bytes(),
+            Error::StaleManifest { n, need } => format!(
+                "0 of {n} shards matched the manifest \u{2014} the manifest may not belong to \
+                 this shard set.: {}: no shard matched the manifest",
+                envelope_erasure::Error::TooFewShards {
+                    need: *need,
+                    have: 0
+                }
+            )
+            .into_bytes(),
+            Error::Canceled => b"context canceled".to_vec(),
+            Error::CreatePartial(error) => path_prefix(b"create ", error.path(), &error.render()),
+            Error::Payload(error) => [b"payload: ".as_slice(), &error.render()].concat(),
+            Error::SyncPartial(error) => path_prefix(b"sync ", error.path(), &error.render()),
+            Error::DirSync { out, error } => path_prefix(
+                b"output written but directory could not be synced: ",
+                out,
+                &error.render(),
+            ),
+            Error::Rename { out, error } => path_prefix(b"rename onto ", out, &error.render()),
+            Error::Abort { error, abort } => {
+                [error.render().as_slice(), b"\n", &abort.render()].concat()
+            }
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&OsStr::from_bytes(&self.render()).to_string_lossy())
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Key(error) => Some(error),
+            Error::File(error) | Error::CreatePartial(error) | Error::SyncPartial(error) => {
+                Some(error)
+            }
+            Error::Manifest { error, .. } => Some(error),
+            Error::Erasure(error) => Some(error),
+            Error::Payload(error) | Error::Abort { error, .. } => Some(error.as_ref()),
+            Error::DirSync { error, .. } | Error::Rename { error, .. } => Some(error),
+            Error::NotBuilt(_)
+            | Error::NoInDirectory
+            | Error::PartialExists(_)
+            | Error::NoManifest(_)
+            | Error::ManifestNotRegular(_)
+            | Error::ManifestTooLarge(_)
+            | Error::StaleManifest { .. }
+            | Error::Canceled => None,
+        }
+    }
+}
+
+impl From<envelope_key::Error> for Error {
+    fn from(error: envelope_key::Error) -> Error {
+        Error::Key(error)
+    }
+}
+
+impl From<OsError> for Error {
+    fn from(error: OsError) -> Error {
+        Error::File(error)
+    }
+}
+
+impl From<envelope_erasure::Error> for Error {
+    fn from(error: envelope_erasure::Error) -> Error {
+        Error::Erasure(error)
+    }
+}
+
+#[cfg(test)]
+mod tests;

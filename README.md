@@ -136,7 +136,7 @@ The Rust binary has these commands:
 | `envelope -version` | Prints `envelope 0.2.0-dev` and the version of each primitive crate in `Cargo.lock`. |
 | `envelope help [command]` | Prints help on stdout. `h`, `-h` and `--help` also print help, at the root and after a command. |
 | `envelope keygen -out identity.txt` | Writes one new X25519 identity line with mode 0600 and prints nothing. The file is made with `O_EXCL`, synced, set to mode 0600, and its directory is synced. An existing path gives `identity file already exists` and exit code 1, and the path does not change. |
-| `envelope restore -identity identity.txt -in shards/ -out secret.bin` | Not built yet. The command has the flags, the usage line and the help page of the Go binary. `-identity` and `-in` can be repeated, and a comma is a plain character of a value. A valid command line gives `restore is not built yet` and exit code 1, and no file changes. With more than one `-in`, the text is `restore from many directories is not built yet`. |
+| `envelope restore -identity identity.txt -in shards/ -out secret.bin` | Restores the file of a v1 shard set that the Go binary wrote, from one directory, byte for byte. Lost, short and corrupt shards are reported on stderr with the lines of the Go binary, and any `k` usable shards restore the file. The plaintext goes to `secret.bin.partial` with mode 0600, is synced, and appears at `-out` by rename. On a failure, the `.partial` is removed and `-out` does not change. A leftover `.partial` blocks the restore. A signal stops the restore with `payload: context canceled`, and a second signal stops the process. The command holds at most `k` shards and the reconstructed data shards in memory, and joins nothing. A bundle gives `restore with a bundle is not built yet`, a hybrid identity gives `hybrid keys are not built yet`, a plugin identity gives `plugin identities are not built yet`, and more than one `-in` gives `restore from many directories is not built yet`, each with exit code 1 and no change to a file. |
 | `envelope recipient -identity identity.txt` | Prints the `age1` recipient of a file identity on one line. The file is read one time, with a limit of 16 MiB, and does not change. A bundle gives `recipient with a bundle is not built yet`, a hybrid identity gives `hybrid keys are not built yet`, and a plugin identity gives `plugin identities are not built yet`, each with exit code 1. |
 
 With no argument, or with an unknown command, the Rust binary prints the usage
@@ -154,6 +154,22 @@ cargo run -p envelope -- -version
 
 `make ci` runs the Go checks and then the Rust checks. The Rust checks are
 `make rust-build`, `make rust-test`, `make rust-lint`, `make rust-deny` and
-`make rust-interop`. `make rust-interop` runs `scripts/interop.sh identity`:
-each binary reads the identities of the other and prints the same recipient,
-and the two binaries refuse bad identity files with the same stderr.
+`make rust-interop`. `make rust-interop` runs two stages of
+`scripts/interop.sh`:
+
+- `identity`: each binary reads the identities of the other and prints the
+  same recipient, and the two binaries refuse bad identity files with the
+  same stderr.
+- `restore`: the Go binary splits a file of 36 MiB, two data shards are
+  removed, the release Rust binary restores, and `cmp` compares the file.
+  Both binaries then restore the same damaged shard sets with the same exit
+  codes and stderr. The stage also measures the maximum resident set of the
+  Rust restore, with no lost shard and with `n - k` data shards lost. Each
+  value must be at or below `1 + min(k, n - k)/k + 0.5` times the ciphertext
+  length, plus 16 MiB (section 11 of the architecture of the port). The
+  measurement needs `python3`.
+
+`make rust-test` also runs the signal tests of `restore` with
+`cargo test -p envelope --features signaltest --test signal`. Do not run the
+workspace tests with the feature `signaltest`: each restore of the other
+test binaries would wait for a signal.

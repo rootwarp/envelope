@@ -504,3 +504,99 @@ fn test_sync_file_syncs_a_file() {
     file.write_all(b"x").expect("write");
     sync_file(&file).expect("sync");
 }
+
+// Go os.Rename on Unix (src/os/file_unix.go of go1.26.6): a directory as the
+// new name gives EEXIST before rename(2), on each target. rename(2) gives
+// EISDIR on Linux and EEXIST or ENOTEMPTY on darwin for the same case.
+#[test]
+fn test_rename_onto_a_directory_gives_eexist() {
+    let dir = TempDir::new();
+    let from = dir.join("from");
+    fs::write(&from, "body").expect("write");
+    for (name, keep) in [("empty", false), ("full", true)] {
+        let to = dir.join(name);
+        fs::create_dir(&to).expect("mkdir");
+        if keep {
+            fs::write(to.join("keep"), "keep").expect("write");
+        }
+        let error = rename(&from, &to).expect_err("a directory");
+        assert_eq!(
+            error.to_string(),
+            format!("rename {} {}: file exists", from.display(), to.display()),
+            "{name}"
+        );
+        assert_eq!(error.raw_os_error(), Some(EEXIST), "{name}");
+        assert_eq!(read(&from), "body", "{name}");
+        assert!(to.is_dir(), "{name}");
+    }
+    assert_eq!(read(&dir.join("full").join("keep")), "keep");
+}
+
+// With a directory as the new name, Go gives the error of the old name
+// first, with the errno of its Lstat.
+#[test]
+fn test_rename_missing_old_onto_a_directory_gives_the_old_error() {
+    let dir = TempDir::new();
+    let from = dir.join("missing");
+    let to = dir.join("to");
+    fs::create_dir(&to).expect("mkdir");
+    let error = rename(&from, &to).expect_err("no old name");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "rename {} {}: no such file or directory",
+            from.display(),
+            to.display()
+        )
+    );
+}
+
+// The same directory as the old and the new name gives EEXIST, as in Go.
+#[test]
+fn test_rename_a_directory_onto_itself_gives_eexist() {
+    let dir = TempDir::new();
+    let path = dir.join("d");
+    fs::create_dir(&path).expect("mkdir");
+    let error = rename(&path, &path).expect_err("the same name");
+    assert_eq!(error.raw_os_error(), Some(EEXIST));
+    assert!(path.is_dir());
+}
+
+#[test]
+fn test_rename_replaces_a_file_and_a_symbolic_link() {
+    let dir = TempDir::new();
+    let from = dir.join("from");
+    let to = dir.join("to");
+    fs::write(&from, "new").expect("write");
+    fs::write(&to, "old").expect("write");
+    rename(&from, &to).expect("rename onto a file");
+    assert_eq!(read(&to), "new");
+    assert!(!from.exists());
+
+    // Lstat does not follow the link, so a link to a directory is replaced.
+    let target = dir.join("target");
+    fs::create_dir(&target).expect("mkdir");
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(&target, &link).expect("symlink");
+    rename(&to, &link).expect("rename onto a link");
+    assert_eq!(read(&link), "new");
+    assert!(target.is_dir());
+}
+
+#[test]
+fn test_commit_onto_a_directory_gives_the_go_text() {
+    let dir = TempDir::new();
+    let from = dir.join("from");
+    let to = dir.join("to");
+    fs::create_dir(&to).expect("mkdir");
+    let mut txn = begin(&dir.0, Options::default());
+    write_owned(&mut txn, &from, "body");
+    let error = txn.commit(&not_set(), &from, &to).expect_err("a directory");
+    assert_eq!(
+        error.to_string(),
+        format!("rename {} {}: file exists", from.display(), to.display())
+    );
+    txn.abort().expect("abort");
+    assert!(!from.exists(), "the commit failed, so abort removes from");
+    assert!(to.is_dir());
+}

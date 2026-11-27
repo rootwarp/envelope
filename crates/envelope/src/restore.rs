@@ -178,13 +178,13 @@ mod tests {
                 stderr: &mut stderr,
                 cancel: &cancel,
             },
-            |_, _| Err(envelope_pipeline::Error::NotBuilt(Feature::Restore)),
+            |_, _| Err(envelope_pipeline::Error::NotBuilt(Feature::RestoreBundle)),
         );
         assert!(
             matches!(
                 &result,
                 Err(Error::Pipeline(envelope_pipeline::Error::NotBuilt(
-                    Feature::Restore
+                    Feature::RestoreBundle
                 )))
             ),
             "{result:?}"
@@ -209,17 +209,29 @@ mod tests {
 
     #[test]
     fn test_restore_handler_calls_the_pipeline() {
-        let (result, stdout, stderr) = run_handler(&["-identity", "id", "-in", "d", "-out", "o"]);
+        // The pipeline reads the absent manifest first.
+        let dir =
+            std::env::temp_dir().join(format!("envelope-restore-handler-{}", std::process::id()));
+        let shards = dir.join("d");
+        let args = [
+            "-identity",
+            "id",
+            "-in",
+            shards.to_str().expect("UTF-8"),
+            "-out",
+            "o",
+        ];
+        let (result, stdout, stderr) = run_handler(&args);
         assert!(
             matches!(
                 &result,
-                Err(Error::Pipeline(envelope_pipeline::Error::NotBuilt(
-                    Feature::Restore
-                )))
+                Err(Error::Pipeline(envelope_pipeline::Error::NoManifest(path)))
+                    if *path == shards.join("manifest.age")
             ),
             "{result:?}"
         );
         assert!(stdout.is_empty() && stderr.is_empty());
+        assert!(!dir.exists(), "restore made a file");
 
         let (result, _, _) = run_handler(&["-identity", "id", "-in", "a", "-in", "b", "-out", "o"]);
         assert!(

@@ -1,14 +1,20 @@
 //! The command surface of `restore` in the production table: the usage
-//! errors, the help pages, the flag forms and the stub of the pipeline.
+//! errors, the help pages, the flag forms and the first error of the pipeline.
 //!
 //! The tests call `run` in the process. Each expected text is the text of the
 //! Go binary, except the layout changes of the help pages that
 //! `known-differences.md` lists. `tests/acceptance.rs` has the acceptance
 //! tests of the command against the built binary.
 
+#[allow(dead_code, reason = "this file does not use each helper of the module")]
+mod common;
+
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use common::ScratchDir;
 
 const EXIT_OK: i32 = 0;
 const EXIT_FAILURE: i32 = 1;
@@ -333,7 +339,7 @@ fn test_empty_in_flag() {
 }
 
 // Ported from cmd/envelope/indir_test.go: TestRepeatableInRejectsPositional.
-// The usage error comes before the pipeline, so the stub of many
+// The usage error comes before the pipeline, so the refusal of many
 // directories does not answer.
 #[test]
 fn test_repeatable_in_rejects_positional() {
@@ -355,47 +361,64 @@ fn test_repeatable_in_rejects_positional() {
     );
 }
 
-// The pipeline is a stub at this phase: a valid command line gives the text
-// of the stub and exit code 1, and no file is made.
+// The pipeline reads the manifest first: a valid command line with absent
+// paths gives the Go text with the joined manifest path and exit code 1,
+// and no file is made.
 #[test]
-fn test_restore_is_not_built_yet() {
+fn test_restore_of_absent_paths_gives_no_manifest() {
     let path = |name: &str| absent_path(name).to_str().expect("UTF-8").to_owned();
     let (identity, shards, out) = (path("id.txt"), path("shards"), path("out.bin"));
-    let one_dir = [
-        vec![
-            "restore",
-            "-identity",
-            &identity,
-            "-in",
-            &shards,
-            "-out",
-            &out,
-        ],
-        vec![
-            "restore",
-            "--identity",
-            &identity,
-            "-identity",
-            &identity,
-            "--in",
-            &shards,
-            "--out",
-            &out,
-        ],
+    let manifest = format!("{shards}/manifest.age");
+    let cases = [
+        (
+            vec![
+                "restore",
+                "-identity",
+                &identity,
+                "-in",
+                &shards,
+                "-out",
+                &out,
+            ],
+            manifest.as_str(),
+        ),
+        (
+            vec![
+                "restore",
+                "--identity",
+                &identity,
+                "-identity",
+                &identity,
+                "--in",
+                &shards,
+                "--out",
+                &out,
+            ],
+            &manifest,
+        ),
         // A comma is a plain character, so a,b is one directory.
-        vec![
-            "restore",
-            "-identity",
-            &identity,
-            "-in",
-            "a,b",
-            "-out",
-            &out,
-        ],
-        vec!["restore", "-identity=x", "-in=y", "-out=z", "--"],
+        (
+            vec![
+                "restore",
+                "-identity",
+                &identity,
+                "-in",
+                "a,b",
+                "-out",
+                &out,
+            ],
+            "a,b/manifest.age",
+        ),
+        (
+            vec!["restore", "-identity=x", "-in=y/", "-out=z", "--"],
+            "y/manifest.age",
+        ),
     ];
-    for list in one_dir {
-        run(&list).assert_failure(&format!("{list:?}"), "restore is not built yet");
+    for (list, manifest) in cases {
+        run(&list).assert_failure(
+            &format!("{list:?}"),
+            &format!("no manifest.age in the shard directory: {manifest}"),
+        );
     }
     assert!(!absent_path("").exists(), "restore made the directory");
 }
@@ -605,4 +628,123 @@ fn test_usage_matrix() {
             out.err_text()
         );
     }
+}
+
+/// A copy of the Go-written shard set `fixtures/<name>` in a scratch
+/// directory: `shards/`, `id.txt`, and the output path `out.bin`. The
+/// identity line is assembled at run time.
+struct Copied {
+    dir: ScratchDir,
+}
+
+impl Copied {
+    fn new(name: &str) -> Copied {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join(name);
+        let dir = ScratchDir::new("envelope-restore-run");
+        let shards = dir.root().join("shards");
+        fs::create_dir(&shards).expect("mkdir");
+        for entry in fs::read_dir(&fixture).expect("read the fixture") {
+            let entry = entry.expect("read an entry");
+            let file = entry.file_name();
+            let file = file.to_str().expect("UTF-8");
+            if file == "manifest.age" || file.starts_with("shard-") {
+                fs::copy(entry.path(), shards.join(file)).expect("copy");
+            }
+        }
+        let data = fs::read_to_string(fixture.join("identity.bech32data")).expect("read");
+        let prefix = format!("{}{}", "AGE-SECRET-KEY-", 1);
+        fs::write(
+            dir.root().join("id.txt"),
+            format!("{prefix}{}\n", data.trim_end()),
+        )
+        .expect("write the identity");
+        Copied { dir }
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.dir
+            .root()
+            .join(name)
+            .to_str()
+            .expect("UTF-8")
+            .to_owned()
+    }
+
+    fn args(&self, identity: &str) -> Vec<String> {
+        ["restore", "-identity", identity, "-in"]
+            .iter()
+            .map(|arg| (*arg).to_owned())
+            .chain([self.path("shards"), "-out".to_owned(), self.path("out.bin")])
+            .collect()
+    }
+
+    fn run(&self, identity: &str) -> Outcome {
+        let args = self.args(identity);
+        let list: Vec<&str> = args.iter().map(String::as_str).collect();
+        run(&list)
+    }
+
+    fn shard(&self, index: usize) -> PathBuf {
+        self.dir
+            .root()
+            .join("shards")
+            .join(format!("shard-{index:02}"))
+    }
+
+    fn corrupt(&self, index: usize) {
+        let mut bytes = fs::read(self.shard(index)).expect("read");
+        bytes[0] ^= 1;
+        fs::write(self.shard(index), bytes).expect("write");
+    }
+}
+
+// The restore step of TestStatusLinesOnStderr: the status line is on
+// stderr, and stdout is empty.
+#[test]
+fn test_status_line_on_stderr() {
+    let set = Copied::new("geometry/3-5");
+    let out = set.run(&set.path("id.txt"));
+    assert_eq!(out.code, EXIT_OK, "{out:?}");
+    assert!(out.stdout.is_empty(), "restore wrote on stdout");
+    assert_eq!(
+        out.err_text(),
+        format!("restored 1237 bytes to {}\n", set.path("out.bin"))
+    );
+}
+
+// The restore cases of TestErrorPrintedOnce and the case "wrong identity
+// restore" of TestExitCodes: exit code 1, nothing on stdout, and the error
+// line once on stderr.
+#[test]
+fn test_restore_error_printed_once() {
+    let wrong = Copied::new("geometry/3-5");
+    let other = Copied::new("geometry/2-3");
+    let mac = Copied::new("malformed/manifest-mac-flipped");
+    let no_manifest = Copied::new("geometry/3-5");
+    fs::remove_file(no_manifest.dir.root().join("shards/manifest.age")).expect("remove");
+    let stale = Copied::new("geometry/3-5");
+    (0..5).for_each(|i| stale.corrupt(i));
+    let too_few = Copied::new("geometry/3-5");
+    (0..3).for_each(|i| fs::remove_file(too_few.shard(i)).expect("remove"));
+    let partial = Copied::new("geometry/3-5");
+    fs::write(partial.path("out.bin.partial"), [7u8; 32]).expect("write");
+    let cases = [
+        ("wrong identity", wrong.run(&other.path("id.txt"))),
+        ("MAC mismatch", mac.run(&mac.path("id.txt"))),
+        ("no manifest", no_manifest.run(&no_manifest.path("id.txt"))),
+        ("stale manifest", stale.run(&stale.path("id.txt"))),
+        ("too few shards", too_few.run(&too_few.path("id.txt"))),
+        ("leftover .partial", partial.run(&partial.path("id.txt"))),
+    ];
+    for (name, out) in cases {
+        assert_eq!(out.code, EXIT_FAILURE, "{name}: {out:?}");
+        assert!(out.stdout.is_empty(), "{name}: stdout");
+        let stderr = out.err_text();
+        let line = stderr.lines().last().expect("stderr empty");
+        assert!(!line.is_empty(), "{name}");
+        assert_eq!(stderr.matches(line).count(), 1, "{name}: {stderr:?}");
+    }
+    assert!(!Path::new(&wrong.path("out.bin")).exists());
 }
