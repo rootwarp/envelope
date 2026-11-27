@@ -1,0 +1,9 @@
+[package]
+name = "envelope-pipeline"
+description = "The commands of Envelope: split, restore, verify and bind"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true

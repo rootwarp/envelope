@@ -1,0 +1,9 @@
+[package]
+name = "envelope-key"
+description = "Identities, recipients, bundles and MAC keys of Envelope"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true

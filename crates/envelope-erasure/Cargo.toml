@@ -1,0 +1,12 @@
+[package]
+name = "envelope-erasure"
+description = "The Reed-Solomon coder of Envelope: GF(2^8), the matrices and the shard digest"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

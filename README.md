@@ -100,3 +100,17 @@ envelope restore -identity identity.txt -in /mnt/a -in /mnt/b -in /mnt/c -out se
 ```
 
 `envelope <command> -h` prints help.
+
+## Rust port (in progress)
+
+A Rust port of Envelope is in `crates/`. The Rust binary does not run a command
+yet. The Go binary above is the binary to use.
+
+`rust-toolchain.toml` pins the toolchain. To build the Rust workspace, run:
+
+```sh
+cargo build --workspace --locked
+```
+
+`make ci` runs the Go checks and then the Rust checks. The Rust checks are
+`make rust-build`, `make rust-test`, `make rust-lint` and `make rust-deny`.

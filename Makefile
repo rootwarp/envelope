@@ -1,11 +1,13 @@
 # Pins match .github/workflows/ci.yml (FR-29). Do not float tool tags.
-.PHONY: build test race lint vuln vet ci fmt clean run tidy sigstress
+.PHONY: build test race lint vuln vet ci fmt clean run tidy sigstress \
+	rust-build rust-test rust-lint rust-deny
 
 APP_NAME := envelope
 BUILD_DIR := bin
 
 STATICCHECK := honnef.co/go/tools/cmd/staticcheck@v0.8.1
 GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.8.0
+CARGO_DENY_VERSION := 0.20.2
 
 # go install writes to GOBIN (or GOPATH/bin). Prepend it so the CI binary names resolve locally.
 GOBIN := $(shell go env GOBIN)
@@ -45,6 +47,26 @@ vuln:
 
 ci: test race vet lint vuln
 	scripts/check-discipline.sh
+	$(MAKE) rust-build rust-test rust-lint rust-deny
+
+# The Rust workspace. rust-toolchain.toml pins the toolchain.
+# CC and CXX are false, so a build script that compiles C fails the build.
+rust-build:
+	CC=false CXX=false cargo build --workspace --locked
+
+rust-test:
+	cargo test --workspace --locked
+
+rust-lint:
+	cargo fmt --all --check
+	cargo clippy --workspace --all-targets --locked -- -D warnings
+	scripts/check-rust-discipline.sh
+
+rust-deny:
+	cargo deny --version | grep -qx 'cargo-deny $(CARGO_DENY_VERSION)' || \
+		cargo install --locked cargo-deny@$(CARGO_DENY_VERSION)
+	cargo deny check
+	scripts/check-rust-deps.sh
 
 fmt:
 	gofmt -w .

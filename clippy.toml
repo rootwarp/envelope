@@ -1,0 +1,10 @@
+# These rules are the type-aware form of two gates of
+# scripts/check-rust-discipline.sh. A test that must run a process puts
+# `#[expect(clippy::disallowed_types, reason = "...")]` on the function.
+disallowed-types = [
+  { path = "std::process::Command", reason = "no workspace crate starts a process (AD-13)" },
+]
+disallowed-methods = [
+  { path = "std::io::stdout", reason = "only main names the process streams (I-14)" },
+  { path = "std::io::stderr", reason = "only main names the process streams (I-14)" },
+]

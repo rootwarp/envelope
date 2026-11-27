@@ -1,0 +1,12 @@
+[package]
+name = "envelope-age"
+description = "The age v1 format of Envelope: X25519, hybrid keys and one HPKE suite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

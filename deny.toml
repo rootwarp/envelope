@@ -1,0 +1,34 @@
+# cargo deny check runs the advisories, bans, licenses and sources checks.
+# The CI job pins cargo-deny 0.20.2.
+
+[graph]
+# The release targets of the binary.
+targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
+all-features = true
+
+[advisories]
+# An advisory that matches is an error unless `ignore` lists it with a reason.
+yanked = "deny"
+unmaintained = "all"
+ignore = []
+
+[licenses]
+# The check also applies to the workspace crates. Their licence is the MIT
+# licence of the repository. cargo-deny does not check the licence of a crate
+# that only a dev-dependency brings, because the binary does not contain it.
+allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0"]
+confidence-threshold = 0.9
+# The allow list is for the crates of the full port. Some are not in the graph yet.
+unused-allowed-license = "allow"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# A path dependency of a crate that is not published is not a wildcard.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

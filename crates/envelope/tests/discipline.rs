@@ -1,0 +1,345 @@
+//! Tests of `scripts/check-rust-discipline.sh`.
+//!
+//! Each test copies the script into a new scratch repository, plants one file
+//! and runs the script there. The script changes to the parent of its own
+//! directory, so it checks the scratch repository and not this tree.
+//!
+//! The planted text is assembled at run time. Thus, this file does not break
+//! the rules that the script checks.
+
+mod common;
+
+use std::fs;
+use std::process::Output;
+
+use common::ScratchDir;
+
+/// A scratch repository with a copy of the script.
+struct Scratch {
+    dir: ScratchDir,
+}
+
+impl Scratch {
+    /// Makes a repository that obeys each rule. `main.rs` names the process
+    /// streams, and a file under `tests/` starts a process.
+    fn new() -> Scratch {
+        let scratch = Scratch {
+            dir: ScratchDir::new("envelope-rust-discipline"),
+        };
+        scratch.dir.copy_script("check-rust-discipline.sh");
+        scratch.write(
+            "crates/envelope/src/main.rs",
+            &format!(
+                "fn main() {{\n    let _ = (std::io::{}(), std::io::{}());\n}}\n",
+                "stdout", "stderr"
+            ),
+        );
+        scratch.write("crates/envelope/src/lib.rs", "//! The library.\n");
+        scratch.write(
+            "crates/envelope/tests/process.rs",
+            "#[test]\nfn t() {\n    let _ = std::process::Command::new(\"true\");\n}\n",
+        );
+        scratch.git(&["init", "-q"]);
+        scratch
+    }
+
+    fn write(&self, relative: &str, body: &str) {
+        self.dir.write(relative, body);
+    }
+
+    #[expect(
+        clippy::disallowed_types,
+        reason = "the test runs git in the scratch repository"
+    )]
+    fn git(&self, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(self.dir.root())
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .output()
+            .expect("git starts");
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    }
+
+    #[expect(
+        clippy::disallowed_types,
+        reason = "the test runs the discipline script"
+    )]
+    fn run(&self) -> Output {
+        // Track each file, as the files of a real checkout are.
+        self.git(&["add", "-A"]);
+        std::process::Command::new("bash")
+            .arg(self.dir.root().join("scripts/check-rust-discipline.sh"))
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .output()
+            .expect("bash starts")
+    }
+
+    /// Runs the script and asserts that it passes.
+    fn assert_passes(&self) {
+        let output = self.run();
+        assert!(
+            output.status.success(),
+            "the script failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// Runs the script and asserts that it fails with the message of `rule`.
+    fn assert_fails(&self, rule: &str) {
+        let output = self.run();
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "the script passed, want {rule}");
+        assert!(text.contains(&format!("{rule}:")), "no {rule} in: {text}");
+    }
+}
+
+/// The name of the hardware plugin that R1 bans, assembled at run time.
+fn plugin_name() -> String {
+    ["yubi", "key"].concat()
+}
+
+#[test]
+fn test_check_rust_discipline_clean_tree_passes() {
+    Scratch::new().assert_passes();
+}
+
+#[test]
+fn test_check_rust_discipline_plugin_name_in_src_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "crates/envelope-key/src/lib.rs",
+        &format!("//! A {} identity.\n", plugin_name()),
+    );
+    scratch.assert_fails("R1");
+}
+
+#[test]
+fn test_check_rust_discipline_plugin_name_in_manifest_fails() {
+    let scratch = Scratch::new();
+    let name = plugin_name().to_uppercase();
+    scratch.write(
+        "crates/envelope-key/Cargo.toml",
+        &format!("[dependencies]\n{name} = \"0.8\"\n"),
+    );
+    scratch.assert_fails("R1");
+}
+
+#[test]
+fn test_check_rust_discipline_native_identity_line_fails() {
+    let scratch = Scratch::new();
+    scratch.write("notes.txt", &format!("AGE-SECRET-KEY-{}QQQ\n", 1));
+    scratch.assert_fails("R2");
+}
+
+#[test]
+fn test_check_rust_discipline_native_identity_line_in_fixtures_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "fixtures/v1/identity.txt",
+        &format!("AGE-SECRET-KEY-{}QQQ\n", 1),
+    );
+    scratch.assert_fails("R2");
+}
+
+/// The 32 characters of bech32, in the order of the bech32 specification.
+const BECH32_CHARS: &str = "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L";
+
+/// A hybrid identity line, assembled at run time: the prefix and `len`
+/// characters that go through each bech32 character in turn. Thus, the data
+/// has digits and letters from each range of the R2 pattern.
+fn hybrid_line_of(len: usize) -> String {
+    let data: String = BECH32_CHARS.chars().cycle().take(len).collect();
+    format!("AGE-SECRET-KEY-PQ-{}{data}", 1)
+}
+
+/// A hybrid identity line with the 58 data characters of a real line.
+fn hybrid_line() -> String {
+    hybrid_line_of(58)
+}
+
+#[test]
+fn test_check_rust_discipline_hybrid_identity_line_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "crates/envelope-key/tests/hybrid.rs",
+        &format!("const LINE: &str = \"{}\";\n", hybrid_line()),
+    );
+    scratch.assert_fails("R2");
+}
+
+#[test]
+fn test_hybrid_line_uses_each_bech32_character() {
+    let data = &hybrid_line()["AGE-SECRET-KEY-PQ-".len() + 1..];
+    assert_eq!(data.len(), 58);
+    assert!(BECH32_CHARS.chars().all(|c| data.contains(c)), "{data}");
+}
+
+#[test]
+fn test_check_rust_discipline_short_hybrid_line_passes() {
+    // 57 data characters is one fewer than an identity line has.
+    let scratch = Scratch::new();
+    scratch.write(
+        "crates/envelope-key/tests/hybrid.rs",
+        &format!("const LINE: &str = \"{}\";\n", hybrid_line_of(57)),
+    );
+    scratch.assert_passes();
+}
+
+#[test]
+fn test_check_rust_discipline_hybrid_identity_line_in_new_fixture_file_fails() {
+    let scratch = Scratch::new();
+    scratch.write("fixtures/notes.txt", &format!("{}\n", hybrid_line()));
+    scratch.assert_fails("R2");
+}
+
+#[test]
+fn test_check_rust_discipline_hybrid_identity_line_in_hpke_vector_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "fixtures/vectors/hpke/suite.json",
+        &format!("{{\"key\": \"{}\"}}\n", hybrid_line()),
+    );
+    scratch.assert_fails("R2");
+}
+
+#[test]
+fn test_check_rust_discipline_hybrid_identity_line_in_known_fixtures_passes() {
+    let scratch = Scratch::new();
+    for path in [
+        "fixtures/age/keys/pq.identity.txt",
+        "fixtures/v2-hybrid/pq.identity.txt",
+        "fixtures/v2-hybrid/bundle.txt",
+        "fixtures/malformed/bundle-no-pin/bundle.txt",
+        "fixtures/vectors/age/hybrid_grease",
+        "fixtures/vectors/age/armor_hybrid",
+    ] {
+        scratch.write(path, &format!("{}\n", hybrid_line()));
+    }
+    scratch.assert_passes();
+}
+
+#[test]
+fn test_check_rust_discipline_hybrid_prefix_in_prose_passes() {
+    // A text that names the prefix holds no key. The fixture READMEs and the
+    // fixture generator name it.
+    let scratch = Scratch::new();
+    let prose = format!(
+        "A hybrid identity line starts with `AGE-SECRET-KEY-PQ-{}`.\n",
+        1
+    );
+    scratch.write("fixtures/README.md", &prose);
+    scratch.write("test/fixturegen_test.go", &prose);
+    scratch.assert_passes();
+}
+
+#[test]
+fn test_check_rust_discipline_stdout_outside_main_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "crates/envelope/src/lib.rs",
+        &format!("fn f() {{\n    let _ = std::io::{}();\n}}\n", "stdout"),
+    );
+    scratch.assert_fails("R3");
+}
+
+#[test]
+fn test_check_rust_discipline_imported_stderr_call_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "crates/envelope-pipeline/src/lib.rs",
+        &format!(
+            "use std::io::{{{0}, Write}};\nfn f() {{\n    let _ = {0}().flush();\n}}\n",
+            "stderr"
+        ),
+    );
+    scratch.assert_fails("R3");
+}
+
+#[test]
+fn test_check_rust_discipline_stream_in_test_file_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "crates/envelope/tests/streams.rs",
+        &format!("fn f() {{\n    let _ = std::io::{}();\n}}\n", "stderr"),
+    );
+    scratch.assert_fails("R3");
+}
+
+#[test]
+fn test_check_rust_discipline_secret_in_test_print_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "crates/envelope-key/tests/leak.rs",
+        &format!(
+            "#[test]\nfn t() {{\n    let {1} = 1;\n    {0}!(\"{{}}\", {1});\n}}\n",
+            "println", "scalar"
+        ),
+    );
+    scratch.assert_fails("R4");
+}
+
+#[test]
+fn test_check_rust_discipline_secret_in_unit_test_print_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "crates/envelope-key/src/lib.rs",
+        &format!(
+            "#[cfg(test)]\nmod tests {{\n    fn t(mac_key: &[u8]) {{\n        {}!(\"{{{}:?}}\");\n    }}\n}}\n",
+            "dbg", "mac_key"
+        ),
+    );
+    scratch.assert_fails("R4");
+}
+
+#[test]
+fn test_check_rust_discipline_command_new_in_src_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "crates/envelope-pipeline/src/lib.rs",
+        "fn f() {\n    let _ = std::process::Command::new(\"sh\");\n}\n",
+    );
+    scratch.assert_fails("R5");
+}
+
+#[test]
+fn test_check_rust_discipline_bare_command_new_in_src_fails() {
+    let scratch = Scratch::new();
+    // The file has no `process::` text. Only the `Command::new` pattern can find it.
+    scratch.write(
+        "crates/envelope-key/src/plugin.rs",
+        "fn f() {\n    let _ = Command::new(\"sh\");\n}\n",
+    );
+    scratch.assert_fails("R5");
+}
+
+#[test]
+fn test_check_rust_discipline_command_import_in_src_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "crates/envelope-key/src/plugin.rs",
+        "use std::process::{self, Command as Cmd};\n",
+    );
+    scratch.assert_fails("R5");
+}
+
+#[test]
+fn test_check_rust_discipline_command_in_build_script_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "crates/envelope/build.rs",
+        "fn main() {\n    let _ = std::process::Command::new(\"git\");\n}\n",
+    );
+    scratch.assert_fails("R5");
+}
+
+#[test]
+fn test_check_rust_discipline_missing_crates_directory_fails() {
+    let scratch = Scratch::new();
+    fs::remove_dir_all(scratch.dir.root().join("crates")).expect("remove crates/");
+    scratch.assert_fails("R0");
+}
