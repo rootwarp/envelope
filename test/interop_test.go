@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -132,6 +133,30 @@ func TestInteropRefusesBadRustBinary(t *testing.T) {
 	}
 }
 
+// TestInteropBuildStagesTakeNoArgument checks that the stages matrix and
+// differential refuse an argument before a build. The two stages build both
+// binaries.
+func TestInteropBuildStagesTakeNoArgument(t *testing.T) {
+	for _, args := range [][]string{
+		{"matrix", "target/release/envelope"},
+		{"differential", "target/release/envelope"},
+		{"matrix", "a", "b"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			dir, res := runInterop(t, args...)
+			if res.code != 2 {
+				t.Fatalf("interop.sh exit %d, want 2, stderr:\n%s", res.code, res.stderr)
+			}
+			if !bytes.Contains(res.stderr, []byte("interop: the stage "+args[0]+" builds both binaries and takes no argument")) {
+				t.Fatalf("stderr does not name the stage:\n%s", res.stderr)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "envelope-go")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("interop.sh built the Go binary before it checked its arguments")
+			}
+		})
+	}
+}
+
 // TestCIRunsEachInteropStage checks that the hosted CI runs each stage of
 // scripts/interop.sh that make rust-interop runs. A stage that only the
 // Makefile runs is not checked on each target of the CI matrix. Only the
@@ -149,6 +174,18 @@ func TestCIRunsEachInteropStage(t *testing.T) {
 	}
 	if len(stages) < 3 {
 		t.Fatalf("the Makefile runs %d interop stages, want 3 or more: %v", len(stages), stages)
+	}
+	// The stage matrix replaces the stages v1, v2 and hybrid. The stage
+	// differential compares both binaries on malformed input.
+	for _, stage := range []string{"matrix", "differential"} {
+		if !slices.Contains(stages, stage) {
+			t.Errorf("the Makefile does not run scripts/interop.sh %s: %v", stage, stages)
+		}
+	}
+	for _, stage := range []string{"v1", "v2", "hybrid"} {
+		if slices.Contains(stages, stage) {
+			t.Errorf("the Makefile runs scripts/interop.sh %s, which the stage matrix replaces", stage)
+		}
 	}
 	ran := map[string]bool{}
 	for _, command := range runCommands(workflow) {
@@ -202,4 +239,142 @@ func runCommands(workflow string) []string {
 		}
 	}
 	return commands
+}
+
+const gateScript = "../scripts/differential-gate.sh"
+
+// runGate runs scripts/differential-gate.sh with the arguments.
+func runGate(t *testing.T, args ...string) result {
+	t.Helper()
+	cmd := exec.Command("bash", append([]string{gateScript}, args...)...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	res := result{stdout: stdout.Bytes(), stderr: stderr.Bytes()}
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+	case errors.As(err, &exit):
+		res.code = exit.ExitCode()
+	default:
+		t.Fatal(err)
+	}
+	return res
+}
+
+// writeKnown writes a known-differences file with the table rows.
+func writeKnown(t *testing.T, rows ...string) string {
+	t.Helper()
+	text := "# Known differences\n\n## Help layout\n\n| `help/other` | stdout | 0, 0 | x |\n\n" +
+		"## The differential run\n\n| Key | Results | Exit codes (Rust, Go) | Section |\n|---|---|---|---|\n" +
+		strings.Join(rows, "\n") + "\n\n## Later\n\n| `later/row` | stdout | 0, 0 | x |\n"
+	path := filepath.Join(t.TempDir(), "known-differences.md")
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestDifferentialGateRows checks the table rules of the gate of the stage
+// differential. A row that names exit must be a plugin case or a
+// completion case, so an exit code difference of another case fails.
+func TestDifferentialGateRows(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		rows   []string
+		code   int
+		stdout string
+		stderr string
+	}{
+		{"cli row names exit", []string{"| `cli/split` | exit, stderr | 2, 1 | x |"}, 1, "",
+			"cli/split names exit, and the key is not a plugin case or a completion case"},
+		{"plugin row names exit", []string{"| `plugin/add` | stderr, exit | 2, 1 | x |"}, 0,
+			"plugin/add exit,stderr 2 1\n", ""},
+		{"completion row names exit", []string{"| `completion/pwsh` | exit, stdout | 2, 0 | x |"}, 0,
+			"completion/pwsh exit,stdout 2 0\n", ""},
+		{"exit named with equal codes", []string{"| `plugin/add` | exit | 1, 1 | x |"}, 1, "",
+			"plugin/add names exit, but its exit codes are equal"},
+		{"exit not named with codes that differ", []string{"| `help/x` | stdout | 0, 2 | x |"}, 1, "",
+			"help/x does not name exit, but its exit codes differ"},
+		{"no exit pair", []string{"| `help/x` | stdout | x |"}, 1, "", "does not have the form"},
+		{"unknown result", []string{"| `help/x` | stdin | 0, 0 | x |"}, 1, "", "unknown result stdin of help/x"},
+		{"key two times", []string{"| `help/x` | stdout | 0, 0 | x |", "| `help/x` | stderr | 0, 0 | x |"}, 1, "",
+			"the key help/x is in two rows"},
+		{"no row", nil, 1, "", "the section The differential run has no row"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := runGate(t, "rows", writeKnown(t, tc.rows...))
+			if res.code != tc.code {
+				t.Fatalf("exit %d, want %d, stderr:\n%s", res.code, tc.code, res.stderr)
+			}
+			if tc.code == 0 && string(res.stdout) != tc.stdout {
+				t.Fatalf("stdout %q, want %q", res.stdout, tc.stdout)
+			}
+			if !strings.Contains(string(res.stderr), tc.stderr) {
+				t.Fatalf("stderr does not hold %q:\n%s", tc.stderr, res.stderr)
+			}
+		})
+	}
+}
+
+// TestDifferentialGateRowsOfTheRepository checks that the table of
+// known-differences.md passes the rules, and that each row that names exit
+// is a plugin case or a completion case.
+func TestDifferentialGateRowsOfTheRepository(t *testing.T) {
+	res := runGate(t, "rows", filepath.Join(repoRoot, "known-differences.md"))
+	if res.code != 0 {
+		t.Fatalf("exit %d, stderr:\n%s", res.code, res.stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(string(res.stdout)), "\n")
+	if len(lines) < 10 {
+		t.Fatalf("%d rows, want 10 or more:\n%s", len(lines), res.stdout)
+	}
+	for _, line := range lines {
+		fields := strings.Fields(line)
+		if strings.Contains(","+fields[1]+",", ",exit,") &&
+			!strings.HasPrefix(fields[0], "plugin/") && !strings.HasPrefix(fields[0], "completion/") {
+			t.Errorf("the row %s names exit", fields[0])
+		}
+	}
+}
+
+// TestDifferentialGateCheck checks the compare of one case with the rows:
+// the results that differ, the exit codes of the row, and the exit codes
+// that no case may give (a panic, a timeout or a signal).
+func TestDifferentialGateCheck(t *testing.T) {
+	rows := filepath.Join(t.TempDir(), "rows")
+	if err := os.WriteFile(rows, []byte("plugin/add exit,stderr 2 1\nhelp/x stdout 0 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		code   int
+		stderr string
+	}{
+		{"accepted row", []string{"plugin/add", "exit,stderr", "2", "1"}, 0, ""},
+		{"accepted row of stdout", []string{"help/x", "stdout", "0", "0"}, 0, ""},
+		{"no row and no difference", []string{"cli/y", "", "1", "1"}, 0, ""},
+		{"no row and a difference", []string{"cli/y", "stderr", "1", "1"}, 1,
+			`cli/y: the results that differ are "stderr", and known-differences.md accepts "none"`},
+		{"other results", []string{"plugin/add", "stderr", "1", "1"}, 1,
+			`plugin/add: the results that differ are "stderr", and known-differences.md accepts "exit,stderr"`},
+		{"row with no difference", []string{"help/x", "", "0", "0"}, 1, `accepts "stdout"`},
+		{"other exit codes", []string{"plugin/add", "exit,stderr", "1", "2"}, 1,
+			"plugin/add: the exit codes are 1 (rust) and 2 (go), and known-differences.md gives 2 (rust) and 1 (go)"},
+		{"rust panic", []string{"plugin/add", "exit,stderr", "101", "1"}, 1, "exit code 101 (rust 101, go 1) is not 0, 1 or 2"},
+		{"timeout of both", []string{"cli/y", "", "124", "124"}, 1, "exit code 124"},
+		{"signal", []string{"help/x", "stdout", "0", "134"}, 1, "exit code 134"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := runGate(t, append([]string{"check", rows}, tc.args...)...)
+			if res.code != tc.code {
+				t.Fatalf("exit %d, want %d, stderr:\n%s", res.code, tc.code, res.stderr)
+			}
+			if !strings.Contains(string(res.stderr), tc.stderr) {
+				t.Fatalf("stderr does not hold %q:\n%s", tc.stderr, res.stderr)
+			}
+		})
+	}
 }

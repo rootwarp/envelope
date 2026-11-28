@@ -125,12 +125,6 @@ jobs:
           cargo build -p envelope-age --example age-write --locked --target ${{ matrix.target }}
           scripts/interop.sh age target/${{ matrix.target }}/debug/examples/age-write
 
-      # The demo of P4, both directions of the v1 format for each geometry,
-      # and the memory test of split. The release binary of the restore
-      # step runs.
-      - name: Interop (split demo, v1 both directions and memory test of P4)
-        run: scripts/interop.sh v1 target/${{ matrix.target }}/release/envelope
-
       # The demo of P5: restore and verify from three directories, the
       # capture of fixtures/v1-multidir, and the same output of both
       # binaries for each layout of many directories. The release binary of
@@ -138,17 +132,24 @@ jobs:
       - name: Interop (many-directory demo of P5)
         run: scripts/interop.sh multidir target/${{ matrix.target }}/release/envelope
 
-      # The demo of P6: bundles of X25519 keys and manifest v2 in both
-      # directions, and each binary reads and updates a bundle of the other.
-      # The release binary of the restore step runs.
-      - name: Interop (bundle and manifest v2 demo of P6)
-        run: scripts/interop.sh v2 target/${{ matrix.target }}/release/envelope
+      # The demo of P8. The matrix replaces the stages v1, v2 and hybrid:
+      # each geometry and each key type in both directions, the bundle
+      # directions and the geometry sweep. The stage builds the release
+      # binary and the example parity-check. CARGO_BUILD_TARGET puts them
+      # under target/<triple>/release, so cargo reuses the release binary
+      # of the restore step.
+      - name: Interop (matrix and geometry sweep of both binaries)
+        env:
+          CARGO_BUILD_TARGET: ${{ matrix.target }}
+        run: scripts/interop.sh matrix
 
-      # The demo of P7: bundles of hybrid keys in both directions, the
-      # matrix of each geometry, and the same refusals of both binaries.
-      # The release binary of the restore step runs.
-      - name: Interop (hybrid key demo of P7)
-        run: scripts/interop.sh hybrid target/${{ matrix.target }}/release/envelope
+      # Both binaries on each case of fixtures/malformed and on wrong
+      # command lines. Each difference must be a row of the section "The
+      # differential run" of known-differences.md.
+      - name: Interop (differential run of both binaries)
+        env:
+          CARGO_BUILD_TARGET: ${{ matrix.target }}
+        run: scripts/interop.sh differential
 
       # The memory and time of both binaries at (3, 5) and (2, 8), as one
       # table. Each Rust maximum is at or below its test factor and below the

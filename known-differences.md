@@ -4,6 +4,11 @@ This file lists each accepted difference between the Rust binary in `crates/`
 and the Go binary in `cmd/envelope`. Each entry gives the difference and the
 reason. A difference that is not in this file is a defect of the Rust binary.
 
+`scripts/interop.sh differential` runs both binaries on the same input and
+compares the results. The section [The differential run](#the-differential-run)
+has one row for each accepted difference of that run, and the script reads
+it.
+
 ## Help layout
 
 The Go binary takes the layout of its help pages from `urfave/cli`. The Rust
@@ -94,6 +99,22 @@ if the flag is not the last argument, for example in `keygen
 
 Each other command line of `completion` gives the same stdout, stderr and
 exit code in both binaries, except the text of a script and of a help page.
+
+## The version lines
+
+`-version` prints a different set of lines. Both binaries print the lines on
+stdout, with an empty stderr and exit code 0:
+
+| Binary | Lines |
+|---|---|
+| Go binary | `envelope <the module version of the build>`, for example `envelope (devel)`, then `filippo.io/age v1.3.1` and `github.com/klauspost/reedsolomon v1.14.2` |
+| Rust binary | `envelope 0.2.0-dev`, then one line `<crate> <version>` for each primitive crate of `Cargo.lock`, for example `x25519-dalek 3.0.0` and `ml-kem 0.3.4` |
+
+The reason: the Rust binary does not use `filippo.io/age` or
+`klauspost/reedsolomon`. Its cryptography and its coder come from the
+primitive crates (architecture AD-2), so the lines name those crates. The
+first word of the first line is `envelope` in both binaries. A positional
+argument after `-version` does not change the lines of either binary.
 
 ## The close of a file
 
@@ -285,3 +306,83 @@ of the last row depends on memory that the Rust reader does not copy. The
 first two rows change only the text of a refusal. The last row makes the
 Rust reader stricter. The Rust binary never opens a body that the Go binary
 refuses. The tests of `crates/envelope-manifest` hold each row.
+
+The PRD named one more difference: the case of the JSON keys. That difference
+is closed. The Rust reader matches a key with the Go fold, as the list above
+gives, so a key in a different case opens in both binaries. This section is
+the full list of the differences of the two JSON readers. A new difference
+goes into this section, with a test in `crates/envelope-manifest`.
+
+## The differential run
+
+`scripts/interop.sh differential` runs the Rust binary and the Go binary on
+the same input. The input is each case of `fixtures/malformed`, as a restore,
+a verify and a recipient run, and a list of wrong command lines. Each case has
+a key. The script compares four results of the two runs:
+
+- `exit`: the exit code.
+- `stdout`: the bytes on stdout.
+- `stderr`: the bytes on stderr.
+- `files`: the path, the type, the mode, the size and the SHA-256 of each
+  entry of the run directory after the run.
+
+`scripts/differential-gate.sh` reads the rows of the table below. A row
+starts with the key in backticks. Then it gives the results that differ,
+separated by commas, and the exit code of the Rust binary and of the Go
+binary. The run fails in these conditions:
+
+- The results of a case differ, and the table has no row for its key.
+- A row names other results than the results that differ.
+- The exit codes of a case are not the exit codes of its row.
+- A row has a key that the script does not run.
+- A row names `exit`, and its key does not start with `plugin/` or
+  `completion/`.
+- An exit code of a case is not 0, 1 or 2. Thus a panic (101), a run that
+  the script stops after 60 seconds (124) and a signal fail the run.
+- A refusal of a hybrid key or of a mixed v1 and v2 run (the keys
+  `hybrid/` and `mixed/`) gives exit code 0, or changes a file of the run
+  directory. A Go run with an accepted `files` difference can change files.
+
+No case of `fixtures/malformed` differs. The exit code differs only for a
+plugin case and for the hidden completion flag and the Powershell shell of the
+Go completion scripts. The section of each row gives the reason.
+
+| Key | Results | Exit codes (Rust, Go) | Section |
+|---|---|---|---|
+| `help/root-flag` | stdout | 0, 0 | [Help layout](#help-layout) |
+| `help/root-command` | stdout | 0, 0 | [Help layout](#help-layout) |
+| `help/keygen` | stdout | 0, 0 | [Help layout](#help-layout) |
+| `help/keygen-flag` | stdout | 0, 0 | [Help layout](#help-layout) |
+| `help/bind` | stdout | 0, 0 | [Help layout](#help-layout) |
+| `help/bind-flag` | stdout | 0, 0 | [Help layout](#help-layout) |
+| `help/split` | stdout | 0, 0 | [Help layout](#help-layout) |
+| `help/split-flag` | stdout | 0, 0 | [Help layout](#help-layout) |
+| `help/restore` | stdout | 0, 0 | [Help layout](#help-layout) |
+| `help/restore-flag` | stdout | 0, 0 | [Help layout](#help-layout) |
+| `help/verify` | stdout | 0, 0 | [Help layout](#help-layout) |
+| `help/verify-flag` | stdout | 0, 0 | [Help layout](#help-layout) |
+| `help/recipient` | stdout | 0, 0 | [Help layout](#help-layout) |
+| `help/recipient-flag` | stdout | 0, 0 | [Help layout](#help-layout) |
+| `help/completion` | stdout | 0, 0 | [Help layout](#help-layout) |
+| `help/completion-flag` | stdout | 0, 0 | [Help layout](#help-layout) |
+| `help/help-flag` | stdout | 0, 0 | [Help layout](#help-layout) |
+| `version/flag` | stdout | 0, 0 | [The version lines](#the-version-lines) |
+| `version/extra-argument` | stdout | 0, 0 | [The version lines](#the-version-lines) |
+| `env/agedebug-version` | stdout | 0, 0 | [The version lines](#the-version-lines) |
+| `completion/bash` | stdout | 0, 0 | [Shell completion](#shell-completion) |
+| `completion/zsh` | stdout | 0, 0 | [Shell completion](#shell-completion) |
+| `completion/fish` | stdout | 0, 0 | [Shell completion](#shell-completion) |
+| `completion/pwsh` | exit, stdout, stderr | 2, 0 | [Shell completion](#shell-completion) |
+| `completion/hidden-flag-root` | exit, stdout, stderr | 2, 0 | [Shell completion](#shell-completion) |
+| `completion/hidden-flag-keygen` | exit, stderr | 2, 0 | [Shell completion](#shell-completion) |
+| `hybrid/split-mixed` | files | 1, 1 | [Recipient strings](#recipient-strings) |
+| `plugin/restore` | stderr | 1, 1 | [Plugin identities and hardware recipients](#plugin-identities-and-hardware-recipients) |
+| `plugin/verify` | stderr | 1, 1 | [Plugin identities and hardware recipients](#plugin-identities-and-hardware-recipients) |
+| `plugin/restore-with-paper` | stderr | 0, 0 | [Plugin identities and hardware recipients](#plugin-identities-and-hardware-recipients) |
+| `plugin/verify-with-paper` | stderr | 0, 0 | [Plugin identities and hardware recipients](#plugin-identities-and-hardware-recipients) |
+| `plugin/split` | stderr, files | 1, 1 | [Plugin identities and hardware recipients](#plugin-identities-and-hardware-recipients) |
+| `plugin/split-native-recipient` | stderr | 1, 1 | [Plugin identities and hardware recipients](#plugin-identities-and-hardware-recipients) |
+| `plugin/add-recipient` | exit, stderr | 2, 1 | [Plugin identities and hardware recipients](#plugin-identities-and-hardware-recipients) |
+| `env/agedebug-keygen` | stderr | 2, 2 | [AGEDEBUG=plugin](#agedebugplugin) |
+| `env/agedebug-restore` | stderr | 0, 0 | [AGEDEBUG=plugin](#agedebugplugin) |
+| `env/agedebug-recipient` | stderr | 0, 0 | [AGEDEBUG=plugin](#agedebugplugin) |

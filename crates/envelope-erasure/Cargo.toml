@@ -25,3 +25,10 @@ harness = false
 
 [lints]
 workspace = true
+
+# Compares the parity shards of a Go-written set with this coder, for the
+# geometry sweep of scripts/interop.sh matrix. test = true runs its unit
+# tests in cargo test.
+[[example]]
+name = "parity-check"
+test = true

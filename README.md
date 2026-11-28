@@ -167,7 +167,7 @@ cargo run -p envelope -- -version
 
 `make ci` runs the Go checks and then the Rust checks. The Rust checks are
 `make rust-build`, `make rust-test`, `make rust-lint`, `make rust-deny`,
-`make rust-interop` and `make rust-measure`. `make rust-interop` runs eight
+`make rust-interop` and `make rust-measure`. `make rust-interop` runs seven
 stages of `scripts/interop.sh`:
 
 - `identity`: each binary reads the identities of the other and prints the
@@ -192,32 +192,33 @@ stages of `scripts/interop.sh`:
   no file.
 - `age`: the example `age-write` of `envelope-age` writes age files, and
   `filippo.io/age` decrypts them.
-- `v1`: the demo of the split phase. The release Rust binary makes an
-  identity and a shard set, two parity shards are removed, and each binary
-  restores the file. Then, for each of the ten geometries of
-  `fixtures/geometry`, one binary splits and the other binary verifies and
-  restores, in both directions, with no loss and with `min(k, n - k)` data
-  shards removed. The stage also measures the maximum resident set of the
-  Rust split of 36 MiB at `(3,5)`. The value must be at or below `1 + 1/k +
-  0.5` times the ciphertext length, plus 16 MiB. The measurement needs
-  `python3` and a regular input file.
 - `multidir`: the demo of the phase of many directories. Both binaries
   restore and verify the same layouts of one set in many `-in` directories,
   with the same exit codes, stdout bytes and stderr bytes.
-- `v2`: the demo of the bundle phase. The Rust binary makes a bundle of two
-  X25519 recipients and a v2 set, and each binary restores it. For each of
-  the ten geometries, one binary splits with the bundle and the other
-  verifies and restores, in both directions. Then each binary reads and
-  updates a bundle of the other: `recipient`, `-add-recipient` with the same
-  key id, a restore of a set that was split before the update, and
-  `-replace-identity`. Last, a v1 set and a v2 set in two `-in` directories
-  give the same stderr with each binary.
-- `hybrid`: the demo of the phase of hybrid keys. `age-keygen -pq` makes
-  the identities. The Rust binary binds a hybrid identity, splits and
-  restores, and the Go binary restores the same set. The Rust binary
-  restores `fixtures/v2-hybrid`. Then the matrix of the stage `v2` runs for
-  a bundle of two hybrid recipients, each binary updates a hybrid bundle of
-  the other, and both binaries give the same refusals of a mixed set.
+- `matrix`: the interop matrix of both binaries. The stage builds the
+  release Rust binary and the example `parity-check` of `envelope-erasure`.
+  It replaces the stages `v1`, `v2` and `hybrid` of the earlier phases. For
+  a file identity, a bundle of two X25519 recipients and a bundle of two
+  hybrid recipients, and for each of the ten geometries of
+  `fixtures/geometry`, one binary splits and the other binary verifies and
+  restores, in both directions, with no loss and with `min(k, n - k)` data
+  shards removed. Each verify report must give the removed shards as
+  missing. The Rust binary also splits a file of 3 MiB for each key type,
+  and the Go binary restores it with `min(k, n - k)` data shards removed.
+  Then each binary reads and updates a bundle of the other
+  binary, for X25519 keys and for hybrid keys. Last, the geometry sweep runs
+  40 geometries: `parity-check` computes each parity shard of a Go-written
+  set and compares the bytes, and the Go binary restores a Rust-written set
+  with the Rust parity. `age-keygen -pq` makes the hybrid identities.
+- `differential`: both binaries run on each case of `fixtures/malformed` and
+  on a list of wrong command lines. The stage compares the exit codes,
+  stdout, stderr and the files of the run directory. Each difference must
+  be a row of the section "The differential run" of
+  [known-differences.md](known-differences.md), and the row gives the exit
+  codes of both binaries. `scripts/differential-gate.sh` checks the rows and
+  each case. An exit code can differ only for a plugin case and for a case
+  of the completion protocol of the Go binary. An exit code that is not 0,
+  1 or 2 fails the run.
 
 `make rust-measure` runs `scripts/measure.sh` with the release Rust binary
 and the Go binary of the tree. For a regular file of 36 MiB at `(3,5)` and

@@ -6,14 +6,17 @@
 #        scripts/interop.sh restore path/to/rust/envelope
 #        scripts/interop.sh verify path/to/rust/envelope
 #        scripts/interop.sh age path/to/age-write
-#        scripts/interop.sh v1 path/to/rust/envelope
 #        scripts/interop.sh multidir path/to/rust/envelope
-#        scripts/interop.sh v2 path/to/rust/envelope
-#        scripts/interop.sh hybrid path/to/rust/envelope
+#        scripts/interop.sh matrix
+#        scripts/interop.sh differential
 #
 # The script builds the Go binary from this tree as envelope-go and prints
 # its version. The optional argument is the Rust binary. Without a stage,
-# the script only checks that the Rust binary is an executable file.
+# the script only checks that the Rust binary is an executable file. The
+# stages matrix and differential take no argument: they build the release
+# Rust binary with cargo, and the stage matrix also builds the example
+# parity-check of envelope-erasure. cargo gives the path of each
+# executable, so CARGO_TARGET_DIR and CARGO_BUILD_TARGET apply.
 #
 # The stage identity runs the demo of phase P1 with both binaries:
 #   1. Each binary makes an identity with keygen. The mode is 0600, and
@@ -74,19 +77,6 @@
 #      filippo.io/age and each identity of its recipients. The identity of no
 #      recipient gets no match.
 #
-# The stage v1 runs the demo of phase P4, both directions of the v1 format
-# and the memory test of split. Give it the release binary:
-#   1. The Rust binary makes an identity, splits a file with -k 3 -n 5
-#      (mode 0700 for -out, 0644 for each file), shard-03 and shard-04 are
-#      removed, and each binary restores the file. cmp compares each file.
-#   2. For each of the ten geometries of fixtures/geometry, the Go binary
-#      splits and the Rust binary verifies and restores, and the Rust binary
-#      splits and the Go binary verifies and restores. Each set is checked
-#      with no loss and with min(k, n - k) data shards removed. Both
-#      binaries give the same split stderr and the same verify report.
-#   3. The maximum resident set of the Rust split of 36 MiB at (3, 5) is at
-#      or below (1 + 1/k + 0.5) times the ciphertext length, plus 16 MiB.
-#      The Go binary restores that set with two data shards removed.
 # The stage multidir runs the demo of phase P5 with the set
 # fixtures/v1-shardset in more than one -in directory:
 #   1. The Rust binary restores and verifies the set with its shards in
@@ -102,33 +92,50 @@
 #      stdout bytes and the stderr bytes are equal, the restored files are
 #      equal, and the Rust verify changes no file. Each run has a limit of
 #      60 seconds, so a read that waits on a FIFO fails the stage.
-# The stage v2 runs the demo of phase P6 with bundles of X25519 keys:
-#   1. The Rust binary makes two identities, a bundle of both recipients
-#      and a v2 set. The Rust binary restores with the bundle and the paper
-#      identity, and the Go binary restores with the bundle alone.
-#   2. The matrix of the stage v1 for that bundle: for each geometry, one
-#      binary splits and the other verifies and restores, with no loss and
-#      with min(k, n - k) data shards removed. Both binaries give the same
-#      split stderr and the same verify report.
-#   3. The bundle directions: each binary reads and updates a bundle of the
-#      other binary. recipient prints the same set, -add-recipient keeps the
-#      key id, a set that was split before the update still restores,
-#      -replace-identity keeps the header, and the new identity restores.
-#   4. A v1 set and a v2 set in two -in directories give the same stderr.
-# The stage hybrid runs the demo of phase P7 with hybrid keys. age-keygen
-# -pq of filippo.io/age makes the identities:
-#   1. The Rust binary binds a hybrid identity to its recipient, splits to
-#      the bundle and restores, and the Go binary restores the same set.
-#      The Rust binary restores fixtures/v2-hybrid with its Go-written
-#      bundle, and cmp compares the file with the Go restore.
-#   2. The matrix of the stage v1 for a bundle of two hybrid recipients: for
-#      each geometry, one binary splits and the other verifies and restores,
-#      with no loss and with min(k, n - k) data shards removed. Both
-#      binaries give the same split stderr and the same verify report.
-#   3. The bundle directions: each binary reads and updates a hybrid bundle
-#      of the other binary, and the paper identity restores a set of it.
-#   4. Both binaries give the same exit code and stderr for a mixed set, a
-#      malformed age1pq string and recipient of a bare hybrid identity.
+# The stage matrix joins the interop runs of the data phases into one
+# matrix. It replaces the stages v1, v2 and hybrid of the earlier phases.
+# age-keygen -pq of filippo.io/age makes the hybrid identities:
+#   1. The demos: the Rust binary splits a file identity, a Go-written
+#      bundle of two X25519 recipients and a Rust-written bundle of two
+#      hybrid recipients at (3, 5), with mode 0700 for -out and 0644 for
+#      each file. Two shards are removed, and each binary restores. The
+#      paper identity alone, in a copy of the X25519 bundle from
+#      -replace-identity of each binary, restores the X25519 set with each
+#      binary. Each binary restores fixtures/v2-hybrid with its Go-written
+#      bundle.
+#   2. The Rust binary splits a file of 3 MiB and 1 byte with each key type
+#      at (3, 5) and at (2, 8), min(k, n - k) data shards are removed, and
+#      the Go binary verifies and restores.
+#   3. The matrix: for the three key types and each of the ten geometries
+#      of fixtures/geometry, the Go binary splits and the Rust binary
+#      verifies and restores, and the Rust binary splits and the Go binary
+#      verifies and restores. Each set is checked with no loss and with
+#      min(k, n - k) data shards removed. Both binaries give the same split
+#      stderr and the same verify report, and each report gives the removed
+#      shards as missing and each other shard as ok.
+#   4. The bundle directions, for X25519 keys and for hybrid keys: each
+#      binary binds a bundle, and the other binary reads it with recipient,
+#      split and restore and updates it with -add-recipient. The key id
+#      does not change, the first binary restores the old set with the
+#      updated bundle, and -replace-identity of the other binary gives a
+#      bundle that restores the larger set with each binary.
+#   5. The geometry sweep of 40 geometries. The Go binary splits, and the
+#      example parity-check computes each parity shard from the Go data
+#      shards and compares the bytes. The Rust binary splits, min(k, n - k)
+#      data shards are removed, and the Go binary verifies, with the same
+#      check of the report, and restores with the Rust parity.
+#   The stage prints the wall time of the matrix, of the bundle directions
+#   and of the sweep.
+# The stage differential runs both binaries on each case of
+# fixtures/malformed, as restore, verify and recipient, and on a list of
+# wrong command lines. It compares the exit code, stdout, stderr and the
+# files of the run directory. scripts/differential-gate.sh checks each case
+# against the section "The differential run" of known-differences.md: a
+# difference with no row, a row with other results or other exit codes, an
+# exit code difference of a case that is not a plugin case or a completion
+# case, and an exit code that is not 0, 1 or 2 fail the stage. A row that
+# the run does not give, and a refusal of a hybrid key or of a mixed v1 and
+# v2 run that gives exit code 0 or changes a file, also fail the stage.
 # The script prints recipients and error texts, never an identity line.
 # Each binary runs with stdin from /dev/null, so no run waits for input.
 #
@@ -152,10 +159,15 @@ absolute() {
 
 stage=
 case "${1:-}" in
-identity | restore | verify | age | v1 | multidir | v2 | hybrid)
+identity | restore | verify | age | multidir)
 	stage=$1
 	shift
 	[ "$#" -eq 1 ] || usage "interop: the stage $stage needs the Rust binary"
+	;;
+matrix | differential)
+	stage=$1
+	shift
+	[ "$#" -eq 0 ] || usage "interop: the stage $stage builds both binaries and takes no argument"
 	;;
 esac
 [ "$#" -le 1 ] || usage "interop: too many arguments"
@@ -172,6 +184,13 @@ out=
 if [ -n "${ENVELOPE_INTEROP_DIR:-}" ]; then
 	out=$(absolute "$ENVELOPE_INTEROP_DIR")
 fi
+# cargo resolves a relative CARGO_TARGET_DIR from its own directory, which
+# is the repository. The script resolves it from the directory of the
+# caller, as the other paths.
+if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+	CARGO_TARGET_DIR=$(absolute "$CARGO_TARGET_DIR")
+	export CARGO_TARGET_DIR
+fi
 
 cd "$(dirname "$0")/.."
 out=${out:-$PWD/bin}
@@ -181,6 +200,49 @@ go build -o "$go_bin" ./cmd/envelope
 
 printf 'envelope-go: %s\n' "$go_bin"
 "$go_bin" -version </dev/null
+
+# cargo_build runs the release build of cargo with the arguments, and
+# prints the path of the executable of the target $1 of the kind $2 (bin or
+# example). cargo gives the path, so a CARGO_TARGET_DIR, a
+# CARGO_BUILD_TARGET or a --target of a cargo configuration needs no rule
+# here.
+cargo_build() {
+	local name=$1 kind=$2
+	shift 2
+	cargo build --release --locked --message-format=json-render-diagnostics "$@" </dev/null |
+		python3 -I -c '
+import json, sys
+name, kind = sys.argv[1:3]
+paths = []
+for line in sys.stdin:
+    message = json.loads(line)
+    target = message.get("target") or {}
+    if (message.get("reason") == "compiler-artifact" and target.get("name") == name
+            and kind in target.get("kind", []) and message.get("executable")):
+        paths.append(message["executable"])
+if len(paths) != 1:
+    sys.exit("interop: cargo gave %d executables of %s %s" % (len(paths), kind, name))
+print(paths[0])
+' "$name" "$kind"
+}
+
+# The stages matrix and differential build the release Rust binary. The
+# stage matrix also builds the example parity-check of envelope-erasure for
+# the geometry sweep.
+parity_check=
+case $stage in
+matrix | differential)
+	if ! command -v python3 >/dev/null; then
+		printf 'interop: the stage %s needs python3\n' "$stage" >&2
+		exit 1
+	fi
+	rust=$(cargo_build envelope bin -p envelope --bin envelope)
+	if [ "$stage" = matrix ]; then
+		parity_check=$(cargo_build parity-check example -p envelope-erasure --example parity-check)
+		printf 'parity-check: %s\n' "$parity_check"
+	fi
+	;;
+esac
 
 if [ -z "$rust" ]; then
 	exit 0
@@ -202,10 +264,9 @@ repo=$PWD
 stage_restore=$repo/scripts/interop-restore.sh
 stage_verify=$repo/scripts/interop-verify.sh
 stage_age=$repo/scripts/interop-age.sh
-stage_v1=$repo/scripts/interop-v1.sh
 stage_multidir=$repo/scripts/interop-multidir.sh
-stage_v2=$repo/scripts/interop-v2.sh
-stage_hybrid=$repo/scripts/interop-hybrid.sh
+stage_matrix=$repo/scripts/interop-matrix.sh
+stage_differential=$repo/scripts/interop-differential.sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/envelope-interop.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 chmod 700 "$work"
@@ -242,24 +303,19 @@ if [ "$stage" = age ]; then
 	. "$stage_age"
 	exit 0
 fi
-if [ "$stage" = v1 ]; then
-	# shellcheck source=scripts/interop-v1.sh
-	. "$stage_v1"
-	exit 0
-fi
 if [ "$stage" = multidir ]; then
 	# shellcheck source=scripts/interop-multidir.sh
 	. "$stage_multidir"
 	exit 0
 fi
-if [ "$stage" = v2 ]; then
-	# shellcheck source=scripts/interop-v2.sh
-	. "$stage_v2"
+if [ "$stage" = matrix ]; then
+	# shellcheck source=scripts/interop-matrix.sh
+	. "$stage_matrix"
 	exit 0
 fi
-if [ "$stage" = hybrid ]; then
-	# shellcheck source=scripts/interop-hybrid.sh
-	. "$stage_hybrid"
+if [ "$stage" = differential ]; then
+	# shellcheck source=scripts/interop-differential.sh
+	. "$stage_differential"
 	exit 0
 fi
 
