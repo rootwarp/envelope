@@ -150,6 +150,16 @@ fn test_error_texts_are_the_go_texts() {
     }
 }
 
+// A hybrid recipient string gives the error of envelope-key. Its text is the
+// text of the feature that is not built yet, as for a hybrid identity.
+#[test]
+fn test_hybrid_recipient_text_is_the_text_of_the_feature() {
+    assert_eq!(
+        Error::Key(envelope_key::Error::HybridKeys).render(),
+        Error::NotBuilt(Feature::HybridKeys).render()
+    );
+}
+
 #[test]
 fn test_error_sources() {
     assert!(std::error::Error::source(&Error::Canceled).is_none());

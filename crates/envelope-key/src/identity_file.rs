@@ -29,7 +29,7 @@ const MAX_LINE: usize = 64 * 1024;
 /// the Go library gives a line to the X25519 parser if the line starts with
 /// this part and the separator `1`. The source does not hold the full prefix
 /// (scripts/check-rust-discipline.sh R2).
-const X25519_HRP: &str = "AGE-SECRET-KEY-";
+pub(crate) const X25519_HRP: &str = "AGE-SECRET-KEY-";
 
 /// The first part of the header line of an identity bundle, as Go
 /// `bundleHeaderPrefix`.
@@ -39,7 +39,7 @@ const BUNDLE_HEADER_PREFIX: &str = "# envelope-bundle:";
 const HYBRID_HRP: &str = "AGE-SECRET-KEY-PQ-";
 
 /// The prefix of a plugin identity line, as Go `PluginPrefix`.
-const PLUGIN_PREFIX: &str = "AGE-PLUGIN-";
+pub(crate) const PLUGIN_PREFIX: &str = "AGE-PLUGIN-";
 
 /// The kind of key that one line of an identity file names, from the prefix
 /// of the line.

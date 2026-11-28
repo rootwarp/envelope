@@ -1093,3 +1093,82 @@ fn test_split_reads_the_identity_file_one_time() {
         assert_eq!(session.deps().identity_reads.get(), 1, "{identity}");
     }
 }
+
+/// A MAC key source that gives the key of the seal. The test of the sealer
+/// opens a manifest with each identity of the set, so the MAC key cannot
+/// come from the identity that opens the manifest.
+struct SealKey([u8; 32]);
+
+impl envelope_manifest::MacKeySource for SealKey {
+    fn key_id_for(&self, _: u32, _: u32) -> Result<Vec<u8>, envelope_manifest::Error> {
+        Ok(Vec::new())
+    }
+
+    fn key_for(
+        &self,
+        _: u32,
+        _: u32,
+    ) -> Result<envelope_manifest::MacKey, envelope_manifest::Error> {
+        Ok(envelope_manifest::MacKey::new(&self.0))
+    }
+}
+
+// The sealer of the split is the adapter of envelope-key to the Sealer of
+// envelope-manifest (D5, D8). A manifest that a set of two recipients seals
+// opens with each identity, and not with a third identity.
+#[test]
+fn test_manifest_that_a_set_of_two_seals_opens_with_each_identity() {
+    let dir = TempDir::new();
+    let paths: Vec<PathBuf> = ["a.txt", "b.txt", "c.txt"]
+        .iter()
+        .map(|name| dir.join(name))
+        .collect();
+    let mut recipients = Vec::new();
+    for path in &paths {
+        Session::new(Cancel::default())
+            .keygen(path)
+            .expect("keygen");
+        let identities = Set::load(std::slice::from_ref(path), Arc::default()).expect("load");
+        recipients.push(
+            identities.identities()[0]
+                .recipient_string()
+                .expect("recipient"),
+        );
+    }
+    let set = envelope_key::parse_recipients(&recipients[..2]).expect("two recipients");
+    assert_eq!(set.len(), 2);
+    let fields = Fields {
+        version: VERSION,
+        mac_source: MAC_SOURCE_SCALAR,
+        mac_key_id: Vec::new(),
+        k: 1,
+        n: 2,
+        ciphertext_len: 3,
+        stripe_len: 3,
+        digests: vec![vec![1; 32], vec![2; 32]],
+    };
+    let mac_key = [7u8; 32];
+    let blob = envelope_manifest::seal(
+        &fields,
+        &envelope_manifest::MacKey::new(&mac_key),
+        &SetSealer(&set),
+    )
+    .expect("seal");
+    for path in &paths[..2] {
+        let identities = Set::load(std::slice::from_ref(path), Arc::default()).expect("load");
+        let keys = identities.manifest_keys();
+        let opened = envelope_manifest::open(&blob, &SealKey(mac_key), &Bridge(&keys))
+            .map(|manifest| format!("{:?}", manifest.fields()));
+        assert_eq!(
+            opened.ok(),
+            Some(format!("{fields:?}")),
+            "{}",
+            path.display()
+        );
+    }
+    let third = Set::load(&paths[2..], Arc::default()).expect("load");
+    let keys = third.manifest_keys();
+    let error = envelope_manifest::open(&blob, &SealKey(mac_key), &Bridge(&keys))
+        .expect_err("a third identity");
+    assert!(crate::keys::is_wrong_identity(&error), "{error}");
+}

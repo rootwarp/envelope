@@ -1,9 +1,17 @@
-//! The ported cases of `recipients_test.go` for the native set of one
-//! identity: the set that a v1 split encrypts to.
+//! The ported cases of `recipients_test.go` that need no plugin, and the
+//! classes of the recipient strings.
+//!
+//! The tests make each test recipient string at run time with a small bech32
+//! encoder. A plugin name of a hardware key is assembled from two parts, so
+//! that the name of the key is not a literal under `crates/` (R1).
 
+use std::ffi::OsStr;
 use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::error::BadRecipient;
 use crate::identity::Identity;
 
 fn decrypt(file: &[u8], identity: &Identity) -> Vec<u8> {
@@ -15,25 +23,153 @@ fn decrypt(file: &[u8], identity: &Identity) -> Vec<u8> {
     out
 }
 
-// TestNewRecipientSet: the set of one identity holds the recipient string of
-// the identity, one time.
+fn recipient(identity: &Identity) -> String {
+    identity.recipient_string().expect("recipient")
+}
+
+/// The number of stanzas in the header of an age file. Go `stanzaCount`.
+fn stanza_count(file: &[u8]) -> usize {
+    file.split(|&b| b == b'\n')
+        .take_while(|line| !line.starts_with(b"---"))
+        .filter(|line| line.starts_with(b"-> "))
+        .count()
+}
+
+const CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+
+fn polymod(values: &[u8]) -> u32 {
+    const GENERATOR: [u32; 5] = [
+        0x3b6a_57b2,
+        0x2650_8e6d,
+        0x1ea1_19fa,
+        0x3d42_33dd,
+        0x2a14_62b3,
+    ];
+    let mut chk: u32 = 1;
+    for &v in values {
+        let top = chk >> 25;
+        chk = ((chk & 0x01ff_ffff) << 5) ^ u32::from(v);
+        for (i, g) in GENERATOR.iter().enumerate() {
+            if (top >> i) & 1 == 1 {
+                chk ^= g;
+            }
+        }
+    }
+    chk
+}
+
+/// The bech32 string of `data` with the human-readable part `hrp`, as the Go
+/// encoder writes it. An uppercase `hrp` gives an uppercase string.
+fn bech32(hrp: &str, data: &[u8]) -> String {
+    let lower = hrp.to_ascii_lowercase();
+    let mut groups = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for &b in data {
+        acc = (acc << 8) | u32::from(b);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            groups.push(u8::try_from((acc >> bits) & 31).expect("5 bits"));
+        }
+    }
+    if bits > 0 {
+        groups.push(u8::try_from((acc << (5 - bits)) & 31).expect("5 bits"));
+    }
+    let mut values: Vec<u8> = lower.bytes().map(|c| c >> 5).collect();
+    values.push(0);
+    values.extend(lower.bytes().map(|c| c & 31));
+    values.extend(&groups);
+    values.extend([0; 6]);
+    let pm = polymod(&values) ^ 1;
+    groups.extend((0..6).map(|i| u8::try_from((pm >> (5 * (5 - i))) & 31).expect("5 bits")));
+    let mut s = format!("{lower}1");
+    s.extend(groups.iter().map(|&g| char::from(CHARSET[usize::from(g)])));
+    if hrp.bytes().any(|b| b.is_ascii_uppercase()) {
+        s.make_ascii_uppercase();
+    }
+    s
+}
+
+/// The name of the plugin of a hardware key, assembled at run time (R1).
+fn hardware_plugin() -> String {
+    ["yubi", "key"].concat()
+}
+
+fn plugin_recipient(name: &str) -> String {
+    bech32(&format!("age1{name}"), &[0x02; 33])
+}
+
+fn fixture(relative: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(relative)
+}
+
+/// The recorded recipients of a Go-written bundle. The test reads only the
+/// recipient lines, and never shows a line of the file.
+fn recorded_recipients(bundle: &Path) -> Vec<String> {
+    std::fs::read_to_string(bundle)
+        .expect("read the bundle")
+        .lines()
+        .filter_map(|line| line.strip_prefix("# envelope-recipient: "))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A bech32 character that is not the last character of `s`. The test
+/// changes the last character of a random string with it.
+fn other_char(s: &str) -> char {
+    if s.ends_with('q') { 'p' } else { 'q' }
+}
+
+/// The parsed recipients of `set` as strings, in the order of the set. The
+/// header of an encrypt has its stanzas in this order.
+fn parsed_order(set: &RecipientSet) -> Vec<String> {
+    set.recipients.iter().map(ToString::to_string).collect()
+}
+
+fn bad_recipient(error: Error) -> BadRecipient {
+    match error {
+        Error::BadRecipient(reason) => reason,
+        other => panic!("want ErrBadRecipient, got {other:?}"),
+    }
+}
+
+fn parse_error<S: AsRef<OsStr>>(strs: &[S]) -> Error {
+    parse_recipients(strs).expect_err("the strings are refused")
+}
+
 #[test]
-fn test_from_identity_holds_the_recipient_string() {
-    let identity = Identity::generate().expect("generate");
-    let set = RecipientSet::from_identity(&identity).expect("the set");
+fn test_test_encoder_gives_the_recipient_string_of_age() {
+    let s = bech32("age", &[9; 32]);
+    let parsed: envelope_age::x25519::Recipient = s.parse().expect("an age recipient");
+    assert_eq!(parsed.to_string(), s);
     assert_eq!(
-        set.strings(),
-        [identity.recipient_string().expect("recipient")]
+        envelope_age::decode_hrp(&bech32("AGE1X", &[1])),
+        Ok("AGE1X".to_owned())
     );
+}
+
+// TestNewRecipientSetRecordsString: the set of one identity holds the
+// recipient string of the identity, one time, and the identity decrypts.
+#[test]
+fn test_new_recipient_set_records_the_string() {
+    let identity = Identity::generate().expect("generate");
+    let set = new_recipient_set(&identity).expect("the set");
+    assert_eq!(set.len(), 1);
+    assert!(!set.is_empty());
+    assert_eq!(set.strings(), [recipient(&identity)]);
     assert_eq!(
         format!("{set:?}"),
         format!("RecipientSet {{ strings: {:?} }}", set.strings())
     );
+    let blob = set.encrypt_bytes(b"recipient-set").expect("encrypt");
+    assert_eq!(decrypt(&blob, &identity), b"recipient-set");
 }
 
 // An identity with no recipient string gives the Go error, and no set.
 #[test]
-fn test_from_identity_with_no_recipient_gives_the_go_error() {
+fn test_new_recipient_set_with_no_recipient_gives_the_go_error() {
     struct Never;
     impl envelope_age::Identity for Never {
         fn unwrap(
@@ -43,7 +179,7 @@ fn test_from_identity_with_no_recipient_gives_the_go_error() {
             Err(envelope_age::UnwrapError::NoMatch)
         }
     }
-    let error = RecipientSet::from_identity(&Identity::from_double(Never)).expect_err("none");
+    let error = new_recipient_set(&Identity::from_double(Never)).expect_err("none");
     assert!(matches!(error, Error::NoNativeRecipient), "{error:?}");
 }
 
@@ -52,7 +188,7 @@ fn test_from_identity_with_no_recipient_gives_the_go_error() {
 #[test]
 fn test_seal_encrypts_to_the_identity() {
     let identity = Identity::generate().expect("generate");
-    let set = RecipientSet::from_identity(&identity).expect("the set");
+    let set = new_recipient_set(&identity).expect("the set");
     let sealed = set.seal().expect("seal");
     let len = sealed.ciphertext_len(5);
     let mut buf = Vec::with_capacity(usize::try_from(len).expect("fits"));
@@ -68,12 +204,319 @@ fn test_seal_encrypts_to_the_identity() {
     assert!(envelope_crypt::open(buf.as_slice(), other.age()).is_err());
 }
 
-// TestRecipientSetEncryptBytes: the manifest blob decrypts with the
-// identity.
+// TestParseNativeRecipientsTwoEitherDecrypts: a duplicate is removed, the
+// order is kept, each identity decrypts the stream and a third identity
+// gives ErrWrongIdentity.
 #[test]
-fn test_encrypt_bytes_encrypts_to_the_identity() {
+fn test_parse_recipients_two_either_decrypts() {
+    let a = Identity::generate().expect("generate");
+    let b = Identity::generate().expect("generate");
+    let (sa, sb) = (recipient(&a), recipient(&b));
+    let set = parse_recipients(&[&sa, &sb, &sa]).expect("parse");
+    assert_eq!(set.len(), 2, "after the dedup");
+    assert_eq!(set.strings(), [sa.clone(), sb.clone()]);
+    assert_eq!(parsed_order(&set), [sa, sb], "the order of the recipients");
+
+    let mut file = Vec::new();
+    let written = set.encrypt(&mut file, &b"two-native"[..]).expect("encrypt");
+    assert_eq!(written, file.len() as u64);
+    assert_eq!(stanza_count(&file), 2);
+    assert_eq!(decrypt(&file, &a), b"two-native");
+    assert_eq!(decrypt(&file, &b), b"two-native");
+    let other = Identity::generate().expect("generate");
+    assert!(matches!(
+        envelope_crypt::open(file.as_slice(), other.age()),
+        Err(envelope_crypt::Error::WrongIdentity)
+    ));
+}
+
+// TestParseRecipientsHRP, x25519: the HRP `age` is a native X25519
+// recipient.
+#[test]
+fn test_parse_recipients_hrp_age_is_x25519() {
     let identity = Identity::generate().expect("generate");
-    let set = RecipientSet::from_identity(&identity).expect("the set");
-    let blob = set.encrypt_bytes(b"{\"version\":1}").expect("encrypt");
-    assert_eq!(decrypt(&blob, &identity), b"{\"version\":1}");
+    let set = parse_recipients(&[recipient(&identity)]).expect("parse");
+    assert_eq!(set.strings(), [recipient(&identity)]);
+    let blob = set.encrypt_bytes(b"hrp-table").expect("encrypt");
+    assert_eq!(decrypt(&blob, &identity), b"hrp-table");
+}
+
+// TestParseRecipientsHRP, hybrid: the HRP `age1pq` is the native hybrid
+// class, not the plugin `pq`. Hybrid keys come in a later phase.
+#[test]
+fn test_parse_recipients_hrp_age1pq_is_hybrid_not_plugin() {
+    let go_written = std::fs::read_to_string(fixture("v2-hybrid/pq.recipient.txt"))
+        .expect("read the hybrid recipient");
+    let error = parse_error(&[go_written.trim_end()]);
+    assert!(matches!(error, Error::HybridKeys), "{error:?}");
+    assert_eq!(error.to_string(), "hybrid keys are not built yet");
+    // The class comes from the HRP, before a parse of the key.
+    let short = bech32("age1pq", &[1; 32]);
+    assert!(matches!(parse_error(&[&short]), Error::HybridKeys));
+    // A malformed hybrid string with a correct checksum also gives the
+    // hybrid text (known-differences.md). Go gives ErrBadRecipient.
+    assert!(matches!(parse_error(&["age1pq1kvzza2"]), Error::HybridKeys));
+    // A string that is not bech32 is refused with the Go text.
+    let mut corrupt = short.clone().into_bytes();
+    let last = corrupt.len() - 1;
+    corrupt[last] = if corrupt[last] == b'q' { b'p' } else { b'q' };
+    assert_eq!(
+        bad_recipient(parse_error(&[OsStr::from_bytes(&corrupt)])),
+        BadRecipient::Malformed(corrupt)
+    );
+}
+
+// TestParseRecipientsHRP, plugin: each other `age1<name>` is a plugin
+// recipient. This build refuses it with the plugin reason (FR-RS-11).
+#[test]
+fn test_parse_recipients_hardware_plugin_recipient_is_refused() {
+    let s = plugin_recipient(&hardware_plugin());
+    assert!(s.starts_with(&format!("age1{}1", hardware_plugin())), "{s}");
+    let error = parse_error(&[&s]);
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "not an age recipient: \"{s}\": this build has no plugin support (use \
+             envelope-legacy)"
+        )
+    );
+    assert_eq!(bad_recipient(error), BadRecipient::Plugin(s));
+}
+
+// The plugin recipient of the Go fake plugin in a Go-written bundle is a
+// plugin recipient. The X25519 recipient of the same bundle parses.
+#[test]
+fn test_parse_recipients_go_written_plugin_recipient_is_refused() {
+    let recorded = recorded_recipients(&fixture("v2-plugin-and-native/bundle.txt"));
+    let [plugin, native] = recorded.as_slice() else {
+        panic!("want two recorded recipients, got {}", recorded.len());
+    };
+    assert!(plugin.starts_with("age1envfixture1"), "{plugin}");
+    assert_eq!(
+        bad_recipient(parse_error(&[native, plugin])),
+        BadRecipient::Plugin(plugin.clone())
+    );
+    let set = parse_recipients(&[native]).expect("the native recipient parses");
+    assert_eq!(set.strings(), std::slice::from_ref(native));
+}
+
+// Each plugin name of Go `validPluginName` is a plugin. A name that is not
+// valid, an empty name and an uppercase string are not age recipients, as
+// in Go.
+#[test]
+fn test_parse_recipients_plugin_names_of_go() {
+    for name in ["envtest", "a", "a.b-c_d+0", "pq2", "pqx", "age"] {
+        let s = plugin_recipient(name);
+        assert_eq!(
+            bad_recipient(parse_error(&[&s])),
+            BadRecipient::Plugin(s.clone()),
+            "{name}"
+        );
+    }
+    for hrp in [
+        "age1",
+        "age1a!b",
+        "age1a/b",
+        "AGE1ENVTEST",
+        "AGE1PQ",
+        "agex",
+        "x",
+    ] {
+        let s = bech32(hrp, &[0x02; 33]);
+        assert_eq!(
+            bad_recipient(parse_error(&[&s])),
+            BadRecipient::Malformed(s.clone().into_bytes()),
+            "{hrp}"
+        );
+    }
+}
+
+// The bech32 crate refuses a human-readable part of more than 83
+// characters. Go accepts it as a plugin recipient. Both binaries refuse the
+// string as an age recipient (known-differences.md).
+#[test]
+fn test_parse_recipients_long_plugin_name_is_malformed() {
+    // 79 characters give a part of 83 characters: the limit of the crate.
+    let longest = plugin_recipient(&"n".repeat(79));
+    assert_eq!(
+        bad_recipient(parse_error(&[&longest])),
+        BadRecipient::Plugin(longest.clone())
+    );
+    let s = plugin_recipient(&"n".repeat(80));
+    assert_eq!(
+        bad_recipient(parse_error(&[&s])),
+        BadRecipient::Malformed(s.into_bytes())
+    );
+}
+
+// TestParseRecipientsDuplicateOneStanza: the duplicates of one string with
+// different white space give one recipient and one stanza.
+#[test]
+fn test_parse_recipients_duplicate_one_stanza() {
+    let identity = Identity::generate().expect("generate");
+    let s = recipient(&identity);
+    let set = parse_recipients(&[s.clone(), s.clone(), format!(" {s} ")]).expect("parse");
+    assert_eq!(set.len(), 1, "after the string dedup");
+    assert_eq!(set.strings(), [s]);
+    let blob = set.encrypt_bytes(b"dup-stanza").expect("encrypt");
+    assert_eq!(stanza_count(&blob), 1);
+    assert_eq!(decrypt(&blob, &identity), b"dup-stanza");
+}
+
+// The dedup is on the trimmed string, and the order of first use is kept.
+#[test]
+fn test_parse_recipients_keeps_the_order_of_first_use() {
+    let a = Identity::generate().expect("generate");
+    let b = Identity::generate().expect("generate");
+    let (sa, sb) = (recipient(&a), recipient(&b));
+    let strs = [
+        format!("\t{sb}\n"),
+        format!("{sa} "),
+        format!("\u{3000}{sb}"),
+        sa.clone(),
+    ];
+    let result = parse_recipients(&strs);
+    assert!(result.is_ok(), "{result:?}");
+    let set = result.expect("parse");
+    assert_eq!(set.strings(), [sb.clone(), sa.clone()]);
+    assert_eq!(parsed_order(&set), [sb, sa], "the order of the recipients");
+    let blob = set.encrypt_bytes(b"order").expect("encrypt");
+    assert_eq!(stanza_count(&blob), 2);
+}
+
+// TestParseRecipientsBad: each string gives ErrBadRecipient, and the text
+// quotes the trimmed string.
+#[test]
+fn test_parse_recipients_bad() {
+    let identity = Identity::generate().expect("generate");
+    let s = recipient(&identity);
+    let half = s.len() / 2;
+    let cases = [
+        "identity.txt".to_owned(),
+        "correct horse battery staple".to_owned(),
+        String::new(),
+        "age1".to_owned(),
+        s.to_uppercase(),
+        format!("{} {}", &s[..half], &s[half..]),
+        format!("  {}{}  ", &s[..s.len() - 1], other_char(&s)),
+    ];
+    for input in cases {
+        let error = parse_error(&[&input]);
+        let trimmed = input.trim();
+        assert_eq!(
+            error.to_string(),
+            format!("not an age recipient: \"{trimmed}\""),
+            "{input:?}"
+        );
+        assert_eq!(
+            bad_recipient(error),
+            BadRecipient::Malformed(trimmed.as_bytes().to_vec())
+        );
+    }
+}
+
+// An empty string gives the Go text with an empty quote. An empty list
+// gives an empty set, as in Go, and the encrypt gives the Go error of age.
+#[test]
+fn test_parse_recipients_empty_string_and_empty_list() {
+    assert_eq!(
+        parse_error(&[""]).to_string(),
+        r#"not an age recipient: """#
+    );
+    assert_eq!(
+        parse_error(&[" \t\n"]).to_string(),
+        r#"not an age recipient: """#
+    );
+    let set = parse_recipients::<&str>(&[]).expect("an empty list parses");
+    assert!(set.is_empty());
+    assert_eq!(set.len(), 0);
+    assert!(set.strings().is_empty());
+    let error = set.encrypt_bytes(b"x").expect_err("no recipient");
+    assert_eq!(error.to_string(), "no recipients specified");
+    assert!(set.seal().is_err());
+    assert!(set.encrypt(&mut Vec::new(), &b"x"[..]).is_err());
+}
+
+// A string that is not UTF-8 is not an age recipient. The text quotes each
+// byte as Go `%q` does.
+#[test]
+fn test_parse_recipients_bytes_that_are_not_utf8() {
+    let error = parse_error(&[OsStr::from_bytes(b" age1\xff\x01 ")]);
+    assert_eq!(error.render(), br#"not an age recipient: "age1\xff\x01""#);
+    assert_eq!(
+        bad_recipient(error),
+        BadRecipient::Malformed(b"age1\xff\x01".to_vec())
+    );
+}
+
+// The parse stops at the first refused string, in the order of the list.
+#[test]
+fn test_parse_recipients_gives_the_first_error() {
+    let plugin = plugin_recipient("envtest");
+    let hybrid = bech32("age1pq", &[1; 32]);
+    assert!(matches!(
+        bad_recipient(parse_error(&["bad", &plugin])),
+        BadRecipient::Malformed(_)
+    ));
+    assert!(matches!(
+        bad_recipient(parse_error(&[&plugin, "bad"])),
+        BadRecipient::Plugin(_)
+    ));
+    assert!(matches!(
+        parse_error(&[&hybrid, &plugin]),
+        Error::HybridKeys
+    ));
+}
+
+// I-17: a string that holds an identity line gives no part of the line in
+// the error. Go quotes the string.
+#[test]
+fn test_parse_recipients_identity_line_is_not_quoted() {
+    let identity = Identity::generate().expect("generate");
+    let x25519_hrp = ["AGE-SECRET-", "KEY-"].concat();
+    let lines = [
+        bech32(&x25519_hrp, &[7; 32]),
+        bech32(&x25519_hrp, &[7; 32]).to_ascii_lowercase(),
+        bech32(&[x25519_hrp.as_str(), "PQ-"].concat(), &[7; 32]),
+        bech32("AGE-PLUGIN-ENVTEST-", &[7; 32]),
+        format!("{} x", bech32(&x25519_hrp, &[7; 32])),
+        format!("key: {}", bech32(&x25519_hrp, &[7; 32])),
+        format!("key: {}", bech32("AGE-PLUGIN-ENVTEST-", &[7; 32])),
+    ];
+    let mut inputs: Vec<Vec<u8>> = lines.iter().map(|line| line.clone().into_bytes()).collect();
+    // An invalid byte before the line: the string is not UTF-8.
+    inputs.push([b"\xff".as_slice(), bech32(&x25519_hrp, &[7; 32]).as_bytes()].concat());
+    // A failure shows the index of the case, never the text or the line.
+    for (case, input) in inputs.iter().enumerate() {
+        let error = parse_error(&[OsStr::new(&recipient(&identity)), OsStr::from_bytes(input)]);
+        let text = error.render();
+        assert!(
+            text == b"not an age recipient: the value is an identity line, which is secret",
+            "case {case}"
+        );
+        // No part of the string: not the text before the line, and not
+        // the data part of the line.
+        let data = &input[input.len() - 10..];
+        assert!(!text.windows(data.len()).any(|w| w == data), "case {case}");
+        assert!(!text.windows(4).any(|w| w == b"key:"), "case {case}");
+        assert!(!text.contains(&0xff), "case {case}");
+        assert!(
+            matches!(bad_recipient(error), BadRecipient::IdentityLine),
+            "case {case}"
+        );
+    }
+}
+
+// The refusal comes before any encryption work: the parse gives no set, so
+// no header is sealed. A set holds X25519 recipients only, so it can never
+// wrap to a plugin, and no process starts (I-13).
+#[test]
+fn test_plugin_refusal_comes_before_any_encryption() {
+    let identity = Identity::generate().expect("generate");
+    let plugin = plugin_recipient(&hardware_plugin());
+    let result = parse_recipients(&[recipient(&identity), plugin]);
+    assert!(
+        matches!(result, Err(Error::BadRecipient(BadRecipient::Plugin(_)))),
+        "{result:?}"
+    );
 }

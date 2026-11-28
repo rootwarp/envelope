@@ -502,7 +502,7 @@ mod multi {
     fn seal(identity: &Path, fields: &Fields) -> Vec<u8> {
         let id = envelope_key::load(identity).expect("load the identity");
         let key = id.manifest_mac_key().expect("the MAC key");
-        let sealer = IdentitySealer(RecipientSet::from_identity(&id).expect("the recipient"));
+        let sealer = IdentitySealer(envelope_key::new_recipient_set(&id).expect("the recipient"));
         envelope_manifest::seal(
             fields,
             &envelope_manifest::MacKey::new(key.as_bytes()),
@@ -542,7 +542,7 @@ mod multi {
             + 7;
         body[at] = if body[at] == b'A' { b'B' } else { b'A' };
         let id = envelope_key::load(identity).expect("load the identity");
-        let blob = RecipientSet::from_identity(&id)
+        let blob = envelope_key::new_recipient_set(&id)
             .expect("the recipient")
             .encrypt_bytes(&body)
             .expect("encrypt the body");

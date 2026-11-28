@@ -96,6 +96,8 @@ builds each feature and removes its row.
 | `verify -identity bundle.txt` of the v2 set `fixtures/v2-hybrid` | prints the report `result: healthy`, exit code 0, no file changes | `verify with a bundle is not built yet`, exit code 1, no report, no file changes |
 | `restore` or `verify` with `-identity id.txt -identity plug.txt`: the identity of the set and a valid plugin identity line (the plugin line of `fixtures/v2-plugin-and-native/bundle.txt`) | stderr `this run needs 2 plugin interactions, each of which may prompt`, exit code 0. `restore` writes `-out` and prints `restored <n> bytes to <out>`. `verify` prints the report `result: healthy` and changes no file | `plugin identities are not built yet`, exit code 1, no report, no file changes |
 | `restore` or `verify` with `-identity id.txt -identity pq.txt`: the identity of the set and a valid hybrid identity (`fixtures/v2-hybrid/pq.identity.txt`) | exit code 0. `restore` writes `-out` and prints `restored <n> bytes to <out>`. `verify` prints the report `result: healthy` and changes no file | `hybrid keys are not built yet`, exit code 1, no report, no file changes |
+| `split -recipient` with a malformed hybrid recipient: a bech32 string with a correct checksum and the human-readable part `age1pq`, for example `age1pq1kvzza2` | `not an age recipient: "<string>"`, exit code 2, no file changes | `hybrid keys are not built yet`, exit code 1, no file changes |
+| `split -recipient` with a hybrid recipient, for example the string of `fixtures/v2-hybrid/pq.recipient.txt` | encrypts to it and writes a v2 shard set, exit code 0 | `hybrid keys are not built yet`, exit code 1, no file changes |
 | `restore` or `verify` with `-identity pq.txt` only: a valid hybrid identity and a v1 set | `identity has no X25519 scalar`, exit code 1, no report, no file changes | `hybrid keys are not built yet`, exit code 1, no report, no file changes |
 
 The reason: the Rust binary checks the kind of each identity line before it
@@ -116,6 +118,29 @@ phase that adds manifest v2 gives the Go text and removes this section.
 |---|---|---|
 | `restore` or `verify` of the v2 set `fixtures/v2-native` with `-identity id.txt`, where `id.txt` holds the bare X25519 identity of `a.identity.bech32data`, for example `-in v`, `-in e -in v` or `-in v -in e` (`e` is an empty directory) | `no identity bundle in this run; create one with envelope bind: v/manifest.age`, exit code 1, no report, no file changes | `unsupported manifest version: v/manifest.age`, exit code 1, no report, no file changes |
 | The same v2 `manifest.age` in `v`, and a v1 set of the same identity in `s`, with `-in s -in v` or `-in v -in s` | the line `no identity bundle in this run; create one with envelope bind: v/manifest.age` on stderr, then the output of the v1 set, exit code 0 | the line `unsupported manifest version: v/manifest.age` on stderr, then the same output of the v1 set, exit code 0 |
+
+## Recipient strings
+
+The Rust binary finds the class of a recipient string from its bech32
+human-readable part, as the Go binary does. The rules apply to each
+recipient string that the binary parses, for example a `-recipient` value
+and a recorded recipient of a bundle. These rows are different:
+
+| Input | Go binary | Rust binary |
+|---|---|---|
+| A plugin recipient `age1<name>1…`, for example `age1envfixture1qy94xp7l` of `fixtures/v2-plugin-and-native/bundle.txt` | uses the recipient. The plugin `age-plugin-<name>` starts when the file key is wrapped | `ErrBadRecipient` with the text `not an age recipient: "<string>": this build has no plugin support (use envelope-legacy)`. No process starts |
+| A plugin recipient with a plugin name of more than 79 characters | uses the recipient, as in the row above | `ErrBadRecipient` with the text `not an age recipient: "<string>"`, with no plugin reason |
+| A string that holds the prefix of an identity line, in uppercase or in lowercase, for example an X25519 identity line in place of its recipient | `ErrBadRecipient` with the text `not an age recipient: "<the line>"` | `ErrBadRecipient` with the text `not an age recipient: the value is an identity line, which is secret` |
+
+The reasons:
+
+- The Rust binary has no plugin support, and it starts no process (I-13).
+  The reason of the first row names the Go binary, which has plugin
+  support.
+- The `bech32` crate refuses a human-readable part of more than 83
+  characters. The Go decoder has no limit.
+- No error text of the Rust binary holds an identity line (I-17). The Go
+  binary quotes each string that it refuses.
 
 ## The text of a cancel
 

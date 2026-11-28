@@ -8,6 +8,8 @@ use std::os::unix::ffi::OsStrExt;
 use envelope_age::KeyError;
 use envelope_filetxn::OsError;
 
+use crate::gostr::quote;
+
 /// The error of an identity operation.
 #[derive(Debug)]
 pub enum Error {
@@ -44,6 +46,13 @@ pub enum Error {
     /// A native identity that is not X25519 has no recipient string. Go
     /// `errNoNativeRecipient`.
     NoNativeRecipient,
+    /// A recipient string is not a recipient that this build can use. This
+    /// is the sentinel Go `ErrBadRecipient`. The text starts with `not an age
+    /// recipient`.
+    BadRecipient(BadRecipient),
+    /// A recipient string is a hybrid `age1pq` recipient. Hybrid keys come in
+    /// a later phase of the port.
+    HybridKeys,
     /// An error of `envelope-crypt` for one identity, unchanged.
     Crypt(envelope_crypt::Error),
     /// The copy of a payload failed. The value is the error of the reader or
@@ -54,6 +63,49 @@ pub enum Error {
     /// identity cannot hide the diagnosis of another.
     Joined(Vec<Error>),
 }
+
+/// The reason of [`Error::BadRecipient`]. Each text starts with the Go text
+/// `not an age recipient`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BadRecipient {
+    /// The string is not a bech32 age recipient. The value is the string
+    /// after the trim. A recipient is public, so the text quotes the string,
+    /// as Go `%q` does.
+    Malformed(Vec<u8>),
+    /// The string is a plugin recipient `age1<name>1…`. This build has no
+    /// plugin support, and it starts no process (I-13). The value is the
+    /// string after the trim.
+    Plugin(String),
+    /// The string holds an identity line. The error holds no part of the
+    /// string, because an identity line is a secret (I-17).
+    IdentityLine,
+}
+
+impl BadRecipient {
+    /// The text of the error, as bytes.
+    fn render(&self) -> Vec<u8> {
+        let mut text = b"not an age recipient: ".to_vec();
+        match self {
+            BadRecipient::Malformed(recipient) => {
+                text.extend_from_slice(quote(recipient).as_bytes());
+            }
+            BadRecipient::Plugin(recipient) => {
+                text.extend_from_slice(quote(recipient.as_bytes()).as_bytes());
+                text.extend_from_slice(PLUGIN_REASON.as_bytes());
+            }
+            BadRecipient::IdentityLine => text.extend_from_slice(IDENTITY_LINE_REASON.as_bytes()),
+        }
+        text
+    }
+}
+
+/// The reason after the quoted plugin recipient. The text is not a Go text:
+/// the Go binary uses the plugin.
+const PLUGIN_REASON: &str = ": this build has no plugin support (use envelope-legacy)";
+
+/// The text in place of a string that holds an identity line. The text is not
+/// a Go text: the Go binary quotes the string.
+const IDENTITY_LINE_REASON: &str = "the value is an identity line, which is secret";
 
 impl Error {
     /// The Go text of the error, as bytes. A path can hold bytes that are not
@@ -73,6 +125,8 @@ impl Error {
                 b"no identity bundle in this run; create one with envelope bind".to_vec()
             }
             Error::NoNativeRecipient => b"native identity has no local recipient string".to_vec(),
+            Error::BadRecipient(error) => error.render(),
+            Error::HybridKeys => b"hybrid keys are not built yet".to_vec(),
             Error::Crypt(error) => error.to_string().into_bytes(),
             Error::Io(error) => error.to_string().into_bytes(),
             Error::Joined(errors) => {
@@ -176,11 +230,37 @@ mod tests {
                 Error::NoNativeRecipient,
                 "native identity has no local recipient string",
             ),
+            (Error::HybridKeys, "hybrid keys are not built yet"),
+            (
+                Error::BadRecipient(BadRecipient::Malformed(b"identity.txt".to_vec())),
+                r#"not an age recipient: "identity.txt""#,
+            ),
+            (
+                Error::BadRecipient(BadRecipient::Plugin("age1envtest1qqqqqq".to_owned())),
+                "not an age recipient: \"age1envtest1qqqqqq\": this build has no plugin \
+                 support (use envelope-legacy)",
+            ),
+            (
+                Error::BadRecipient(BadRecipient::IdentityLine),
+                "not an age recipient: the value is an identity line, which is secret",
+            ),
         ];
         for (error, want) in cases {
             assert_eq!(error.to_string(), want, "{error:?}");
             assert!(std::error::Error::source(&error).is_none());
         }
+    }
+
+    // Go `%q`: the text quotes the bytes of the string with the escapes of
+    // `strconv.Quote`.
+    #[test]
+    fn test_bad_recipient_quotes_the_bytes_as_go_does() {
+        let error = Error::BadRecipient(BadRecipient::Malformed(b"a\"b\xff\t".to_vec()));
+        assert_eq!(error.render(), br#"not an age recipient: "a\"b\xff\t""#);
+        assert_eq!(
+            Error::BadRecipient(BadRecipient::Malformed(Vec::new())).to_string(),
+            r#"not an age recipient: """#
+        );
     }
 
     #[test]

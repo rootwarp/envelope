@@ -684,6 +684,7 @@ envelope split -identity bundle.txt -in secret.bin -out shards/ -k 3 -n 5
 
 - Recipient-side `Wrap` still starts plugin processes: a split to one plugin recipient spawns two (payload and manifest). For PIV both are card-free. Envelope does not budget those, because nothing under `internal/` may assume that of an arbitrary plugin.
 - `-recipient` takes only a bech32 age recipient. There is no passphrase path, ever.
+- The Rust binary has no plugin support, so it refuses a plugin recipient such as `age1yubikey1…` and names `envelope-legacy` in the error.
 
 #### Indirection (not the default)
 

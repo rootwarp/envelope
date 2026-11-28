@@ -3,6 +3,8 @@
 //! The crate reads and writes the age v1 format that Envelope uses:
 //!
 //! - X25519 recipients and identities, and their bech32 key strings.
+//!   [`decode_hrp`] gives the human-readable part of a bech32 string, so
+//!   that a caller can find the class of a recipient string.
 //! - The header, the header MAC and the payload stream.
 //! - Hybrid `mlkem768x25519` recipients and identities, with HPKE base mode
 //!   for one suite (a later phase).
@@ -173,6 +175,7 @@ mod stream;
 mod testkit;
 pub mod x25519;
 
+pub use bech::decode_hrp;
 pub use decrypt::{Identity, decrypt};
 pub use encrypt::{Recipient, SealedHeader, seal_header};
 pub use error::{

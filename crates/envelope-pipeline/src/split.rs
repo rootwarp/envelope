@@ -234,7 +234,7 @@ fn v1_keys(session: &Session, path: &Path) -> Result<V1Keys, Error> {
     };
     Ok(V1Keys {
         mac_key: identity.manifest_mac_key()?,
-        recipients: RecipientSet::from_identity(identity)?,
+        recipients: envelope_key::new_recipient_set(identity)?,
     })
 }
 

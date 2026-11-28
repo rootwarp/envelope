@@ -149,6 +149,22 @@ pub(crate) fn decode_key(s: &str, hrp: Hrp, out: &mut [u8]) -> Result<(), Malfor
     })
 }
 
+/// Gives the human-readable part of a bech32 string, with its case. This is
+/// the first result of `bech32.Decode` of the Go decoder of Envelope.
+///
+/// A caller uses the part to find the class of a recipient string before it
+/// parses the string. The part of a key string is public, but the function
+/// does not copy the data part.
+///
+/// # Errors
+///
+/// Gives the reason of the first check of the Go decoder that fails. A part of
+/// more than 83 characters gives [`Malformed::Type`]: the Go decoder accepts
+/// it, but no key type of age has such a part.
+pub fn decode_hrp(s: &str) -> Result<String, Malformed> {
+    decode_with(s, |checked| Ok(checked.hrp().as_str().to_owned()))
+}
+
 /// Writes the lowercase bech32 string of `data` to `w`.
 ///
 /// # Errors
@@ -410,6 +426,36 @@ pub(crate) mod tests {
         let mut out = [0u8; 32];
         decode_key(&s, hrp, &mut out).expect("decode");
         assert_eq!(out.as_slice(), data);
+    }
+
+    // The classifier of recipient strings reads the human-readable part with
+    // its case: Go compares `age` and `age1pq` with the case.
+    #[test]
+    fn test_decode_hrp_gives_the_part_with_its_case() {
+        for hrp in ["age", "AGE", "age1pq", "age1envtest", "AGE-SECRET-KEY-"] {
+            let s = with_checksum(hrp, &[0; 52]);
+            assert_eq!(decode_hrp(&s).as_deref(), Ok(hrp), "{s}");
+        }
+        let (hrp, _) = decode_all(LONG).expect("long string decodes");
+        assert_eq!(decode_hrp(LONG), Ok(hrp.as_str().to_owned()));
+    }
+
+    #[test]
+    fn test_decode_hrp_gives_the_reason_of_the_go_decoder() {
+        for &(s, want) in INVALID {
+            assert_eq!(decode_hrp(s), Err(want), "{s:?}");
+        }
+        let mut s = with_checksum("age1envtest", &[0; 52]).into_bytes();
+        let last = s.len() - 1;
+        s[last] = if s[last] == b'q' { b'p' } else { b'q' };
+        let flipped = String::from_utf8(s).expect("ASCII");
+        assert_eq!(decode_hrp(&flipped), Err(Malformed::Checksum));
+        let mut fes = [0u8; 52];
+        fes[51] = 0b0001;
+        assert_eq!(
+            decode_hrp(&with_checksum("age1envtest", &fes)),
+            Err(Malformed::NonZeroPadding)
+        );
     }
 
     /// The Kelvin sign U+212A. Go lowercases it to the letter `k`.
