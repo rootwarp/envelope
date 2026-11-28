@@ -15,12 +15,16 @@ chacha20poly1305.workspace = true
 getrandom.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
+ml-kem.workspace = true
 sha2 = { workspace = true, features = ["zeroize"] }
+sha3.workspace = true
+shake.workspace = true
 x25519-dalek.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
 miniz_oxide.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

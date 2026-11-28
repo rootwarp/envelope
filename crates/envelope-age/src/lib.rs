@@ -6,15 +6,17 @@
 //!   [`decode_hrp`] gives the human-readable part of a bech32 string, so
 //!   that a caller can find the class of a recipient string.
 //! - The header, the header MAC and the payload stream.
-//! - Hybrid `mlkem768x25519` recipients and identities, with HPKE base mode
-//!   for one suite (a later phase).
+//! - Hybrid `mlkem768x25519` recipients and identities (a later phase).
+//!   The private module `hpke` has their HPKE base mode for one suite.
 //!
 //! The crate writes format code only (AD-2). Each primitive comes from a
 //! crate: `x25519-dalek` for the curve, `chacha20poly1305` for the AEAD,
 //! `hkdf`, `hmac` and `sha2` for the key derivation and the header MAC,
-//! `base64` for the header encoding, `bech32` for the checksum of the key
-//! strings, and `getrandom` for each random byte (AD-15). Only this crate of
-//! the workspace depends on a cipher, a curve or a KEM crate.
+//! `ml-kem` for the post-quantum KEM, `sha3` and `shake` for the hashes of
+//! the hybrid KEM, `base64` for the header encoding, `bech32` for the
+//! checksum of the key strings, and `getrandom` for each random byte
+//! (AD-15). Only this crate of the workspace depends on a cipher, a curve
+//! or a KEM crate.
 //!
 //! # Encryption
 //!
@@ -169,6 +171,7 @@ mod decrypt;
 mod encrypt;
 mod error;
 mod format;
+mod hpke;
 mod primitives;
 mod stream;
 #[cfg(test)]

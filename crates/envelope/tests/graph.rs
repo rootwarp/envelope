@@ -61,13 +61,15 @@ const KEY_ALLOWED: [&str; 9] = [
 ];
 
 /// The cipher, curve and KEM crates. Only `envelope-age` can depend on them
-/// (AD-2). AD-2 names the first four. The other names are the common crates
-/// of the same kinds.
-const PRIMITIVE_CRATES: [&str; 14] = [
+/// (AD-2). AD-2 names the first four. `shake` has the SHAKE functions that
+/// `sha3` 0.12 moved out of `sha3`. The other names are the common crates of
+/// the same kinds.
+const PRIMITIVE_CRATES: [&str; 15] = [
     "x25519-dalek",
     "chacha20poly1305",
     "sha3",
     "ml-kem",
+    "shake",
     "curve25519-dalek",
     "ed25519-dalek",
     "chacha20",
@@ -404,6 +406,7 @@ const PLANNED: &[(&str, &str, Kind)] = &[
     (AGE, "sha2", Kind::Normal),
     (AGE, "sha3", Kind::Normal),
     (AGE, "ml-kem", Kind::Normal),
+    (AGE, "shake", Kind::Normal),
     (AGE, "bech32", Kind::Normal),
     (AGE, "getrandom", Kind::Normal),
     (ERASURE, "sha2", Kind::Normal),
@@ -683,6 +686,14 @@ fn test_check_envelope_depends_on_curve_crate_fails_ad2() {
     assert_eq!(
         violations_with(ENVELOPE, dependency("x25519-dalek", Kind::Normal)),
         ["AD-2: envelope -> x25519-dalek (Normal)"]
+    );
+}
+
+#[test]
+fn test_check_crypt_depends_on_shake_crate_fails_ad2() {
+    assert_eq!(
+        violations_with(CRYPT, dependency("shake", Kind::Normal)),
+        ["AD-2: envelope-crypt -> shake (Normal)"]
     );
 }
 
