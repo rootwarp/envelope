@@ -587,6 +587,10 @@ fn test_restore_help_describes_repeatable_in() {
         page.contains("-in /mnt/a -in /mnt/b -in /mnt/c"),
         "restore -h missing three-directory example"
     );
+    assert!(
+        !page.to_uppercase().contains("AGE-SECRET-KEY-"),
+        "restore -h contains identity material"
+    );
     for home in ["/Users/", "/home/"] {
         assert!(!page.contains(home), "restore -h contains {home:?}");
     }

@@ -167,6 +167,35 @@ mod tests {
         assert_eq!(seen.in_dirs, paths(&["b", "a", "c"]));
     }
 
+    // Ported from TestFlagAccumulationForms of cmd/envelope/indir_test.go:
+    // each form of the flag and each mix of forms adds a directory in the
+    // order of the command line. The Go test also restores and reads the
+    // order from stderr, and that part needs the pipeline of many
+    // directories.
+    #[test]
+    fn test_restore_flag_accumulation_forms() {
+        for (name, forms, want) in [
+            ("-in a -in b", &["-in", "a", "-in", "b"][..], ["a", "b"]),
+            ("-in=a -in=b", &["-in=a", "-in=b"], ["a", "b"]),
+            ("--in a --in b", &["--in", "a", "--in", "b"], ["a", "b"]),
+            ("--in=a --in=b", &["--in=a", "--in=b"], ["a", "b"]),
+            ("-in a --in=b", &["-in", "a", "--in=b"], ["a", "b"]),
+            ("--in a -in=b", &["--in", "a", "-in=b"], ["a", "b"]),
+            ("-in=a --in b", &["-in=a", "--in", "b"], ["a", "b"]),
+            ("-in b -in a", &["-in", "b", "-in", "a"], ["b", "a"]),
+        ] {
+            let args: Vec<&str> = ["-identity", "id"]
+                .into_iter()
+                .chain(forms.iter().copied())
+                .chain(["-out", "out.bin"])
+                .collect();
+            let (result, seen, _, _) = record(&args);
+            assert!(result.is_ok(), "{name}: {result:?}");
+            let seen = seen.expect("the pipeline was called");
+            assert_eq!(seen.in_dirs, paths(&want), "{name}");
+        }
+    }
+
     #[test]
     fn test_restore_gives_the_pipeline_error() {
         let cancel = Arc::default();

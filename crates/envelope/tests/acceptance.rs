@@ -1250,6 +1250,33 @@ fn test_verify_writes_no_file() {
     }
 }
 
+// The verify cases of TestCommaDirectoryIsOneDirectory and
+// TestTrailingSpaceDirectory of cmd/envelope/indir_test.go: a comma and a
+// trailing space are plain characters of the -in directory.
+#[test]
+fn test_verify_from_a_directory_with_a_comma_or_a_space() {
+    for dir_name in ["a,b", "shards "] {
+        let set = ShardSet::copy(DEMO_SET);
+        // Only the directory with the comma or the space has a set. Thus a
+        // verify that splits or trims the value finds no set.
+        fs::remove_dir_all(set.shards()).expect("remove the shard directory");
+        let dir = set.root().join(dir_name);
+        set.copy_into(&dir);
+        let out = set.verify_with(&[&set.identity()], &[&dir]);
+        set.assert_verified(
+            &out,
+            0,
+            &report_text(
+                3,
+                &slot_states(5, &[], ""),
+                "payload ok: 1237 bytes",
+                "healthy",
+            ),
+            "",
+        );
+    }
+}
+
 // A feature of a later phase: a bundle, a hybrid identity, a plugin
 // identity and more than one -in. The Rust binary gives the text of the
 // feature, exit code 1 and no report, and no file changes. The Go binary
@@ -1923,5 +1950,329 @@ fn test_split_modes_under_umask_077() {
     assert_eq!(names(&shards), want);
     for name in &want {
         assert_eq!(mode(&shards.join(name)), 0o644, "the mode of {name}");
+    }
+}
+
+// Phase P5: many directories.
+//
+// The demo of the phase:
+//
+//     envelope restore -identity id.txt -in /mnt/a -in /mnt/b -in /mnt/c -out secret.bin
+//     envelope verify  -identity id.txt -in /mnt/a -in /mnt/b -in /mnt/c
+//
+// The tests copy the Go-written set of `fixtures/v1-shardset` into more than
+// one directory. Each run has the scratch directory as its working
+// directory, so each path on stderr is the path as given. Each expected
+// stdout and stderr is the output of the Go binary of this tree for the same
+// command line.
+
+/// The Go-written set of the tests of many directories, and the set of the
+/// capture `fixtures/v1-multidir`.
+const MULTI_SET: &str = "v1-shardset";
+
+/// The report of a healthy `fixtures/v1-shardset`.
+fn multi_healthy() -> String {
+    report_text(
+        3,
+        &slot_states(5, &[], ""),
+        "payload ok: 4096 bytes",
+        "healthy",
+    )
+}
+
+/// A scratch directory for the tests of many directories, with the identity
+/// of `fixtures/v1-shardset` in `id.txt`.
+struct ScatterDir {
+    dir: ScratchDir,
+}
+
+impl ScatterDir {
+    fn new() -> ScatterDir {
+        let dir = ScratchDir::new("envelope-acceptance-multidir");
+        write_identity(&fixtures().join(MULTI_SET), &dir.root().join("id.txt"));
+        ScatterDir { dir }
+    }
+
+    fn root(&self) -> &Path {
+        self.dir.root()
+    }
+
+    /// Makes the directory `name` with the shards of index `shards` and,
+    /// if `manifest` is true, with `manifest.age` of the set.
+    fn add(&self, name: &str, shards: &[usize], manifest: bool) -> PathBuf {
+        let fixture = fixtures().join(MULTI_SET);
+        let dir = self.root().join(name);
+        fs::create_dir_all(&dir).expect("create a shard directory");
+        for &index in shards {
+            fs::copy(fixture.join(shard_name(index)), dir.join(shard_name(index)))
+                .expect("copy a shard");
+        }
+        if manifest {
+            fs::copy(fixture.join("manifest.age"), dir.join("manifest.age"))
+                .expect("copy the manifest");
+        }
+        dir
+    }
+
+    /// Runs the binary with `args` in the scratch directory.
+    fn run(&self, args: &[&str]) -> Output {
+        rust_in(self.root(), args)
+    }
+
+    /// Runs `restore -identity id.txt` with one `-in` for each of `dirs`,
+    /// and `-out out`.
+    fn restore(&self, dirs: &[&str], out: &str) -> Output {
+        let mut args = vec!["restore", "-identity", "id.txt"];
+        for dir in dirs {
+            args.extend(["-in", dir]);
+        }
+        args.extend(["-out", out]);
+        self.run(&args)
+    }
+
+    /// Runs `verify -identity id.txt` with one `-in` for each of `dirs`.
+    fn verify(&self, dirs: &[&str]) -> Output {
+        let mut args = vec!["verify", "-identity", "id.txt"];
+        for dir in dirs {
+            args.extend(["-in", dir]);
+        }
+        self.run(&args)
+    }
+
+    /// Asserts that `out` in the scratch directory has the payload of the
+    /// set, with mode 0600, and that no `.partial` is left.
+    fn assert_payload(&self, out: &str) {
+        let path = self.root().join(out);
+        assert_eq!(
+            Payload::of_file(&path),
+            Payload::of(&fixtures().join(MULTI_SET)),
+            "{out}"
+        );
+        assert_eq!(mode(&path), 0o600, "the mode of {out}");
+        assert!(
+            !self.root().join(format!("{out}.partial")).exists(),
+            "a .partial of {out} is left"
+        );
+    }
+}
+
+/// Asserts the exit code, the stdout and the stderr of `out`, byte for
+/// byte. The exit code comes first, so that a failure shows each stream.
+fn assert_streams(out: &Output, code: i32, stdout: &[u8], stderr: &[u8], name: &str) {
+    assert_eq!(out.status.code(), Some(code), "{name}: {out:?}");
+    assert!(
+        out.stdout == stdout,
+        "{name}: stdout\n got: {:?}\nwant: {:?}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(stdout)
+    );
+    assert_stderr(out, stderr, name);
+}
+
+// The demo of the phase. The shards of the set are in three directories,
+// with a copy of manifest.age in each: shard-00 in a, shard-01 in b, and
+// shard-02, shard-03 and shard-04 in c. a and b together hold fewer than k
+// shards, so a run that skips a directory cannot restore the payload.
+// restore gives the payload back byte for byte, and verify reports a
+// healthy set and changes no file.
+#[test]
+#[ignore = "P5"]
+fn test_many_directories_phase_demo() {
+    let dir = ScatterDir::new();
+    dir.add("a", &[0], true);
+    dir.add("b", &[1], true);
+    dir.add("c", &[2, 3, 4], true);
+    let dirs = ["a", "b", "c"];
+
+    let out = dir.restore(&dirs, "secret.bin");
+    assert_streams(
+        &out,
+        0,
+        b"",
+        b"restored 4096 bytes to secret.bin\n",
+        "restore",
+    );
+    dir.assert_payload("secret.bin");
+
+    let before = snapshot(dir.root());
+    let out = dir.verify(&dirs);
+    assert_streams(&out, 0, multi_healthy().as_bytes(), b"", "verify");
+    assert_eq!(snapshot(dir.root()), before, "verify changed a file");
+}
+
+// The recorded commands of fixtures/v1-multidir (TestGoldenV1MultiDirCapture
+// of internal/pipeline/golden_v1_test.go): each of a, b and c has the five
+// shards, a and c have manifest.age, and b/manifest.age is a directory.
+// verify gives the stdout and the stderr of the capture byte for byte.
+// restore gives the same stderr line, then the status line.
+#[test]
+#[ignore = "P5"]
+fn test_many_directories_equal_the_go_capture() {
+    let capture = fixtures().join("v1-multidir");
+    let stdout = fs::read(capture.join("stdout")).expect("read the stdout of the capture");
+    let stderr = fs::read(capture.join("stderr")).expect("read the stderr of the capture");
+    let dir = ScatterDir::new();
+    let all = [0, 1, 2, 3, 4];
+    dir.add("a", &all, true);
+    let b = dir.add("b", &all, false);
+    fs::create_dir(b.join("manifest.age")).expect("make b/manifest.age a directory");
+    dir.add("c", &all, true);
+    let dirs = ["a", "b", "c"];
+
+    let out = dir.verify(&dirs);
+    assert_streams(&out, 0, &stdout, &stderr, "verify");
+
+    let out = dir.restore(&dirs, "secret.bin");
+    let status = [stderr.as_slice(), b"restored 4096 bytes to secret.bin\n"].concat();
+    assert_streams(&out, 0, b"", &status, "restore");
+    dir.assert_payload("secret.bin");
+}
+
+// Only the second directory has manifest.age, and the first directory has
+// each shard. The first directory with no manifest is the normal case of a
+// scatter, so stderr has no line for it.
+#[test]
+#[ignore = "P5"]
+fn test_many_directories_with_the_manifest_in_the_second_directory_only() {
+    let dir = ScatterDir::new();
+    dir.add("a", &[0, 1, 2, 3, 4], false);
+    dir.add("b", &[], true);
+    let dirs = ["a", "b"];
+
+    let out = dir.restore(&dirs, "secret.bin");
+    assert_streams(
+        &out,
+        0,
+        b"",
+        b"restored 4096 bytes to secret.bin\n",
+        "restore",
+    );
+    dir.assert_payload("secret.bin");
+
+    let out = dir.verify(&dirs);
+    assert_streams(&out, 0, multi_healthy().as_bytes(), b"", "verify");
+}
+
+// Two spellings of one directory are one directory (ADR 0009, os.SameFile
+// in Go). The output is the output of one -in byte for byte: the lines of
+// one directory have no path. shard-02 is corrupt, so the lines are not
+// empty.
+#[test]
+#[ignore = "P5"]
+fn test_two_spellings_of_one_directory_are_one_directory() {
+    let dir = ScatterDir::new();
+    let d = dir.add("d", &[0, 1, 2, 3, 4], true);
+    let shard = d.join(shard_name(2));
+    let mut bytes = fs::read(&shard).expect("read a shard");
+    bytes[0] ^= 0x01;
+    fs::write(&shard, bytes).expect("write a shard");
+    std::os::unix::fs::symlink(&d, dir.root().join("link")).expect("make a symlink");
+    let absolute = d.to_str().expect("a UTF-8 path").to_owned();
+
+    let restore_err = b"failed digest at index 2\nrestored 4096 bytes to secret.bin\n";
+    let verify_out = report_text(
+        3,
+        &slot_states(5, &[2], "corrupt"),
+        "payload ok: 4096 bytes",
+        "damaged",
+    );
+    let verify_err = format!("failed digest at index 2\n{DAMAGED}\n");
+
+    // One -in, the reference. The Rust binary of P4 gives this output.
+    let out = dir.restore(&["d"], "secret.bin");
+    assert_streams(&out, 0, b"", restore_err, "restore -in d");
+    dir.assert_payload("secret.bin");
+    fs::remove_file(dir.root().join("secret.bin")).expect("remove -out");
+    let out = dir.verify(&["d"]);
+    assert_streams(
+        &out,
+        1,
+        verify_out.as_bytes(),
+        verify_err.as_bytes(),
+        "verify -in d",
+    );
+
+    let spellings: [&[&str]; 6] = [
+        &["d/", "d/"],
+        &["d", "./d"],
+        &["d/", "d"],
+        &[&absolute, "d"],
+        &["d", "link"],
+        &["d", "./d", "d/"],
+    ];
+    for dirs in spellings {
+        let name = dirs.join(" -in ");
+        let out = dir.restore(dirs, "secret.bin");
+        assert_streams(&out, 0, b"", restore_err, &format!("restore -in {name}"));
+        dir.assert_payload("secret.bin");
+        fs::remove_file(dir.root().join("secret.bin")).expect("remove -out");
+        let out = dir.verify(dirs);
+        assert_streams(
+            &out,
+            1,
+            verify_out.as_bytes(),
+            verify_err.as_bytes(),
+            &format!("verify -in {name}"),
+        );
+    }
+}
+
+// Two authentic manifests that describe different shard sets (ADR 0010): a
+// has the Go-written set, and b has a new split of other bytes to the same
+// identity. The two inputs have the same length and the same (k, n), so
+// only the digests and the MAC differ. Each command fails with the two manifest paths in -in order,
+// before it reads a shard: shard-00 of a is corrupt, and no line names it.
+// restore writes no file, and verify prints no report.
+#[test]
+#[ignore = "P5"]
+fn test_conflict_between_two_authentic_manifests() {
+    let dir = ScatterDir::new();
+    let a = dir.add("a", &[0, 1, 2, 3, 4], true);
+    let shard = a.join(shard_name(0));
+    let mut bytes = fs::read(&shard).expect("read a shard");
+    bytes[0] ^= 0x01;
+    fs::write(&shard, bytes).expect("write a shard");
+    fs::write(dir.root().join("other.bin"), opaque(4096)).expect("write the input");
+    let out = dir.run(&[
+        "split",
+        "-identity",
+        "id.txt",
+        "-in",
+        "other.bin",
+        "-out",
+        "b",
+    ]);
+    assert_success(&out, &split_status(4296, 5, b"b"), "split");
+
+    for (dirs, first, second) in [(["a", "b"], "a", "b"), (["b", "a"], "b", "a")] {
+        let conflict = format!(
+            "conflicting manifests: {first}/manifest.age and {second}/manifest.age \
+             describe different shard sets\n"
+        );
+        let name = dirs.join(" -in ");
+        let out = dir.restore(&dirs, "secret.bin");
+        assert_streams(
+            &out,
+            1,
+            b"",
+            conflict.as_bytes(),
+            &format!("restore -in {name}"),
+        );
+        assert!(
+            !dir.root().join("secret.bin").exists(),
+            "restore wrote -out"
+        );
+        assert!(
+            !dir.root().join("secret.bin.partial").exists(),
+            "restore left a .partial"
+        );
+        let out = dir.verify(&dirs);
+        assert_streams(
+            &out,
+            1,
+            b"",
+            conflict.as_bytes(),
+            &format!("verify -in {name}"),
+        );
     }
 }
