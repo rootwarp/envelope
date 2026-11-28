@@ -123,7 +123,7 @@ jobs:
       - name: Interop (age files of the Rust writer)
         run: |
           cargo build -p envelope-age --example age-write --locked --target ${{ matrix.target }}
-          scripts/interop.sh age target/${{ matrix.target }}/examples/age-write
+          scripts/interop.sh age target/${{ matrix.target }}/debug/examples/age-write
 
       # The demo of P4, both directions of the v1 format for each geometry,
       # and the memory test of split. The release binary of the restore
