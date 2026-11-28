@@ -129,7 +129,7 @@ cmp -s rust.err go.err || fail "file size limit: the stderr differs: $(cat rust.
 [ ! -e rust-limited/out.bin.partial ] || fail "file size limit: rust left a .partial"
 printf 'restore under a file size limit: exit %s, %s\n' "$rc_rust" "$(tr '\n' '|' <rust.err)"
 
-# 3. The memory test of restore (architecture section 11).
+# 3. The memory test of restore and verify (architecture section 11).
 # maxrss runs the command and prints the maximum resident set of the child
 # in bytes. ru_maxrss is bytes on darwin and KiB on Linux.
 maxrss() {
@@ -151,6 +151,15 @@ factor_num=$((6 * k + 6 * lost + 3 * k))
 factor_den=$((6 * k))
 bound=$((ciphertext * factor_num / factor_den + overhead))
 
+# check_bound prints the measurement $2 of the case $1 and checks the
+# bound.
+check_bound() {
+	printf 'memory %s: maxrss %s bytes, %s x c, bound %s bytes (%s x c + 16 MiB)\n' \
+		"$1" "$2" "$(awk -v r="$2" -v c="$ciphertext" 'BEGIN { printf "%.3f", r / c }')" \
+		"$bound" "$(awk -v a="$factor_num" -v b="$factor_den" 'BEGIN { printf "%.3f", a / b }')"
+	[ "$2" -le "$bound" ] || fail "memory $1: maxrss $2 is above the bound $bound"
+}
+
 # measure restores the shard directory $2 and checks the bound. $1 is the
 # name of the case.
 measure() {
@@ -159,16 +168,25 @@ measure() {
 	rss=$(maxrss "$rust" restore -identity id.txt -in "$2" -out measured.bin) ||
 		fail "memory $1: the restore failed"
 	cmp -s secret.bin measured.bin || fail "memory $1: the restored file differs"
-	printf 'memory %s: maxrss %s bytes, %s x c, bound %s bytes (%s x c + 16 MiB)\n' \
-		"$1" "$rss" "$(awk -v r="$rss" -v c="$ciphertext" 'BEGIN { printf "%.3f", r / c }')" \
-		"$bound" "$(awk -v a="$factor_num" -v b="$factor_den" 'BEGIN { printf "%.3f", a / b }')"
-	[ "$rss" -le "$bound" ] || fail "memory $1: maxrss $rss is above the bound $bound"
+	check_bound "$1" "$rss"
+}
+
+# measure_verify verifies the shard directory $2 and checks the bound of
+# restore, as the Go memory test does. $1 is the name of the case. maxrss
+# fails for an exit code that is not 0, so the set is healthy or degraded.
+measure_verify() {
+	local rss
+	rss=$(maxrss "$rust" verify -identity id.txt -in "$2") ||
+		fail "memory $1: the verify failed"
+	check_bound "$1" "$rss"
 }
 
 measure "no loss" shards
+measure_verify "verify, no loss" shards
 cp -R shards lost
 for i in $(seq 0 $((n - k - 1))); do
 	rm "lost/shard-0$i"
 done
 measure "n - k data shards lost" lost
+measure_verify "verify, n - k data shards lost" lost
 printf 'interop: restore stage passed\n'

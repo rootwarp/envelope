@@ -766,9 +766,12 @@ The Rust binary has these commands:
 - `restore -identity identity.txt -in shards/ -out secret.bin` restores a v1
   shard set from one directory. The stderr lines, the error texts and the
   `.partial` rules are those of [Restore](#3-restore).
+- `verify -identity identity.txt -in shards/` checks a v1 shard set from one
+  directory. The report on stdout, the stderr lines and the exit codes are
+  those of the Go binary. The command writes no file.
 - `help` and `-version`.
 
-The commands `split`, `verify` and `bind` are not in the Rust binary yet.
+The commands `split` and `bind` are not in the Rust binary yet.
 The binary gives the usage text and exit code 2 for each of them, as for an
 unknown command.
 
@@ -779,20 +782,24 @@ text in the table and exit code 1, and no file changes:
 |---|---|
 | `restore` with more than one `-in` | `restore from many directories is not built yet` |
 | `restore` with an identity bundle | `restore with a bundle is not built yet` |
+| `verify` with more than one `-in` | `verify from many directories is not built yet` |
+| `verify` with an identity bundle | `verify with a bundle is not built yet` |
 | `recipient` with an identity bundle | `recipient with a bundle is not built yet` |
 | A hybrid identity | `hybrid keys are not built yet` |
 | A plugin identity | `plugin identities are not built yet` |
 
-### Memory of the Rust restore
+### Memory of the Rust restore and verify
 
-The Rust `restore` joins nothing. It holds at most `k` shards and the data
-shards that it reconstructs. `C` is the ciphertext size, and `d` is the
-number of data shards with no usable copy:
+The Rust `restore` and `verify` join nothing. Each holds at most `k` shards
+and the data shards that it reconstructs. `verify` reads each other shard in
+blocks of 64 KiB and keeps none of it. `C` is the ciphertext size, and `d`
+is the number of data shards with no usable copy:
 
-- restore ≤ (1 + d/k) × C + 16 MiB, by design
+- restore and verify ≤ (1 + d/k) × C + 16 MiB, by design
 - the test limit is (1 + min(k, n − k)/k + 0.5) × C + 16 MiB
 
 At the default 3-of-5 with a 36 MiB file, the release binary measured
-1.08 × C with no lost shard and 1.75 × C with shard-00 and shard-01 lost.
-The test limit is 2.17 × C. `scripts/interop.sh restore` measures these
-values. The input must be a regular file, as for the Go binary.
+1.08 × C with no lost shard and 1.75 × C with shard-00 and shard-01 lost,
+for each command. The test limit is 2.17 × C. `scripts/interop.sh restore`
+measures these values. The input must be a regular file, as for the Go
+binary.

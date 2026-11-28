@@ -4,6 +4,7 @@
 # Usage: scripts/interop.sh [path/to/rust/envelope]
 #        scripts/interop.sh identity path/to/rust/envelope
 #        scripts/interop.sh restore path/to/rust/envelope
+#        scripts/interop.sh verify path/to/rust/envelope
 #
 # The script builds the Go binary from this tree as envelope-go and prints
 # its version. The optional argument is the Rust binary. Without a stage,
@@ -33,7 +34,23 @@
 #   3. The maximum resident set of the Rust restore, with no lost shard and
 #      with the n - k data shards lost, is at or below the test factor of
 #      architecture section 11 times the ciphertext length, plus 16 MiB.
-#      python3 reads the getrusage value of the child.
+#      python3 reads the getrusage value of the child. The same test
+#      measures the Rust verify of the two sets.
+#
+# The stage verify runs the demo of phase P3 and compares the reports:
+#   0. The Go test TestTamperPayloadWritesAFreshCopy (build tag
+#      envelope_tamper) checks the tamper helper of step 3.
+#   1. The Rust binary verifies fixtures/geometry/3-5: healthy and exit 0.
+#      shard-04 is removed: degraded and exit 0.
+#   2. Each binary verifies each one-directory v1 set of fixtures/ in four
+#      states: healthy, one parity shard removed, one corrupt shard, and
+#      n - k + 1 shards removed. The exit codes, the stdout bytes and the
+#      stderr bytes are equal, and the Rust verify changes no file.
+#   3. The same for a payload chunk that fails with correct shard digests
+#      (the Go helper TestTamperPayload in test/, build tag envelope_tamper,
+#      makes the set in a new copy), no matching
+#      shard, a wrong identity, two identities, no manifest, no directory,
+#      a read-only -in and paths with ./.
 # The script prints recipients and error texts, never an identity line.
 # Each binary runs with stdin from /dev/null, so no run waits for input.
 #
@@ -57,7 +74,7 @@ absolute() {
 
 stage=
 case "${1:-}" in
-identity | restore)
+identity | restore | verify)
 	stage=$1
 	shift
 	[ "$#" -eq 1 ] || usage "interop: the stage $stage needs the Rust binary"
@@ -105,6 +122,7 @@ fail() {
 # at the end.
 repo=$PWD
 stage_restore=$repo/scripts/interop-restore.sh
+stage_verify=$repo/scripts/interop-verify.sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/envelope-interop.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 chmod 700 "$work"
@@ -129,6 +147,11 @@ keygen() {
 if [ "$stage" = restore ]; then
 	# shellcheck source=scripts/interop-restore.sh
 	. "$stage_restore"
+	exit 0
+fi
+if [ "$stage" = verify ]; then
+	# shellcheck source=scripts/interop-verify.sh
+	. "$stage_verify"
 	exit 0
 fi
 

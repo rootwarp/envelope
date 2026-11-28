@@ -19,11 +19,12 @@ use crate::recipient::RECIPIENT;
 use crate::restore::RESTORE;
 use crate::suggest::suggest;
 use crate::usage::{USAGE_HELP, USAGE_VERSION};
+use crate::verify::VERIFY;
 
 /// The commands of the binary, in the order of the Go binary. The help
 /// command is not in the table, because each table has it. The root flag
 /// `-version` is in [`ROOT_FLAGS`].
-pub(crate) const COMMANDS: &[Command] = &[KEYGEN, RESTORE, RECIPIENT];
+pub(crate) const COMMANDS: &[Command] = &[KEYGEN, RESTORE, VERIFY, RECIPIENT];
 
 /// The flags of the root. `-version` is a branch before the dispatch. At the
 /// root it is also a flag, so `--version=true` parses and gives the usage text,

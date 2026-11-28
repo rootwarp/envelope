@@ -61,12 +61,57 @@ builds each feature and removes its row.
 | `restore` with `fixtures/malformed/identity-plugin-malformed` (a plugin identity line with a bad checksum) | `identity file is invalid`, exit code 1, no file changes | `plugin identities are not built yet`, exit code 1, no file changes |
 | `restore` with `fixtures/malformed/identity-hybrid-corrupt` (a hybrid identity line with a bad checksum) | `identity file is invalid`, exit code 1, no file changes | `hybrid keys are not built yet`, exit code 1, no file changes |
 | `restore -in d -in ./d`: two names of one directory | removes the duplicate name, restores from `d`, exit code 0, and writes `-out` | `restore from many directories is not built yet`, exit code 1, no file changes |
+| `verify` with `fixtures/malformed/identity-plugin-malformed` | `identity file is invalid`, exit code 1, no report, no file changes | `plugin identities are not built yet`, exit code 1, no report, no file changes |
+| `verify` with `fixtures/malformed/identity-hybrid-corrupt` | `identity file is invalid`, exit code 1, no report, no file changes | `hybrid keys are not built yet`, exit code 1, no report, no file changes |
+| `verify -identity bundle.txt` of the v2 set `fixtures/v2-hybrid` | prints the report `result: healthy`, exit code 0, no file changes | `verify with a bundle is not built yet`, exit code 1, no report, no file changes |
+| `verify -in d -in ./d`: two names of one directory | removes the duplicate name, prints the report of `d`, exit code 0 for a healthy set, no file changes | `verify from many directories is not built yet`, exit code 1, no report, no file changes |
+| `restore` or `verify` with `-identity id.txt -identity plug.txt`: the identity of the set and a valid plugin identity line (the plugin line of `fixtures/v2-plugin-and-native/bundle.txt`) | stderr `this run needs 2 plugin interactions, each of which may prompt`, exit code 0. `restore` writes `-out` and prints `restored <n> bytes to <out>`. `verify` prints the report `result: healthy` and changes no file | `plugin identities are not built yet`, exit code 1, no report, no file changes |
+| `restore` or `verify` with `-identity id.txt -identity pq.txt`: the identity of the set and a valid hybrid identity (`fixtures/v2-hybrid/pq.identity.txt`) | exit code 0. `restore` writes `-out` and prints `restored <n> bytes to <out>`. `verify` prints the report `result: healthy` and changes no file | `hybrid keys are not built yet`, exit code 1, no report, no file changes |
+| `restore` or `verify` with `-identity pq.txt` only: a valid hybrid identity and a v1 set | `identity has no X25519 scalar`, exit code 1, no report, no file changes | `hybrid keys are not built yet`, exit code 1, no report, no file changes |
 
 The reason: the Rust binary checks the kind of each identity line before it
 parses the line, and it counts the `-in` values before it reads a
-directory. Thus an input of a later feature never gets a text that hides
-the feature, for example `identity file is invalid` for a valid plugin
-line.
+directory. `verify` uses the same checks as `restore`. Thus an input of a
+later feature never gets a text that hides the feature, for example
+`identity file is invalid` for a valid plugin line.
+
+## The text of a cancel
+
+A signal sets the cancel token. The Rust identity set reads the token
+before each identity attempt and gives one error. The Go identity set
+reads it only before an attempt of a plugin identity, and it joins one
+error for each native identity that it tries. The age stream reader of Go
+also gives its own text for an error of the end check. Thus a signal in
+three windows gives a different stderr. The exit code and the file effect
+are the same:
+
+| Window of the signal | Go binary | Rust binary |
+|---|---|---|
+| After the shard scan and before the first read of the payload header, for example in the reconstruction of a large set, in `restore` or `verify` | One line for each native identity in `-identity` order: `payload: failed to read header: parsing age header: failed to read intro: context canceled` for the first identity, and `failed to read header: parsing age header: failed to read intro: context canceled` for each other identity. Exit code 1, no report. `restore` removes its `.partial` and does not change `-out` | One line: `payload: context canceled`. Exit code 1, no report. `restore` removes its `.partial` and does not change `-out` |
+| In the decrypt of `manifest.age`, in `restore` or `verify` | `context canceled` (from the first shard read), exit code 1, no report, no file changes | `context canceled: <path of manifest.age>`, exit code 1, no report, no file changes |
+| After the last payload chunk authenticates and before the reader checks for the end of the file, in `restore` or `verify` | `payload: non-EOF error reading after end of encrypted file: context canceled` (`internal/stream/stream.go` of `filippo.io/age` v1.3.1), exit code 1, no report. `restore` removes its `.partial` and does not change `-out` | `payload: context canceled`, exit code 1, no report. `restore` removes its `.partial` and does not change `-out` |
+
+The Go binary built from this tree gave the lines of the first row for
+`verify -identity other.txt -identity id.txt` and for `verify -identity
+id.txt` with a SIGINT 0.15 s to 0.2 s after the start, on a `(3, 5)` set of
+300 MiB with `shard-00` and `shard-01` removed. A signal at each other
+point of the copy of the payload gives `payload: context canceled` in each
+binary. The second signal stops each binary.
+
+## AGEDEBUG=plugin
+
+With `AGEDEBUG=plugin`, the Go binary writes this line first on stderr for
+each command except `-version`:
+
+```text
+AGEDEBUG=plugin is set; this is unsafe with a real secret because it writes the PIN to stderr
+```
+
+The Rust binary writes no line, and the variable has no effect
+(architecture section 10). The reason: the Rust binary starts no plugin, so
+no plugin protocol and no PIN can go to stderr. The exit codes, stdout and
+the file effects are the same. A later phase of the port that adds plugins
+adds the warning and removes this section.
 
 ## Age headers with no stanza or with an scrypt stanza
 

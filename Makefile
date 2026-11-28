@@ -55,7 +55,8 @@ rust-build:
 	CC=false CXX=false cargo build --workspace --locked
 
 # The signal tests need the binary of the feature signaltest. Never run the
-# workspace tests with the feature: each in-process restore would park.
+# workspace tests with the feature: each in-process restore and verify
+# would park.
 rust-test:
 	cargo test --workspace --locked
 	cargo test -p envelope --locked --features signaltest --test signal
@@ -76,12 +77,15 @@ rust-deny:
 # refuse bad ones with the same exit code and the same stderr. The demo of
 # phase P2: the Go binary splits, the Rust binary restores, and both
 # binaries give the same stderr for each restore case. The memory test of
-# restore measures the release binary.
+# restore and verify measures the release binary. The demo of phase P3: the
+# Rust binary verifies, and both binaries give the same report for each v1
+# fixture set.
 rust-interop:
 	cargo build -p envelope --locked
 	scripts/interop.sh identity target/debug/envelope
 	cargo build -p envelope --release --locked
 	scripts/interop.sh restore target/release/envelope
+	scripts/interop.sh verify target/release/envelope
 
 fmt:
 	gofmt -w .

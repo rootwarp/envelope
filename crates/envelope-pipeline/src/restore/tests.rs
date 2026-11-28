@@ -135,8 +135,14 @@ fn write_pattern(dir: &Path, manifest: &[u8], shards: &[Vec<u8>], pattern: &[Slo
 /// Selects the shards of `dir` and gives the set and the status lines.
 fn select(session: &Session, set: &Copied, dir: &Path) -> (ShardSet, String) {
     let mut status = Vec::new();
-    let (shards, _) =
-        open_shard_set(session, &[set.identity()], dir, &mut status).expect("the manifest opens");
+    let (shards, _) = open_shard_set(
+        session,
+        &[set.identity()],
+        dir,
+        Feature::RestoreBundle,
+        &mut status,
+    )
+    .expect("the manifest opens");
     (shards, String::from_utf8(status).expect("UTF-8"))
 }
 

@@ -243,6 +243,14 @@ fn test_not_built_texts() {
             Feature::RestoreManyDirectories,
             "restore from many directories is not built yet",
         ),
+        (
+            Feature::VerifyBundle,
+            "verify with a bundle is not built yet",
+        ),
+        (
+            Feature::VerifyManyDirectories,
+            "verify from many directories is not built yet",
+        ),
     ] {
         let error = Error::NotBuilt(feature);
         assert_eq!(error.to_string(), want);
@@ -258,14 +266,15 @@ fn test_production_deps_have_no_seam() {
     let deps = Deps::production();
     assert_eq!(
         format!("{deps:?}"),
-        "Deps { wrap_dst: false, sync_partial: false, txn: false, at_reconstruct: false, \
+        "Deps { wrap_dst: false, wrap_ciphertext: false, sync_partial: false, txn: false, at_reconstruct: false, \
          at_load_shard: false }"
     );
     let options = deps.txn_options();
     assert!(options.rename.is_none() && options.remove.is_none() && options.sync_dir.is_none());
     assert_eq!(
         format!("{:?}", session()),
-        "Session { cancel: Cancel { flag: false }, deps: Deps { wrap_dst: false, sync_partial: false, \
+        "Session { cancel: Cancel { flag: false }, deps: Deps { wrap_dst: false, \
+         wrap_ciphertext: false, sync_partial: false, \
          txn: false, at_reconstruct: false, at_load_shard: false } }"
     );
 }

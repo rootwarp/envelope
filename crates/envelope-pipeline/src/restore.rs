@@ -28,7 +28,7 @@ use envelope_erasure::Coder;
 use envelope_filetxn::OsError;
 use envelope_key::Set;
 
-use crate::error::Error;
+use crate::error::{Error, Feature};
 use crate::inset::{ShardSet, open_shard_set};
 use crate::{Cancel, RestoreOptions, Session};
 
@@ -60,7 +60,13 @@ pub(crate) fn restore(
         Err(error) => return Err(OsError::new("lstat", &partial, error).into()),
     }
 
-    let (shards, set) = open_shard_set(session, &options.identity_paths, dir, status)?;
+    let (shards, set) = open_shard_set(
+        session,
+        &options.identity_paths,
+        dir,
+        Feature::RestoreBundle,
+        status,
+    )?;
     usable(&shards)?;
     let data = reconstruct(session, shards)?;
     let written = decrypt_to_file(session, out, &data, &set)?;
@@ -83,7 +89,7 @@ fn status_line(written: u64, out: &Path) -> Vec<u8> {
 }
 
 /// Gives the error of too few usable shards. Go `usableErr`.
-fn usable(shards: &ShardSet) -> Result<(), Error> {
+pub(crate) fn usable(shards: &ShardSet) -> Result<(), Error> {
     if shards.have >= shards.k {
         return Ok(());
     }
@@ -110,7 +116,7 @@ pub(crate) struct DataShards {
 
 /// Fills the missing data shards, releases the parity shards and gives the
 /// data shards in index order.
-fn reconstruct(session: &Session, shards: ShardSet) -> Result<DataShards, Error> {
+pub(crate) fn reconstruct(session: &Session, shards: ShardSet) -> Result<DataShards, Error> {
     let ShardSet {
         k,
         n,
@@ -237,6 +243,35 @@ pub(crate) fn payload_error(error: envelope_key::Error) -> Error {
     Error::Payload(Box::new(inner))
 }
 
+/// Decrypts the ciphertext of `data` to `dst` and gives the number of
+/// plaintext bytes. The reader of each attempt chains the data shards
+/// ([`CiphertextReader`]) and checks the token on each read. The seams
+/// `wrap_ciphertext` and `wrap_dst` wrap the reader and `dst`.
+///
+/// # Errors
+///
+/// The errors of [`Set::decrypt_to`]. [`payload_error`] gives the Go text.
+pub(crate) fn decrypt_payload(
+    session: &Session,
+    data: &DataShards,
+    set: &Set,
+    dst: &mut dyn Write,
+) -> Result<u64, envelope_key::Error> {
+    let cancel = session.cancel();
+    let deps = session.deps();
+    let open = || -> Box<dyn Read + '_> {
+        let reader = Box::new(CiphertextReader::new(data, cancel.clone()));
+        match &deps.wrap_ciphertext {
+            Some(wrap) => wrap(reader),
+            None => reader,
+        }
+    };
+    match &deps.wrap_dst {
+        Some(wrap) => set.decrypt_to(&mut wrap(dst, cancel), open),
+        None => set.decrypt_to(dst, open),
+    }
+}
+
 /// Decrypts the ciphertext to `.partial` and commits it to `out` by
 /// rename. Gives the number of plaintext bytes. Go `decryptToFile`.
 fn decrypt_to_file(
@@ -285,15 +320,9 @@ fn write_and_commit(
         .map_err(|error| OsError::new("chmod", partial, error))?;
 
     let written = {
-        let cancel = session.cancel();
-        let open = || CiphertextReader::new(data, cancel.clone());
         let mut dst = PartialWriter::new(&mut file, partial);
-        let result = match &session.deps().wrap_dst {
-            Some(wrap) => set.decrypt_to(&mut wrap(&mut dst, cancel), open),
-            None => set.decrypt_to(&mut dst, open),
-        };
         // The payload is authenticated here.
-        result.map_err(payload_error)?
+        decrypt_payload(session, data, set, &mut dst).map_err(payload_error)?
     };
     session
         .deps()

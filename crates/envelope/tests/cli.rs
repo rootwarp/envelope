@@ -26,6 +26,7 @@ const USAGE_MARK: &str = "MARKERxyzzy";
 const PRODUCTION_USAGE: &str = "\
 envelope keygen  -out identity.txt
 envelope restore -identity identity.txt -in shards/ -out secret.bin
+envelope verify -identity identity.txt -in shards/
 envelope recipient -identity identity.txt
 envelope help [command]
 envelope -version

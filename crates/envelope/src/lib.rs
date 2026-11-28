@@ -29,6 +29,7 @@ mod sticky;
 mod strconv;
 mod suggest;
 mod usage;
+mod verify;
 mod version;
 
 pub use app::{Action, Command, Handler, Io};

@@ -26,6 +26,15 @@ pub enum Error {
     Pipeline(envelope_pipeline::Error),
     /// A write to stdout failed. The exit code is 1.
     Stdout(io::Error),
+    /// A pipeline function failed, and the write of its report to stdout
+    /// also failed. The text has one line for each error, as Go
+    /// `errors.Join` gives. The exit code is 1.
+    Joined {
+        /// The error of the pipeline function.
+        error: envelope_pipeline::Error,
+        /// The error of the write to stdout.
+        stdout: io::Error,
+    },
 }
 
 impl From<envelope_pipeline::Error> for Error {
@@ -41,6 +50,12 @@ impl Error {
     pub(crate) fn render(&self) -> Vec<u8> {
         match self {
             Error::Pipeline(error) => error.render(),
+            Error::Joined { error, stdout } => [
+                error.render().as_slice(),
+                b"\n",
+                stdout.to_string().as_bytes(),
+            ]
+            .concat(),
             other => other.to_string().into_bytes(),
         }
     }
@@ -56,6 +71,7 @@ impl fmt::Display for Error {
             Error::NotBuilt(command) => write!(f, "{command} is not built yet"),
             Error::Pipeline(error) => write!(f, "{error}"),
             Error::Stdout(error) => write!(f, "{error}"),
+            Error::Joined { error, stdout } => write!(f, "{error}\n{stdout}"),
         }
     }
 }
@@ -63,7 +79,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Error::Pipeline(error) => Some(error),
+            Error::Pipeline(error) | Error::Joined { error, .. } => Some(error),
             Error::Stdout(error) => Some(error),
             Error::Usage(_) | Error::NotBuilt(_) => None,
         }
@@ -361,5 +377,20 @@ mod tests {
             "open missing.txt: no such file or directory"
         );
         assert!(std::error::Error::source(&pipeline).is_some());
+
+        // Go errors.Join: one line for each error, the error of the command
+        // first.
+        let joined = Error::Joined {
+            error: envelope_pipeline::Error::Damaged,
+            stdout: io::Error::other("write /dev/stdout: no space left on device"),
+        };
+        let want = "shard set is damaged: at least one shard failed its digest\n\
+                    write /dev/stdout: no space left on device";
+        assert_eq!(joined.to_string(), want);
+        assert_eq!(joined.render(), want.as_bytes());
+        assert!(std::error::Error::source(&joined).is_some());
+        let mut stderr = Vec::new();
+        assert_eq!(exit_code(Err(joined), &mut stderr), 1);
+        assert_eq!(stderr, format!("{want}\n").into_bytes());
     }
 }

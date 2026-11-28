@@ -92,8 +92,9 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
-      # The binary of the feature signaltest parks restore after its first
-      # plaintext write. Never run the workspace tests with the feature.
+      # The binary of the feature signaltest parks restore and verify after
+      # their first plaintext write. Never run the workspace tests with the
+      # feature.
       - name: Signal tests
         run: cargo test -p envelope --locked --features signaltest --test signal
 
@@ -106,11 +107,16 @@ jobs:
       - name: Interop (identity demo of P1)
         run: scripts/interop.sh identity target/${{ matrix.target }}/debug/envelope
 
-      # The memory test of restore measures the release binary.
+      # The memory test of restore and verify measures the release binary.
       - name: Interop (restore demo and memory test of P2)
         run: |
           cargo build -p envelope --release --locked --target ${{ matrix.target }}
           scripts/interop.sh restore target/${{ matrix.target }}/release/envelope
+
+      # Both binaries verify each v1 fixture set and give the same report.
+      # The release binary of the step above runs.
+      - name: Interop (verify demo and reports of P3)
+        run: scripts/interop.sh verify target/${{ matrix.target }}/release/envelope
 
       - name: cargo deny
         if: runner.os == 'Linux'

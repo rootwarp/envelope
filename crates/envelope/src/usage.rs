@@ -8,6 +8,9 @@ pub(crate) const USAGE_KEYGEN: &str = "envelope keygen  -out identity.txt";
 pub(crate) const USAGE_RESTORE: &str =
     "envelope restore -identity identity.txt -in shards/ -out secret.bin";
 
+/// The usage line of `verify`.
+pub(crate) const USAGE_VERIFY: &str = "envelope verify -identity identity.txt -in shards/";
+
 /// The usage line of `recipient`.
 pub(crate) const USAGE_RECIPIENT: &str = "envelope recipient -identity identity.txt";
 
@@ -26,6 +29,9 @@ pub(crate) const SUMMARY_KEYGEN: &str = "create an identity file";
 
 /// The summary of `restore`.
 pub(crate) const SUMMARY_RESTORE: &str = "restore a file from k shards";
+
+/// The summary of `verify`.
+pub(crate) const SUMMARY_VERIFY: &str = "check whether a shard set would restore";
 
 /// The summary of `recipient`.
 pub(crate) const SUMMARY_RECIPIENT: &str = "print the public recipient of an identity file";
@@ -51,6 +57,18 @@ Only a leftover .partial blocks restore; an existing destination file is replace
 Examples:
   envelope restore -identity identity.txt -in shards/ -out secret.bin
   envelope restore -identity identity.txt -in /mnt/a -in /mnt/b -in /mnt/c -out secret.bin";
+
+/// The description of `verify`.
+pub(crate) const DESCRIPTION_VERIFY: &str = "Checks whether a shard set would restore, without writing a file.
+healthy and degraded exit 0; damaged and unrestorable exit 1 with the report still on stdout.
+The identity is required because the manifest is encrypted. -in is not modified.
+-identity may be repeated. Identities are tried in the order given.
+-in may be repeated. Directories are searched in the order given; the first usable copy of each shard wins. A manifest is needed in at least one of them.
+restore stops at the first usable copy of each shard, so checking every stored copy is what verify is for.
+
+Examples:
+  envelope verify -identity identity.txt -in shards/
+  envelope verify -identity identity.txt -in /mnt/a -in /mnt/b -in /mnt/c";
 
 /// The description of `recipient`.
 pub(crate) const DESCRIPTION_RECIPIENT: &str = "Prints the public age1 recipient of -identity.

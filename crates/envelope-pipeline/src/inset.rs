@@ -28,7 +28,7 @@ use envelope_key::Set;
 use envelope_manifest::Manifest;
 
 use crate::deps::Deps;
-use crate::error::Error;
+use crate::error::{Error, Feature};
 use crate::keys::{Bridge, identity_source, is_wrong_identity};
 use crate::{Cancel, Session};
 
@@ -120,24 +120,20 @@ pub(crate) struct ShardSet {
     /// Each slot with a shard file but no usable copy: the unusable slots,
     /// then the slots that failed their digest, each group in index order.
     /// This is the order of the stderr lines. Go `FailedIndex`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "verify, a later phase, reports the list")
-    )]
     pub(crate) failed: Vec<usize>,
     /// Each slot with no shard file, in index order. Go `MissingIndex`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "verify, a later phase, reports the list")
-    )]
     pub(crate) missing: Vec<usize>,
 }
 
 /// Opens the manifest of `dir` and selects the shards. Go `openShardSet`
-/// for one directory, with no scan of each copy.
+/// for one directory.
 ///
 /// The manifest is read before the identity files, so the manifest errors
-/// come before an identity error, as in Go.
+/// come before an identity error, as in Go. An identity bundle gives
+/// [`Error::NotBuilt`] with `bundle`, the feature of the command.
+///
+/// The pass reads each copy of each slot, so it is also the full scan of
+/// `verify`: Go `scanAll` changes nothing for one directory.
 ///
 /// # Errors
 ///
@@ -147,11 +143,12 @@ pub(crate) fn open_shard_set(
     session: &Session,
     identity_paths: &[PathBuf],
     dir: &Path,
+    bundle: Feature,
     status: &mut dyn Write,
 ) -> Result<(ShardSet, Set), Error> {
     let manifest_path = envelope_filetxn::join(dir, MANIFEST_NAME);
     let blob = read_manifest_blob(&manifest_path)?;
-    let set = crate::keys::load_set(identity_paths, session.cancel())?;
+    let set = crate::keys::load_set(identity_paths, session.cancel(), bundle)?;
     crate::keys::probe_v1_key(&set)?;
     let manifest = open_manifest(&set, &blob, &manifest_path, identity_paths)?;
     let shards = select_shards(session.cancel(), session.deps(), &manifest, dir, status)?;

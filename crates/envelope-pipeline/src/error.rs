@@ -22,6 +22,11 @@ pub enum Feature {
     PluginIdentities,
     /// `restore` from more than one `-in` directory.
     RestoreManyDirectories,
+    /// `verify` with an identity bundle: manifest v2 and bundles come in a
+    /// later phase.
+    VerifyBundle,
+    /// `verify` from more than one `-in` directory.
+    VerifyManyDirectories,
 }
 
 impl Feature {
@@ -33,6 +38,8 @@ impl Feature {
             Feature::HybridKeys => "hybrid keys are not built yet",
             Feature::PluginIdentities => "plugin identities are not built yet",
             Feature::RestoreManyDirectories => "restore from many directories is not built yet",
+            Feature::VerifyBundle => "verify with a bundle is not built yet",
+            Feature::VerifyManyDirectories => "verify from many directories is not built yet",
         }
     }
 }
@@ -88,6 +95,9 @@ pub enum Error {
     /// The cancel token was set. The text is the Go text of
     /// `context.Canceled`.
     Canceled,
+    /// `verify` decrypted the payload, and at least one shard file had no
+    /// usable copy. Go `ErrDamaged`.
+    Damaged,
     /// The `.partial` file could not be made. Go `create <path>: <error>`.
     CreatePartial(OsError),
     /// The decrypt of the payload failed, or the token was set before the
@@ -173,6 +183,9 @@ impl Error {
             )
             .into_bytes(),
             Error::Canceled => b"context canceled".to_vec(),
+            Error::Damaged => {
+                b"shard set is damaged: at least one shard failed its digest".to_vec()
+            }
             Error::CreatePartial(error) => path_prefix(b"create ", error.path(), &error.render()),
             Error::Payload(error) => [b"payload: ".as_slice(), &error.render()].concat(),
             Error::SyncPartial(error) => path_prefix(b"sync ", error.path(), &error.render()),
@@ -213,7 +226,8 @@ impl std::error::Error for Error {
             | Error::ManifestNotRegular(_)
             | Error::ManifestTooLarge(_)
             | Error::StaleManifest { .. }
-            | Error::Canceled => None,
+            | Error::Canceled
+            | Error::Damaged => None,
         }
     }
 }

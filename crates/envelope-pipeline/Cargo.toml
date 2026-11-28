@@ -9,8 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-# The signal test binary: restore parks after its first plaintext write
-# until the cancel token is set. Never a default feature. The workspace
+# The signal test binary: restore and verify park after their first
+# plaintext write until the cancel token is set. Never a default feature. The workspace
 # tests never run with it.
 signaltest = []
 

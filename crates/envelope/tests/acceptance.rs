@@ -963,3 +963,380 @@ fn test_status_line_to_a_closed_stderr_stops_with_sigpipe() {
     assert_eq!(child.status.signal(), Some(SIGPIPE), "{:?}", child.status);
     assert!(child.stdout.is_empty());
 }
+
+// Phase P3: verify.
+//
+// The demo of the phase:
+//
+//     envelope verify -identity id.txt -in shards/     # healthy, exit 0
+//     rm shards/shard-04
+//     envelope verify -identity id.txt -in shards/     # degraded, exit 0
+//
+// The tests read the shard sets that the Go binary wrote into `fixtures/`.
+// Each expected report has the lines of Go `writeVerifyReport`, and each
+// expected stderr is the stderr of the Go binary of this tree for the same
+// set. `scripts/interop.sh verify` compares each report with the Go binary,
+// byte for byte.
+
+/// The one-directory v1 sets: the golden set of the Go tree and the ten
+/// geometry sets.
+fn v1_sets() -> Vec<(String, usize, usize)> {
+    let mut sets = vec![("v1-shardset".to_owned(), 3, 5)];
+    sets.extend(
+        GEOMETRIES
+            .iter()
+            .map(|&(k, n)| (format!("geometry/{k}-{n}"), k, n)),
+    );
+    sets
+}
+
+/// The `n + 4` lines of a report of Go `writeVerifyReport`. `states` gives
+/// the state of each slot, and `payload` the payload line without the
+/// newline.
+fn report_text(k: usize, states: &[&str], payload: &str, result: &str) -> String {
+    let n = states.len();
+    let usable = states.iter().filter(|state| **state == "ok").count();
+    let mut text = format!("manifest ok: k={k} n={n}\n");
+    for (index, state) in states.iter().enumerate() {
+        text.push_str(&format!("{} {state}\n", shard_name(index)));
+    }
+    text.push_str(&format!("usable {usable} of {n}, need {k}\n"));
+    text.push_str(&format!("{payload}\nresult: {result}\n"));
+    text
+}
+
+/// The states of `n` slots: `ok`, and `state` at each index of `changed`.
+fn slot_states(n: usize, changed: &[usize], state: &'static str) -> Vec<&'static str> {
+    (0..n)
+        .map(|index| {
+            if changed.contains(&index) {
+                state
+            } else {
+                "ok"
+            }
+        })
+        .collect()
+}
+
+/// The text of Go `ErrDamaged`.
+const DAMAGED: &str = "shard set is damaged: at least one shard failed its digest";
+
+/// The error line of fewer than `k` usable shards, with `have` usable
+/// shards. With no usable shard, it is the stale-manifest diagnosis.
+fn too_few_line(k: usize, n: usize, have: usize) -> String {
+    let counts = format!("need at least {k} usable shards, have {have}");
+    if have == 0 {
+        return format!(
+            "0 of {n} shards matched the manifest \u{2014} the manifest may not belong to \
+             this shard set.: {counts}: no shard matched the manifest\n"
+        );
+    }
+    format!("{counts}\n")
+}
+
+impl ShardSet {
+    /// Runs `verify -identity id.txt -in shards` with absolute paths.
+    fn verify(&self) -> Output {
+        self.verify_with(&[&self.identity()], &[&self.shards()])
+    }
+
+    /// Runs verify with the identity files `identities` and the shard
+    /// directories `dirs`.
+    fn verify_with(&self, identities: &[&Path], dirs: &[&Path]) -> Output {
+        let mut args: Vec<&OsStr> = vec![OsStr::new("verify")];
+        for identity in identities {
+            args.extend([OsStr::new("-identity"), identity.as_os_str()]);
+        }
+        for dir in dirs {
+            args.extend([OsStr::new("-in"), dir.as_os_str()]);
+        }
+        let out = envelope_in(self.root(), &args);
+        assert_no_identity_text(&out);
+        out
+    }
+
+    /// Asserts the exit code, the report on stdout and the stderr of a
+    /// verify.
+    fn assert_verified(&self, out: &Output, code: i32, report: &str, stderr: &str) {
+        let name = self.fixture.display();
+        assert_eq!(out.status.code(), Some(code), "{name}: {out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            report,
+            "{name}: the report"
+        );
+        assert_stderr(out, stderr.as_bytes(), &name.to_string());
+    }
+}
+
+/// One entry of a tree snapshot: the relative path, the mode, the time of
+/// the last change and the SHA-256 of a file. The snapshot holds no byte of
+/// a file, so a failed assertion cannot print an identity line.
+#[derive(Debug, PartialEq, Eq)]
+struct TreeEntry {
+    path: PathBuf,
+    mode: u32,
+    mtime: (i64, i64),
+    sha256: Option<String>,
+}
+
+/// Each entry under `root`, in path order.
+fn snapshot(root: &Path) -> Vec<TreeEntry> {
+    use std::os::unix::fs::MetadataExt;
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let meta = fs::symlink_metadata(&path).expect("stat an entry");
+        if meta.is_dir() {
+            for entry in fs::read_dir(&path).expect("read a directory") {
+                stack.push(entry.expect("read an entry").path());
+            }
+        }
+        out.push(TreeEntry {
+            path: path
+                .strip_prefix(root)
+                .expect("under the root")
+                .to_path_buf(),
+            mode: meta.mode(),
+            mtime: (meta.mtime(), meta.mtime_nsec()),
+            sha256: meta.is_file().then(|| {
+                Sha256::digest(fs::read(&path).expect("read a file"))
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect()
+            }),
+        });
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+// The demo of the phase. The Go binary wrote fixtures/geometry/3-5 with
+// split -k 3 -n 5. The set is healthy. With the parity shard shard-04
+// deleted, the set is degraded. Each run gives exit code 0 and nothing on
+// stderr.
+#[test]
+fn test_verify_phase_demo() {
+    let set = ShardSet::copy(DEMO_SET);
+    let out = set.verify();
+    set.assert_verified(
+        &out,
+        0,
+        &report_text(
+            3,
+            &slot_states(5, &[], ""),
+            "payload ok: 1237 bytes",
+            "healthy",
+        ),
+        "",
+    );
+    set.remove_shard(4);
+    let out = set.verify();
+    set.assert_verified(
+        &out,
+        0,
+        &report_text(
+            3,
+            &slot_states(5, &[4], "missing"),
+            "payload ok: 1237 bytes",
+            "degraded",
+        ),
+        "",
+    );
+}
+
+// Each one-directory v1 set in the four states: healthy; degraded with one
+// parity shard deleted; damaged with one shard corrupt; unrestorable with
+// n - k + 1 shards deleted. healthy and degraded give exit code 0, damaged
+// and unrestorable give exit code 1 with the report still on stdout.
+#[test]
+fn test_verify_each_v1_set_in_four_states() {
+    for (name, k, n) in v1_sets() {
+        let set = ShardSet::copy(&name);
+        let ok = format!("payload ok: {} bytes", set.payload().len);
+
+        let out = set.verify();
+        set.assert_verified(
+            &out,
+            0,
+            &report_text(k, &slot_states(n, &[], ""), &ok, "healthy"),
+            "",
+        );
+
+        let degraded = ShardSet::copy(&name);
+        degraded.remove_shard(n - 1);
+        let out = degraded.verify();
+        degraded.assert_verified(
+            &out,
+            0,
+            &report_text(k, &slot_states(n, &[n - 1], "missing"), &ok, "degraded"),
+            "",
+        );
+
+        let damaged = ShardSet::copy(&name);
+        damaged.corrupt_shard(0);
+        let out = damaged.verify();
+        damaged.assert_verified(
+            &out,
+            1,
+            &report_text(k, &slot_states(n, &[0], "corrupt"), &ok, "damaged"),
+            &format!("failed digest at index 0\n{DAMAGED}\n"),
+        );
+
+        let unrestorable = ShardSet::copy(&name);
+        let lost: Vec<usize> = (0..=n - k).collect();
+        lost.iter()
+            .for_each(|&index| unrestorable.remove_shard(index));
+        let out = unrestorable.verify();
+        unrestorable.assert_verified(
+            &out,
+            1,
+            &report_text(
+                k,
+                &slot_states(n, &lost, "missing"),
+                "payload skipped",
+                "unrestorable",
+            ),
+            &too_few_line(k, n, k - 1),
+        );
+    }
+}
+
+// The report has n + 4 lines for n in 2, 5 and 256: the manifest line, one
+// line for each shard in index order, the usable line, the payload line and
+// the result line.
+#[test]
+fn test_verify_report_has_n_plus_4_lines() {
+    for (name, n) in [("geometry/1-2", 2), (DEMO_SET, 5), ("geometry/1-256", 256)] {
+        let set = ShardSet::copy(name);
+        let out = set.verify();
+        assert_eq!(out.status.code(), Some(0), "{name}: {out:?}");
+        let text = String::from_utf8(out.stdout).expect("the report is UTF-8");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), n + 4, "{name}");
+        assert!(text.ends_with('\n'), "{name}");
+        assert!(lines[0].starts_with("manifest ok: k="), "{name}");
+        for (index, line) in lines[1..=n].iter().enumerate() {
+            assert_eq!(*line, format!("{} ok", shard_name(index)), "{name}");
+        }
+        assert_eq!(lines[n + 3], "result: healthy", "{name}");
+    }
+}
+
+// verify writes no file: for each result, no entry of the scratch directory
+// changes its bytes, its mode or its time, and no entry is added.
+#[test]
+fn test_verify_writes_no_file() {
+    let healthy = ShardSet::copy(DEMO_SET);
+    let degraded = ShardSet::copy(DEMO_SET);
+    degraded.remove_shard(4);
+    let damaged = ShardSet::copy(DEMO_SET);
+    damaged.corrupt_shard(2);
+    let unrestorable = ShardSet::copy(DEMO_SET);
+    (0..3).for_each(|index| unrestorable.remove_shard(index));
+    let wrong = ShardSet::copy(DEMO_SET);
+    let other = ShardSet::copy("geometry/2-3");
+    for (name, set, identity) in [
+        ("healthy", &healthy, healthy.identity()),
+        ("degraded", &degraded, degraded.identity()),
+        ("damaged", &damaged, damaged.identity()),
+        ("unrestorable", &unrestorable, unrestorable.identity()),
+        ("wrong identity", &wrong, other.identity()),
+    ] {
+        let before = snapshot(set.root());
+        let out = set.verify_with(&[&identity], &[&set.shards()]);
+        assert!(out.status.code().is_some(), "{name}: {out:?}");
+        assert_eq!(snapshot(set.root()), before, "{name}: a file changed");
+    }
+}
+
+// A feature of a later phase: a bundle, a hybrid identity, a plugin
+// identity and more than one -in. The Rust binary gives the text of the
+// feature, exit code 1 and no report, and no file changes. The Go binary
+// has each feature, so known-differences.md lists each row.
+#[test]
+fn test_verify_of_later_features_is_not_built_yet() {
+    let set = ShardSet::copy(DEMO_SET);
+    let data = fs::read_to_string(set.fixture.join("identity.bech32data")).expect("read");
+    let bundle = set.root().join("bundle.txt");
+    fs::write(
+        &bundle,
+        format!(
+            "# envelope-bundle: v1\n{}{}\n",
+            identity_prefix(),
+            data.trim_end()
+        ),
+    )
+    .expect("write the bundle");
+    let fixtures = fixtures();
+    let hybrid_bundle = fixtures.join("v2-hybrid/bundle.txt");
+    let hybrid = fixtures.join("v2-hybrid/pq.identity.txt");
+    let plugin = fixtures.join("malformed/identity-plugin-malformed/id.txt");
+    let shards = set.shards();
+    let identity = set.identity();
+    let cases: [(&[&Path], Vec<&Path>, &str); 5] = [
+        (
+            &[&bundle],
+            vec![&shards],
+            "verify with a bundle is not built yet",
+        ),
+        (
+            &[&hybrid_bundle],
+            vec![&shards],
+            "verify with a bundle is not built yet",
+        ),
+        (&[&hybrid], vec![&shards], "hybrid keys are not built yet"),
+        (
+            &[&plugin],
+            vec![&shards],
+            "plugin identities are not built yet",
+        ),
+        (
+            &[&identity],
+            vec![&shards, &shards],
+            "verify from many directories is not built yet",
+        ),
+    ];
+    for (identities, dirs, text) in cases {
+        let before = snapshot(set.root());
+        let out = set.verify_with(identities, &dirs);
+        set.assert_verified(&out, 1, "", &format!("{text}\n"));
+        assert_eq!(snapshot(set.root()), before, "{text}: a file changed");
+    }
+}
+
+/// Runs `args` with fd 1 on a pipe that has no reader.
+#[expect(
+    clippy::disallowed_types,
+    reason = "an acceptance test runs the built binary"
+)]
+fn envelope_with_closed_stdout<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Output {
+    let (reader, writer) = std::io::pipe().expect("make a pipe");
+    drop(reader);
+    std::process::Command::new(env!("CARGO_BIN_EXE_envelope"))
+        .args(args)
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(writer))
+        .output()
+        .expect("run the envelope binary")
+}
+
+// The report goes through the stdout of the process: a pipe with no reader
+// stops the process with SIGPIPE, as the Go runtime does.
+#[test]
+fn test_verify_report_to_a_closed_stdout_stops_with_sigpipe() {
+    use std::os::unix::process::ExitStatusExt;
+    let set = ShardSet::copy(DEMO_SET);
+    let (identity, shards) = (set.identity(), set.shards());
+    let args = [
+        OsStr::new("verify"),
+        OsStr::new("-identity"),
+        identity.as_os_str(),
+        OsStr::new("-in"),
+        shards.as_os_str(),
+    ];
+    let child = envelope_with_closed_stdout(set.root(), &args);
+    assert_eq!(child.status.signal(), Some(SIGPIPE), "{:?}", child.status);
+    assert!(child.stderr.is_empty(), "{:?}", child.stderr);
+}

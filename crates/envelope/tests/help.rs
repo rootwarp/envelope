@@ -130,6 +130,7 @@ fn test_usage() -> String {
 const PRODUCTION_USAGE: &str = "\
 envelope keygen  -out identity.txt
 envelope restore -identity identity.txt -in shards/ -out secret.bin
+envelope verify -identity identity.txt -in shards/
 envelope recipient -identity identity.txt
 envelope help [command]
 envelope -version
@@ -224,6 +225,7 @@ NAME:
 USAGE:
    envelope keygen  -out identity.txt
    envelope restore -identity identity.txt -in shards/ -out secret.bin
+   envelope verify -identity identity.txt -in shards/
    envelope recipient -identity identity.txt
    envelope help [command]
    envelope -version
@@ -232,6 +234,7 @@ COMMANDS:
    help, h    show help for envelope or one command
    keygen     create an identity file
    restore    restore a file from k shards
+   verify     check whether a shard set would restore
    recipient  print the public recipient of an identity file
 
 GLOBAL OPTIONS:

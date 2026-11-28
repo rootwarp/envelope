@@ -62,6 +62,10 @@ fn test_error_texts_are_the_go_texts() {
         ),
         (Error::Canceled, "context canceled"),
         (
+            Error::Damaged,
+            "shard set is damaged: at least one shard failed its digest",
+        ),
+        (
             Error::CreatePartial(os("open", "o.partial", 17)),
             "create o.partial: open o.partial: file exists",
         ),
@@ -115,6 +119,7 @@ fn test_error_texts_are_the_go_texts() {
 #[test]
 fn test_error_sources() {
     assert!(std::error::Error::source(&Error::Canceled).is_none());
+    assert!(std::error::Error::source(&Error::Damaged).is_none());
     assert!(std::error::Error::source(&Error::PartialExists("p".into())).is_none());
     assert!(std::error::Error::source(&Error::File(os("open", "p", 2))).is_some());
     assert!(std::error::Error::source(&Error::Payload(Box::new(Error::Canceled))).is_some());

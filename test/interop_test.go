@@ -131,3 +131,75 @@ func TestInteropRefusesBadRustBinary(t *testing.T) {
 		})
 	}
 }
+
+// TestCIRunsEachInteropStage checks that the hosted CI runs each stage of
+// scripts/interop.sh that make rust-interop runs. A stage that only the
+// Makefile runs is not checked on each target of the CI matrix. Only the
+// commands of the run: keys of ci.yml count, so a comment or a step with no
+// run: key does not pass.
+func TestCIRunsEachInteropStage(t *testing.T) {
+	makefile := string(readFile(t, filepath.Join(repoRoot, "Makefile")))
+	workflow := string(readFile(t, filepath.Join(repoRoot, ".github", "workflows", "ci.yml")))
+	var stages []string
+	for _, line := range strings.Split(makefile, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "scripts/interop.sh" {
+			stages = append(stages, fields[1])
+		}
+	}
+	if len(stages) < 3 {
+		t.Fatalf("the Makefile runs %d interop stages, want 3 or more: %v", len(stages), stages)
+	}
+	ran := map[string]bool{}
+	for _, command := range runCommands(workflow) {
+		fields := strings.Fields(command)
+		if len(fields) >= 2 && fields[0] == "scripts/interop.sh" {
+			ran[fields[1]] = true
+		}
+	}
+	for _, stage := range stages {
+		if !ran[stage] {
+			t.Errorf("no run: key of ci.yml runs scripts/interop.sh %s", stage)
+		}
+	}
+}
+
+// runCommands gives each command line of the run: keys of a workflow: the
+// value of a one-line run: key, and each line of a block (run: |) that is
+// indented more than the key. A line that starts with # after its indent
+// is a comment and is not a command.
+func runCommands(workflow string) []string {
+	var commands []string
+	block := -1 // the indent of the run: key of the current block
+	for _, line := range strings.Split(workflow, "\n") {
+		trimmed := strings.TrimLeft(line, " ")
+		indent := len(line) - len(trimmed)
+		if block >= 0 {
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			if indent > block {
+				commands = append(commands, trimmed)
+				continue
+			}
+			block = -1
+		}
+		if strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		key := strings.TrimPrefix(trimmed, "- ")
+		value, ok := strings.CutPrefix(key, "run:")
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		switch value {
+		case "|", ">", "|-", ">-":
+			block = indent + len(trimmed) - len(key)
+		case "":
+		default:
+			commands = append(commands, value)
+		}
+	}
+	return commands
+}

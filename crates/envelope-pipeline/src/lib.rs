@@ -13,17 +13,20 @@
 //!   directory. The Go sources are `internal/pipeline/restore.go` and
 //!   `internal/pipeline/inset.go`. Every v1 set that the Go binary wrote
 //!   restores byte for byte.
+//! - [`Session::verify`] checks a v1 shard set from one directory and gives
+//!   the report of the Go binary. The Go source is
+//!   `internal/pipeline/verify.go`. It writes no file.
 //!
 //! A feature of a built command that a later phase adds gives
 //! [`Error::NotBuilt`] and exit code 1, before any file changes:
-//! `recipient` with a bundle, `restore` with a bundle, a hybrid key, a
-//! plugin identity, and `restore` from more than one directory.
+//! `recipient`, `restore` and `verify` with a bundle, a hybrid key, a plugin
+//! identity, and `restore` and `verify` from more than one directory.
 //!
 //! # Memory
 //!
-//! `restore` holds at most `k` kept shards and `d` reconstructed shards,
-//! where `d` is the number of data shards with no usable copy (I-12,
-//! architecture section 11). It joins nothing: the decrypt reads a chain of
+//! `restore` and `verify` hold at most `k` kept shards and `d` reconstructed
+//! shards, where `d` is the number of data shards with no usable copy (I-12,
+//! architecture section 11). They join nothing: the decrypt reads a chain of
 //! the data shards.
 
 use std::io::Write;
@@ -38,8 +41,12 @@ mod error;
 mod inset;
 mod keys;
 mod restore;
+mod verify;
 
 pub use error::{Error, Feature};
+pub use verify::{
+    PayloadCheck, ShardState, ShardStatus, VerifyOptions, VerifyOutcome, VerifyReport, VerifyResult,
+};
 
 use deps::Deps;
 
@@ -177,6 +184,37 @@ impl Session {
             [dir] => restore::restore(self, options, dir, status),
             [] => Err(Error::NoInDirectory),
             _ => Err(Error::NotBuilt(Feature::RestoreManyDirectories)),
+        }
+    }
+
+    /// Checks the shard set in `options.in_dirs` and gives its report. The
+    /// status lines go to `status`: each "unusable" line, then each "failed
+    /// digest" line. The command reads each shard file and writes no file.
+    ///
+    /// The outcome has the report and, for `damaged` and `unrestorable`, the
+    /// error of the result. The binary prints the report also in these
+    /// cases, as the Go binary does.
+    ///
+    /// # Errors
+    ///
+    /// An error with no report:
+    ///
+    /// - [`Error::NotBuilt`] with [`Feature::VerifyManyDirectories`] for
+    ///   more than one `-in` directory, before any file is read, and with
+    ///   [`Feature::VerifyBundle`] for an identity bundle.
+    /// - The manifest errors, the identity errors and the errors of the
+    ///   selection, each with the Go text and the same text as `restore`.
+    /// - A cancel: [`Error::Canceled`] in the selection, and `payload:
+    ///   context canceled` in the decrypt.
+    pub fn verify(
+        &self,
+        options: &VerifyOptions,
+        status: &mut dyn Write,
+    ) -> Result<VerifyOutcome, Error> {
+        match options.in_dirs.as_slice() {
+            [dir] => verify::verify(self, options, dir, status),
+            [] => Err(Error::NoInDirectory),
+            _ => Err(Error::NotBuilt(Feature::VerifyManyDirectories)),
         }
     }
 }

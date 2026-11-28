@@ -9,12 +9,17 @@
 
 use std::fmt;
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 
 use crate::Cancel;
 
-/// Wraps the file that `restore` writes the plaintext to.
+/// Wraps the plaintext destination: the file of `restore`, the counting sink
+/// of `verify`.
 pub(crate) type WrapDst = Box<dyn for<'a> Fn(&'a mut dyn Write, &Cancel) -> Box<dyn Write + 'a>>;
+
+/// Wraps the reader of the ciphertext of `restore` and `verify`. It replaces
+/// Go `atJoin`, because nothing is joined.
+pub(crate) type WrapCiphertext = Box<dyn for<'a> Fn(Box<dyn Read + 'a>) -> Box<dyn Read + 'a>>;
 
 /// Syncs the `.partial` file of `restore`.
 pub(crate) type SyncPartial = Box<dyn Fn(&File) -> std::io::Result<()>>;
@@ -31,9 +36,11 @@ pub(crate) type AtLoadShard = Box<dyn Fn(&std::path::Path)>;
 /// The seams of one run. Each `None` is production.
 #[derive(Default)]
 pub(crate) struct Deps {
-    /// Wraps the plaintext destination of `restore`. `None` writes the
-    /// plaintext to the file.
+    /// Wraps the plaintext destination of `restore` and `verify`. `None`
+    /// writes the plaintext to the file or to the counting sink.
     pub(crate) wrap_dst: Option<WrapDst>,
+    /// Wraps the reader of the ciphertext. `None` reads the data shards.
+    pub(crate) wrap_ciphertext: Option<WrapCiphertext>,
     /// Syncs the `.partial` file. `None` is
     /// [`envelope_filetxn::sync_file`].
     pub(crate) sync_partial: Option<SyncPartial>,
@@ -54,6 +61,7 @@ impl fmt::Debug for Deps {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Deps")
             .field("wrap_dst", &self.wrap_dst.is_some())
+            .field("wrap_ciphertext", &self.wrap_ciphertext.is_some())
             .field("sync_partial", &self.sync_partial.is_some())
             .field("txn", &self.txn.is_some())
             .field("at_reconstruct", &self.at_reconstruct.is_some())
@@ -64,7 +72,8 @@ impl fmt::Debug for Deps {
 
 impl Deps {
     /// The seams of the binary. Production has no seam. The feature
-    /// `signaltest` parks the restore after its first plaintext write.
+    /// `signaltest` parks `restore` and `verify` after their first
+    /// plaintext write.
     pub(crate) fn production() -> Deps {
         #[cfg(feature = "signaltest")]
         {

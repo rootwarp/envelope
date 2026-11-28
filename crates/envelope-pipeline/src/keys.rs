@@ -18,19 +18,20 @@ use crate::error::{Error, Feature};
 /// Each file is read and checked before the next path is opened, as Go
 /// `LoadSet` does, so a later open failure cannot replace an earlier
 /// failure. A feature of a later phase gives [`Error::NotBuilt`] before the
-/// parse: a bundle, a hybrid line and a plugin line.
+/// parse: a bundle, a hybrid line and a plugin line. A bundle gives `bundle`,
+/// the feature of the command that loads the set.
 ///
 /// # Errors
 ///
 /// - The errors of [`IdentityFile::read`] and of the parse, with the Go
 ///   texts. No error holds a part of an identity line.
-/// - [`Error::NotBuilt`] with [`Feature::RestoreBundle`],
-///   [`Feature::HybridKeys`] or [`Feature::PluginIdentities`].
-pub(crate) fn load_set(paths: &[PathBuf], cancel: &Cancel) -> Result<Set, Error> {
+/// - [`Error::NotBuilt`] with `bundle`, [`Feature::HybridKeys`] or
+///   [`Feature::PluginIdentities`].
+pub(crate) fn load_set(paths: &[PathBuf], cancel: &Cancel, bundle: Feature) -> Result<Set, Error> {
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
         let file = IdentityFile::read(path)?;
-        refuse_later_features(&file)?;
+        refuse_later_features(&file, bundle)?;
         // The parse of this file comes before the read of the next path. The
         // set parses the files again. The identities of this call are
         // cleared on drop.
@@ -43,10 +44,11 @@ pub(crate) fn load_set(paths: &[PathBuf], cancel: &Cancel) -> Result<Set, Error>
     )?)
 }
 
-/// Gives [`Error::NotBuilt`] for a bundle, a hybrid line and a plugin line.
-fn refuse_later_features(file: &IdentityFile) -> Result<(), Error> {
+/// Gives [`Error::NotBuilt`] for a bundle (`bundle`), a hybrid line and a
+/// plugin line.
+fn refuse_later_features(file: &IdentityFile, bundle: Feature) -> Result<(), Error> {
     if file.is_bundle() {
-        return Err(Error::NotBuilt(Feature::RestoreBundle));
+        return Err(Error::NotBuilt(bundle));
     }
     for kind in file.line_kinds() {
         match kind {
