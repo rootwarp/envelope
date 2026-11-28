@@ -116,6 +116,7 @@ and a recorded recipient of a bundle. These rows are different:
 |---|---|---|
 | A plugin recipient `age1<name>1…`, for example `age1envfixture1qy94xp7l` of `fixtures/v2-plugin-and-native/bundle.txt` | uses the recipient. The plugin `age-plugin-<name>` starts when the file key is wrapped | `ErrBadRecipient` with the text `not an age recipient: "<string>": this build has no plugin support (use envelope-legacy)`. No process starts |
 | A plugin recipient with a plugin name of more than 79 characters | uses the recipient, as in the row above | `ErrBadRecipient` with the text `not an age recipient: "<string>"`, with no plugin reason |
+| An identity bundle with a plugin identity line whose plugin name has more than 71 characters, that is a human-readable part `AGE-PLUGIN-<name>-` of more than 83 characters | reads the bundle, and the plugin line is an identity of the run | `identity file is invalid` for the full bundle. No process starts. At this stage no command of the Rust binary reads a bundle |
 | A string that holds the prefix of an identity line, in uppercase or in lowercase, for example an X25519 identity line in place of its recipient | `ErrBadRecipient` with the text `not an age recipient: "<the line>"` | `ErrBadRecipient` with the text `not an age recipient: the value is an identity line, which is secret` |
 
 The reasons:

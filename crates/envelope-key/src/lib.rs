@@ -1,8 +1,8 @@
 //! Identities, recipients, bundles, the identity set and the MAC keys of Envelope.
 //!
 //! The Go source is `internal/key`. At this stage the crate has the file
-//! identity of Phase 1 of the Go history, and the native identity set that
-//! opens a v1 manifest.
+//! identity of Phase 1 of the Go history, the native identity set that opens
+//! a v1 manifest, and the identity bundle format v1.
 //!
 //! - [`create`] makes a new identity file with the durability sequence of the
 //!   Go binary: `O_EXCL` with mode 0600, write, sync, close, chmod 0600 and a
@@ -20,6 +20,15 @@
 //!   recipient with [`BadRecipient::Plugin`], because this build has no
 //!   plugin support, and a hybrid recipient with [`Error::HybridKeys`]. It
 //!   starts no process.
+//! - [`new_bundle`] makes an identity bundle of format v1 (ADR-0013): a new
+//!   seed from `getrandom`, its public MAC key id, and the pin, that is the
+//!   seed wrapped to the recipients. [`Bundle::parse`] and
+//!   [`Bundle::marshal`] read and write the format of the Go binary byte for
+//!   byte. The parser accepts a plugin recipient and a plugin identity line
+//!   of a Go bundle, and starts no process. [`Bundle::add_recipients`] wraps
+//!   the same seed to a larger set, and [`Bundle::replace_identities`] keeps
+//!   the pin byte for byte. [`Bundle::write_new`] and [`Bundle::replace`]
+//!   write a bundle. [`is_bundle`] finds the header.
 //! - [`Set::load`] reads the X25519 identities of each `-identity` path, in
 //!   path order. [`Set::decrypt_bytes`] and [`Set::decrypt_to`] call
 //!   `envelope_age::decrypt` one time for each identity (AD-3, ADR-0015),
@@ -33,17 +42,21 @@
 //!
 //! The v1 manifest MAC key is HKDF-SHA256 of the X25519 scalar, with the
 //! salt `envelope` and the info `envelope v1 manifest mac`, as in Go
-//! ([`Identity::manifest_mac_key`]).
+//! ([`Identity::manifest_mac_key`]). The v2 manifest MAC key and the MAC key
+//! id are HKDF-SHA256 of the seed of a pin, with the same salt and the infos
+//! `envelope v2 manifest mac` and `envelope v2 manifest mac key id`.
 //!
 //! # Secrets
 //!
-//! The bytes of an identity file and the identity are secrets (AD-6). They
+//! The bytes of an identity file, the identity, the identity lines of a
+//! bundle and the seed of a pin are secrets (AD-6). They
 //! are cleared on drop, and their `Debug` output shows no content. No error
 //! holds a part of an identity line (I-17): each parse failure of
 //! `envelope-age` becomes [`Error::InvalidIdentity`], and the crate never
 //! shows the text of [`envelope_age::KeyError`] for a parse failure.
 #![forbid(unsafe_code)]
 
+mod bundle;
 mod error;
 mod gostr;
 mod identity;
@@ -53,9 +66,10 @@ mod mac;
 mod recipients;
 mod set;
 
+pub use bundle::{Bundle, new_bundle};
 pub use error::{BadRecipient, Error};
 pub use identity::{Identity, create, load};
-pub use identity_file::{IDENTITY_FILE_MAX_BYTES, IdentityFile, LineKind};
-pub use mac::{MAC_KEY_LEN, MacKey};
+pub use identity_file::{IDENTITY_FILE_MAX_BYTES, IdentityFile, LineKind, is_bundle};
+pub use mac::{MAC_KEY_ID_LEN, MAC_KEY_LEN, MacKey};
 pub use recipients::{RecipientSet, new_recipient_set, parse_recipients};
 pub use set::{ManifestKeys, Set};

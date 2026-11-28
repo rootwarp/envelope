@@ -33,10 +33,10 @@ pub(crate) const X25519_HRP: &str = "AGE-SECRET-KEY-";
 
 /// The first part of the header line of an identity bundle, as Go
 /// `bundleHeaderPrefix`.
-const BUNDLE_HEADER_PREFIX: &str = "# envelope-bundle:";
+pub(crate) const BUNDLE_HEADER_PREFIX: &str = "# envelope-bundle:";
 
 /// The prefix of a hybrid identity line, without the separator.
-const HYBRID_HRP: &str = "AGE-SECRET-KEY-PQ-";
+pub(crate) const HYBRID_HRP: &str = "AGE-SECRET-KEY-PQ-";
 
 /// The prefix of a plugin identity line, as Go `PluginPrefix`.
 pub(crate) const PLUGIN_PREFIX: &str = "AGE-PLUGIN-";
@@ -106,21 +106,15 @@ impl IdentityFile {
         &self.path
     }
 
-    /// Tells if the bytes start with the header of an identity bundle, as Go
-    /// `IsBundle` does: the first line that is not blank starts with
-    /// `# envelope-bundle:` after its leading white space.
+    /// The bytes of the file.
+    pub(crate) fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Tells if the bytes start with the header of an identity bundle. See
+    /// [`is_bundle`].
     pub fn is_bundle(&self) -> bool {
-        for line in Lines::new(&self.data) {
-            let Some(line) = line else {
-                return false;
-            };
-            let line = trim_start_space(line);
-            if line.is_empty() {
-                continue;
-            }
-            return line.starts_with(BUNDLE_HEADER_PREFIX.as_bytes());
-        }
-        false
+        is_bundle(&self.data)
     }
 
     /// Gives the kind of each line that is not empty and not a comment, in
@@ -219,9 +213,28 @@ impl IdentityFile {
     }
 }
 
+/// Tells if `data` starts with the header of an identity bundle, as Go
+/// `IsBundle` does: the first line that is not blank starts with
+/// `# envelope-bundle:` after its leading white space. A header of another
+/// version also matches, so that the caller can refuse the version and not
+/// read the file as a bare identity.
+pub fn is_bundle(data: &[u8]) -> bool {
+    for line in Lines::new(data) {
+        let Some(line) = line else {
+            return false;
+        };
+        let line = trim_start_space(line);
+        if line.is_empty() {
+            continue;
+        }
+        return line.starts_with(BUNDLE_HEADER_PREFIX.as_bytes());
+    }
+    false
+}
+
 /// Removes each `\r` at the end of `line`, as Go `strings.TrimRight(line,
 /// "\r")` does.
-fn trim_end_cr(mut line: &[u8]) -> &[u8] {
+pub(crate) fn trim_end_cr(mut line: &[u8]) -> &[u8] {
     while let Some(rest) = line.strip_suffix(b"\r") {
         line = rest;
     }
@@ -229,7 +242,7 @@ fn trim_end_cr(mut line: &[u8]) -> &[u8] {
 }
 
 /// Gives the kind of one line from its prefix.
-fn line_kind(line: &[u8]) -> LineKind {
+pub(crate) fn line_kind(line: &[u8]) -> LineKind {
     if line.starts_with(HYBRID_HRP.as_bytes()) {
         LineKind::Hybrid
     } else if line.starts_with(PLUGIN_PREFIX.as_bytes()) {
@@ -267,7 +280,7 @@ fn trim_start_space(line: &[u8]) -> &[u8] {
 /// identity does not copy the scalar. Each failure is
 /// [`Error::InvalidIdentity`], because the text of the parser of
 /// `envelope-age` is not an Envelope text.
-fn parse_line(line: &[u8]) -> Result<Box<x25519::Identity>, Error> {
+pub(crate) fn parse_line(line: &[u8]) -> Result<Box<x25519::Identity>, Error> {
     let line = std::str::from_utf8(line).map_err(|_| Error::InvalidIdentity)?;
     if !line
         .strip_prefix(X25519_HRP)
@@ -322,12 +335,12 @@ fn read_bounded(reader: &mut impl Read, size: u64) -> Result<Zeroizing<Vec<u8>>,
 /// The lines of `bufio.Scanner` with `ScanLines` and the default buffer: each
 /// item is a line without `\n` and without one `\r` before it. `None` is a
 /// line of [`MAX_LINE`] bytes or more. The scan stops after it.
-struct Lines<'a> {
+pub(crate) struct Lines<'a> {
     rest: Option<&'a [u8]>,
 }
 
 impl<'a> Lines<'a> {
-    fn new(data: &'a [u8]) -> Lines<'a> {
+    pub(crate) fn new(data: &'a [u8]) -> Lines<'a> {
         Lines { rest: Some(data) }
     }
 }

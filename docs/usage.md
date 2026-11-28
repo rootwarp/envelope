@@ -791,6 +791,16 @@ The Rust binary has these commands:
 The command `bind` is not in the Rust binary yet. The binary gives the
 usage text and exit code 2 for it, as for an unknown command.
 
+The Rust port reads and writes the identity bundle format v1 of the Go
+binary byte for byte, but no command of the Rust binary uses a bundle yet.
+A bundle from the Go binary can record a hardware recipient. The Rust binary
+cannot encrypt to such a recipient, because it has no plugin support. When
+the commands support bundles, `restore` and `verify` work with such a bundle
+if a native identity of the run, for example the paper identity, unwraps the
+pin. `split` to the recorded recipients does not work. `split -recipient`
+with native recipients works, and the warning for a set that shares no
+recipient with the bundle applies.
+
 These features of a built command are not built yet. Each one gives the
 text in the table and exit code 1, and no file changes:
 

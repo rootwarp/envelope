@@ -17,7 +17,7 @@ use crate::identity_file::IdentityFile;
 use crate::mac::{self, MacKey};
 
 /// The mode of a new identity file.
-const IDENTITY_MODE: u32 = 0o600;
+pub(crate) const IDENTITY_MODE: u32 = 0o600;
 
 /// One native identity. The identity is a secret: it has no `Clone`, its
 /// `Debug` output shows no key byte, and its scalar is cleared on drop.
@@ -206,18 +206,18 @@ pub fn load(path: &Path) -> Result<Identity, Error> {
 }
 
 /// A function that syncs one open file.
-type SyncFile = fn(&File) -> io::Result<()>;
+pub(crate) type SyncFile = fn(&File) -> io::Result<()>;
 
 /// The seams of [`create`]. The default is production.
-struct Seams {
+pub(crate) struct Seams {
     /// The seams of the transaction.
-    txn: filetxn::Options,
+    pub(crate) txn: filetxn::Options,
     /// If set, the write stops after the bytes are written and before the
     /// sync, with this error.
-    fail_write: Option<Box<dyn Fn() -> Error>>,
+    pub(crate) fail_write: Option<Box<dyn Fn() -> Error>>,
     /// The file sync. The default is [`filetxn::sync_file`], so each test
     /// that keeps it runs the production sync.
-    sync_file: SyncFile,
+    pub(crate) sync_file: SyncFile,
 }
 
 impl Default for Seams {
@@ -239,7 +239,7 @@ fn create_with(path: &Path, seams: Seams) -> Result<Identity, Error> {
 /// The durability sequence of `keygen`: create with `O_EXCL` and mode 0600,
 /// write, sync, close, chmod 0600, and a sync of the directory. A failure
 /// after the create removes the file, so that a retry does not find it.
-fn write_new_0600(path: &Path, data: &[u8], seams: Seams) -> Result<(), Error> {
+pub(crate) fn write_new_0600(path: &Path, data: &[u8], seams: Seams) -> Result<(), Error> {
     let Seams {
         txn,
         fail_write,
@@ -261,7 +261,7 @@ fn write_new_0600(path: &Path, data: &[u8], seams: Seams) -> Result<(), Error> {
     Ok(())
 }
 
-fn write_opened(
+pub(crate) fn write_opened(
     txn: &Txn,
     mut file: File,
     path: &Path,

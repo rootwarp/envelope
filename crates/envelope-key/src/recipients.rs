@@ -138,7 +138,7 @@ fn parse_recipient(s: &[u8]) -> Result<(String, x25519::Recipient), Error> {
 /// Tells if `name` is a plugin name, as `validPluginName` of
 /// `filippo.io/age/plugin` does: not empty, and only ASCII letters, digits
 /// and `+-._`.
-fn valid_plugin_name(name: &str) -> bool {
+pub(crate) fn valid_plugin_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()
@@ -213,4 +213,4 @@ impl RecipientSet {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

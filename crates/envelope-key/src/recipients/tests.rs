@@ -60,7 +60,7 @@ fn polymod(values: &[u8]) -> u32 {
 
 /// The bech32 string of `data` with the human-readable part `hrp`, as the Go
 /// encoder writes it. An uppercase `hrp` gives an uppercase string.
-fn bech32(hrp: &str, data: &[u8]) -> String {
+pub(crate) fn bech32(hrp: &str, data: &[u8]) -> String {
     let lower = hrp.to_ascii_lowercase();
     let mut groups = Vec::new();
     let (mut acc, mut bits) = (0u32, 0u32);

@@ -53,6 +53,28 @@ pub enum Error {
     /// A recipient string is a hybrid `age1pq` recipient. Hybrid keys come in
     /// a later phase of the port.
     HybridKeys,
+    /// The header of an identity bundle is missing, or names a version that
+    /// is not 1. Go `ErrBundleVersion`.
+    BundleVersion,
+    /// An identity bundle has an unknown `# envelope-` field, a field that is
+    /// malformed or given two times, or no key id or pin. Go
+    /// `ErrBundleField`.
+    BundleField,
+    /// An identity bundle is larger than 64 KiB. Go `ErrBundleTooLarge`.
+    BundleTooLarge,
+    /// An identity bundle has no recorded recipient, or a new bundle has no
+    /// recipient to wrap the pin to. Go `ErrBundleNoRecipient`. If `listing`
+    /// is true, the text tells where to get a recipient, as Go
+    /// `errNoRecipient` does.
+    BundleNoRecipient {
+        /// The text tells where to get a recipient.
+        listing: bool,
+    },
+    /// The pin of an identity bundle does not unwrap to a seed of the
+    /// recorded key id. Go `ErrPinCorrupt`. The value is the error of the
+    /// unwrap, if there is one: the text is then `<sentinel>: <error>`, as Go
+    /// `fmt.Errorf("%w: %w")` gives.
+    PinCorrupt(Option<Box<Error>>),
     /// An error of `envelope-crypt` for one identity, unchanged.
     Crypt(envelope_crypt::Error),
     /// The copy of a payload failed. The value is the error of the reader or
@@ -127,6 +149,26 @@ impl Error {
             Error::NoNativeRecipient => b"native identity has no local recipient string".to_vec(),
             Error::BadRecipient(error) => error.render(),
             Error::HybridKeys => b"hybrid keys are not built yet".to_vec(),
+            Error::BundleVersion => b"identity bundle version is not supported".to_vec(),
+            Error::BundleField => b"identity bundle has an unknown or malformed field".to_vec(),
+            Error::BundleTooLarge => b"identity bundle exceeds size limit".to_vec(),
+            Error::BundleNoRecipient { listing } => {
+                let mut text = b"identity bundle requires at least one recipient".to_vec();
+                if *listing {
+                    text.extend_from_slice(
+                        b": get the public recipient from the plugin's own listing",
+                    );
+                }
+                text
+            }
+            Error::PinCorrupt(cause) => {
+                let mut text = b"identity bundle pin is corrupt".to_vec();
+                if let Some(cause) = cause {
+                    text.extend_from_slice(b": ");
+                    text.extend_from_slice(&cause.render());
+                }
+                text
+            }
             Error::Crypt(error) => error.to_string().into_bytes(),
             Error::Io(error) => error.to_string().into_bytes(),
             Error::Joined(errors) => {
@@ -142,8 +184,9 @@ impl Error {
         }
     }
 
-    /// Tells if this error, or a member of a joined error at each depth,
-    /// matches `matches`. This is Go `errors.Is` for the members of a join.
+    /// Tells if this error, a member of a joined error or the cause of a
+    /// corrupt pin, at each depth, matches `matches`. This is Go `errors.Is`
+    /// for the members of a join and for a wrapped cause.
     /// For example, the pipeline finds a wrong identity in a joined error
     /// with `error.any(&|e| matches!(e, Error::Crypt(WrongIdentity)))`.
     pub fn any(&self, matches: &dyn Fn(&Error) -> bool) -> bool {
@@ -152,6 +195,8 @@ impl Error {
         }
         match self {
             Error::Joined(errors) => errors.iter().any(|error| error.any(matches)),
+            // Go `%w: %w` wraps the sentinel and the cause.
+            Error::PinCorrupt(Some(cause)) => cause.any(matches),
             _ => false,
         }
     }
@@ -176,6 +221,7 @@ impl std::error::Error for Error {
             Error::Random(error) => Some(error),
             Error::Crypt(error) => Some(error),
             Error::Io(error) => Some(error),
+            Error::PinCorrupt(Some(cause)) => Some(cause.as_ref()),
             _ => None,
         }
     }

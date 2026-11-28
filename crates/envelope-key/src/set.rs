@@ -113,6 +113,13 @@ impl Set {
         }
     }
 
+    /// The number of entries to the decrypt loop, for a test in another
+    /// module.
+    #[cfg(test)]
+    pub(crate) fn entries(&self) -> usize {
+        self.entries.get()
+    }
+
     /// The identities in decrypt order.
     pub fn identities(&self) -> &[Identity] {
         &self.identities

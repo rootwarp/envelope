@@ -217,10 +217,12 @@ version = "0.2.0-dev"
 name = "envelope-key"
 version = "0.2.0-dev"
 dependencies = [
+ "base64",
  "envelope-age",
  "envelope-crypt",
  "envelope-filetxn",
  "envelope-manifest",
+ "getrandom 0.4.3",
  "hkdf",
  "sha2",
  "zeroize",
