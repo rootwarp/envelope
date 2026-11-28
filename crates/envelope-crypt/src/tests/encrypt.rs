@@ -403,3 +403,100 @@ fn test_sealed_header_is_the_public_two_step_api() {
     let n = encrypt(&mut dst, &b"hello"[..], &[&id.to_recipient()]).expect("encrypt");
     assert_eq!(n, want);
 }
+
+// The two steps of a split: seal, then encrypt into a buffer of the exact
+// ciphertext length. The buffer does not reallocate, the count is the
+// length of the file, and the reader of envelope-age decrypts it.
+#[test]
+fn test_seal_then_encrypt_into_a_buffer_of_the_exact_length() {
+    let id = identity();
+    for len in [0, 1, 65535, 65536, 65537, 131_072, 131_073] {
+        let plain = random_bytes(len);
+        let sealed = seal(&[&id.to_recipient()]).expect("seal");
+        let want = sealed.ciphertext_len(len as u64);
+        let mut buf: Vec<u8> = Vec::with_capacity(usize::try_from(want).expect("fits"));
+        let address = buf.as_ptr().addr();
+        let n = sealed
+            .encrypt_into(&mut buf, plain.as_slice())
+            .expect("encrypt");
+        assert_eq!(n, want, "{len}: the count");
+        assert_eq!(buf.len() as u64, want, "{len}: the length");
+        assert_eq!(buf.as_ptr().addr(), address, "{len}: the buffer moved");
+        assert_eq!(buf.capacity() as u64, want, "{len}: the buffer grew");
+        assert_same_bytes(&decrypt_age(&buf, &id), &plain, &format!("{len}"));
+    }
+}
+
+// A buffer with no capacity grows, and the file is the same file.
+#[test]
+fn test_encrypt_into_grows_a_buffer_with_no_capacity() {
+    let id = identity();
+    let plain = random_bytes(200_000);
+    let sealed = seal(&[&id.to_recipient()]).expect("seal");
+    let want = sealed.ciphertext_len(plain.len() as u64);
+    let mut buf = Vec::new();
+    let n = sealed
+        .encrypt_into(&mut buf, plain.as_slice())
+        .expect("encrypt");
+    assert_eq!((n, buf.len() as u64), (want, want));
+    assert_same_bytes(&decrypt_age(&buf, &id), &plain, "grown");
+}
+
+// The count is the bytes that this call appended: the bytes that were in
+// the buffer before are not in the count, and do not change.
+#[test]
+fn test_encrypt_into_counts_only_the_appended_bytes() {
+    let id = identity();
+    let sealed = seal(&[&id.to_recipient()]).expect("seal");
+    let want = sealed.ciphertext_len(3);
+    let mut buf = b"head".to_vec();
+    let n = sealed.encrypt_into(&mut buf, &b"abc"[..]).expect("encrypt");
+    assert_eq!(n, want);
+    assert_eq!(&buf[..4], b"head");
+    assert_same_bytes(&decrypt_age(&buf[4..], &id), b"abc", "appended");
+}
+
+// The error of the source goes to the caller unchanged, as the Go error of
+// io.Copy does. A cancel stays a cancel, and the buffer holds no valid file.
+#[test]
+fn test_encrypt_into_gives_the_source_error_unchanged() {
+    let id = identity();
+    for len in [0, 100, 70_000] {
+        let plain = random_bytes(len);
+        let src = FailsAfter {
+            bytes: &plain,
+            error: || Canceled.into_io(),
+        };
+        let mut buf = Vec::new();
+        let error = seal(&[&id.to_recipient()])
+            .expect("seal")
+            .encrypt_into(&mut buf, src)
+            .expect_err("the source");
+        let Error::Io(error) = error else {
+            panic!("{len}: {error:?}");
+        };
+        assert!(Canceled::is(&error), "{len}: the cancel is lost: {error:?}");
+        let result = decrypt(&mut Vec::new(), buf.as_slice(), &id).map_err(|e| match e {
+            Error::Io(e) => PayloadError::of(&e),
+            _ => None,
+        });
+        assert_eq!(result, Err(Some(PayloadError::Truncated)), "{len}");
+    }
+}
+
+#[test]
+fn test_seal_gives_the_age_error() {
+    let none: [&dyn Recipient; 0] = [];
+    let error = seal(&none).expect_err("no recipient");
+    assert!(matches!(error, Error::Encrypt(_)), "{error:?}");
+    let x25519 = identity().to_recipient();
+    let pq = Labelled(vec!["postquantum".to_owned()]);
+    let error = seal(&[&x25519, &pq]).expect_err("mixed");
+    assert!(
+        error.to_string().starts_with("incompatible recipients:"),
+        "{error}"
+    );
+    // The Debug output shows no key byte: only the length of the header.
+    let sealed = seal(&[&x25519]).expect("seal");
+    assert!(format!("{sealed:?}").starts_with("Sealed"), "{sealed:?}");
+}

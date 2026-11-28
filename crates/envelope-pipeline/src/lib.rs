@@ -16,11 +16,12 @@
 //! - [`Session::verify`] checks a v1 shard set from one directory and gives
 //!   the report of the Go binary. The Go source is
 //!   `internal/pipeline/verify.go`. It writes no file.
-//! - [`Session::split`] is a stub at this phase. [`validate_kn`] checks the
-//!   shard counts of `split` with the Go rules. The Go source is
+//! - [`Session::split`] encrypts one file and writes a v1 shard set that the
+//!   Go binary restores byte for byte. [`validate_kn`] checks the shard
+//!   counts of `split` with the Go rules. The Go source is
 //!   `internal/pipeline/split.go`.
 //!
-//! A command or a feature of a built command that a later phase adds gives
+//! A feature of a built command that a later phase adds gives
 //! [`Error::NotBuilt`] and exit code 1, before any file changes: `split`,
 //! `recipient`, `restore` and `verify` with a bundle, a hybrid key, a plugin
 //! identity, and `restore` and `verify` from more than one directory.
@@ -30,7 +31,8 @@
 //! `restore` and `verify` hold at most `k` kept shards and `d` reconstructed
 //! shards, where `d` is the number of data shards with no usable copy (I-12,
 //! architecture section 11). They join nothing: the decrypt reads a chain of
-//! the data shards.
+//! the data shards. `split` holds one ciphertext buffer of `k · stripe` bytes
+//! and one parity row.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -48,7 +50,7 @@ mod split;
 mod verify;
 
 pub use error::{Error, Feature};
-pub use split::{SplitOptions, validate_kn};
+pub use split::{SplitOptions, SplitReport, validate_kn};
 pub use verify::{
     PayloadCheck, ShardState, ShardStatus, VerifyOptions, VerifyOutcome, VerifyReport, VerifyResult,
 };
@@ -192,16 +194,33 @@ impl Session {
         }
     }
 
-    /// Encrypts `options.in_path` and writes a shard set to
-    /// `options.out_dir`. The command is a stub at this phase: it touches no
-    /// file and writes no status line. The binary checks `(k, n)` with
-    /// [`validate_kn`] first.
+    /// Encrypts `options.in_path` to the identity of
+    /// `options.identity_path` and writes a v1 shard set to
+    /// `options.out_dir`. The status lines go to `status`: `encrypted <c>
+    /// bytes`, then `wrote <n> shards to <out>`. The steps are in the
+    /// module `split`.
+    ///
+    /// `-out` must be absent or empty. The split makes it with mode 0700,
+    /// writes each shard with `O_EXCL` and mode 0644, and writes
+    /// `manifest.age` last, by rename (I-8). A cancel removes each file that
+    /// the split made.
     ///
     /// # Errors
     ///
-    /// [`Error::NotBuilt`] with [`Feature::Split`] in each case.
-    pub fn split(&self, options: &SplitOptions, status: &mut dyn Write) -> Result<(), Error> {
-        split::split(options, status)
+    /// - [`Error::Erasure`] for a bad `(k, n)`, and [`Error::Canceled`] for
+    ///   a set token, before any file is read.
+    /// - The identity errors, and [`Error::NotBuilt`] with
+    ///   [`Feature::SplitBundle`], [`Feature::HybridKeys`] or
+    ///   [`Feature::PluginIdentities`], before `-out` is touched.
+    /// - [`Error::OutDirNotEmpty`] for an `-out` with an entry.
+    /// - [`Error::CiphertextTooShort`], [`Error::DirSync`], [`Error::Canceled`]
+    ///   and the errors of each file step, each with the Go text.
+    pub fn split(
+        &self,
+        options: &SplitOptions,
+        status: &mut dyn Write,
+    ) -> Result<SplitReport, Error> {
+        split::split(self, options, status)
     }
 
     /// Checks the shard set in `options.in_dirs` and gives its report. The

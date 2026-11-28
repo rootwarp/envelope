@@ -49,7 +49,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
-use envelope_age::{DecryptError, EncryptError, Identity, Recipient, StreamReader};
+use envelope_age::{DecryptError, EncryptError, Identity, Recipient, SealedHeader, StreamReader};
 use zeroize::Zeroizing;
 
 /// The cap of [`decrypt_bytes`]: 1 MiB, for the blob and for the plaintext.
@@ -198,6 +198,55 @@ pub fn encrypt<R: Read, W: Write + ?Sized>(
     copy(&mut src, &mut writer).map_err(Error::Io)?;
     writer.finish().map_err(Error::Close)?;
     Ok(counting.count)
+}
+
+/// The first step of an encrypt into memory: the header, sealed for the
+/// recipients. The ciphertext length is known before the payload starts, so
+/// the caller can size its buffer one time (AD-8). `split` uses the two
+/// steps.
+///
+/// The value holds the payload key. It has no `Clone`, its `Debug` output
+/// shows no key byte, and the key is cleared on drop.
+#[derive(Debug)]
+pub struct Sealed(SealedHeader);
+
+/// Makes a new file key, wraps it for each recipient and seals the header.
+///
+/// # Errors
+///
+/// [`Error::Encrypt`] if the header cannot be sealed for the recipients.
+pub fn seal(recipients: &[&dyn Recipient]) -> Result<Sealed, Error> {
+    envelope_age::seal_header(recipients)
+        .map(Sealed)
+        .map_err(Error::Encrypt)
+}
+
+impl Sealed {
+    /// Gives the length of the file for a plaintext of `plaintext_len`
+    /// bytes. A length that does not fit in a `u64` gives `u64::MAX`.
+    pub fn ciphertext_len(&self, plaintext_len: u64) -> u64 {
+        self.0.ciphertext_len(plaintext_len)
+    }
+
+    /// Appends the age file of the plaintext of `src` to `dst`, and gives
+    /// the count of the bytes that it appended.
+    ///
+    /// The plaintext is read directly into the spare capacity of `dst` and
+    /// each chunk is sealed there. If the capacity is enough for
+    /// [`Sealed::ciphertext_len`], `dst` does not reallocate. Else it grows,
+    /// and each old buffer is cleared before it is released.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] with the error of `src`, unchanged, as Go gives the
+    /// error of `io.Copy`. The last chunk is then not written, so `dst`
+    /// holds no valid file.
+    pub fn encrypt_into<R: Read>(self, dst: &mut Vec<u8>, src: R) -> Result<u64, Error> {
+        let start = dst.len();
+        let writer = self.0.into_writer(&mut *dst).map_err(Error::Io)?;
+        writer.finish_from(src).map_err(Error::Io)?;
+        Ok((dst.len() - start) as u64)
+    }
 }
 
 /// Encrypts `plaintext` in memory to each recipient, for a caller that holds

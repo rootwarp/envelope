@@ -126,8 +126,10 @@ envelope restore -identity identity.txt -in /mnt/a -in /mnt/b -in /mnt/c -out se
 ## Rust port (in progress)
 
 A Rust port of Envelope is in `crates/`. The Go binary above is the binary to
-use. The Rust binary parses the command line with the rules of the Go binary
-and has the same exit codes: 0 (success), 1 (failure) and 2 (usage).
+use. The Rust binary has the round trip of Phase 1: `keygen`, `split`,
+`restore` and `verify`. Each binary reads the v1 shard sets of the other.
+The Rust binary parses the command line with the rules of the Go binary and
+has the same exit codes: 0 (success), 1 (failure) and 2 (usage).
 
 The Rust binary has these commands:
 
@@ -136,7 +138,7 @@ The Rust binary has these commands:
 | `envelope -version` | Prints `envelope 0.2.0-dev` and the version of each primitive crate in `Cargo.lock`. |
 | `envelope help [command]` | Prints help on stdout. `h`, `-h` and `--help` also print help, at the root and after a command. |
 | `envelope keygen -out identity.txt` | Writes one new X25519 identity line with mode 0600 and prints nothing. The file is made with `O_EXCL`, synced, set to mode 0600, and its directory is synced. An existing path gives `identity file already exists` and exit code 1, and the path does not change. |
-| `envelope split -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]` | The command surface only. The flags, the usage line and the help page are those of the Go binary, but the flag `-recipient` is not in the Rust binary yet. A bad `(k, n)` gives the Go text, for example `n must be greater than k`, the usage line and exit code 2, before any file is read or made. A valid command line gives `split is not built yet` and exit code 1, and no file is made. |
+| `envelope split -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]` | Encrypts the file to the identity and writes a v1 shard set that the Go binary restores byte for byte. `-out` must be absent or empty, and is made with mode 0700. Each shard is written with `O_EXCL` and mode 0644, and `manifest.age` appears last, by rename. stderr has the two status lines of the Go binary, and stdout stays empty. A signal removes each file that the split made. The command holds one ciphertext buffer and one parity row in memory, if the input is a regular file. The flag `-recipient` is not in the Rust binary yet. A bad `(k, n)` gives the Go text, the usage line and exit code 2, before any file is read or made. A bundle gives `split with a bundle is not built yet`, a hybrid identity gives `hybrid keys are not built yet`, and a plugin identity gives `plugin identities are not built yet`, each with exit code 1 and no file made. |
 | `envelope restore -identity identity.txt -in shards/ -out secret.bin` | Restores the file of a v1 shard set that the Go binary wrote, from one directory, byte for byte. Lost, short and corrupt shards are reported on stderr with the lines of the Go binary, and any `k` usable shards restore the file. The plaintext goes to `secret.bin.partial` with mode 0600, is synced, and appears at `-out` by rename. On a failure, the `.partial` is removed and `-out` does not change. A leftover `.partial` blocks the restore. A signal stops the restore with `payload: context canceled`, and a second signal stops the process. The command holds at most `k` shards and the reconstructed data shards in memory, and joins nothing. A bundle gives `restore with a bundle is not built yet`, a hybrid identity gives `hybrid keys are not built yet`, a plugin identity gives `plugin identities are not built yet`, and more than one `-in` gives `restore from many directories is not built yet`, each with exit code 1 and no change to a file. |
 | `envelope verify -identity identity.txt -in shards/` | Checks a v1 shard set that the Go binary wrote, from one directory, and prints the report of the Go binary on stdout: the manifest line, one line for each shard (`ok`, `missing` or `corrupt`), the usable line, the payload line and the result. The command reads each shard file, reports each unusable or corrupt shard on stderr with the lines of the Go binary, and decrypts the payload to a sink that keeps no byte. It writes no file. `healthy` and `degraded` give exit code 0. `damaged` and `unrestorable` give exit code 1, the report on stdout and the error on stderr. A cancel prints no report. The memory limit is the limit of `restore`. A bundle gives `verify with a bundle is not built yet`, a hybrid identity gives `hybrid keys are not built yet`, a plugin identity gives `plugin identities are not built yet`, and more than one `-in` gives `verify from many directories is not built yet`, each with exit code 1, no report and no change to a file. |
 | `envelope recipient -identity identity.txt` | Prints the `age1` recipient of a file identity on one line. The file is read one time, with a limit of 16 MiB, and does not change. A bundle gives `recipient with a bundle is not built yet`, a hybrid identity gives `hybrid keys are not built yet`, and a plugin identity gives `plugin identities are not built yet`, each with exit code 1. |
@@ -156,7 +158,7 @@ cargo run -p envelope -- -version
 
 `make ci` runs the Go checks and then the Rust checks. The Rust checks are
 `make rust-build`, `make rust-test`, `make rust-lint`, `make rust-deny` and
-`make rust-interop`. `make rust-interop` runs three stages of
+`make rust-interop`. `make rust-interop` runs five stages of
 `scripts/interop.sh`:
 
 - `identity`: each binary reads the identities of the other and prints the
@@ -179,8 +181,19 @@ cargo run -p envelope -- -version
   `-tags envelope_tamper` has the helper. The exit codes, the reports on
   stdout and the stderr bytes must be equal, and the Rust verify must change
   no file.
+- `age`: the example `age-write` of `envelope-age` writes age files, and
+  `filippo.io/age` decrypts them.
+- `v1`: the demo of the split phase. The release Rust binary makes an
+  identity and a shard set, two parity shards are removed, and each binary
+  restores the file. Then, for each of the ten geometries of
+  `fixtures/geometry`, one binary splits and the other binary verifies and
+  restores, in both directions, with no loss and with `min(k, n - k)` data
+  shards removed. The stage also measures the maximum resident set of the
+  Rust split of 36 MiB at `(3,5)`. The value must be at or below `1 + 1/k +
+  0.5` times the ciphertext length, plus 16 MiB. The measurement needs
+  `python3` and a regular input file.
 
-`make rust-test` also runs the signal tests of `restore` with
+`make rust-test` also runs the signal tests of `restore` and `split` with
 `cargo test -p envelope --features signaltest --test signal`. Do not run the
-workspace tests with the feature `signaltest`: each restore and each verify
-of the other test binaries would wait for a signal.
+workspace tests with the feature `signaltest`: each restore, each verify and
+each split of the other test binaries would wait for a signal.

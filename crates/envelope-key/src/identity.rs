@@ -146,8 +146,13 @@ impl Identity {
     /// [`Error::NoNativeRecipient`] for a native identity with no recipient
     /// string. A later phase adds the plugin case, as in Go.
     pub fn recipient_string(&self) -> Result<String, Error> {
+        Ok(self.x25519_recipient()?.to_string())
+    }
+
+    /// Gives the X25519 recipient of the identity.
+    pub(crate) fn x25519_recipient(&self) -> Result<x25519::Recipient, Error> {
         match &self.key {
-            Key::X25519(x25519) => Ok(x25519.to_recipient().to_string()),
+            Key::X25519(x25519) => Ok(x25519.to_recipient()),
             #[cfg(test)]
             Key::Double(_) => Err(Error::NoNativeRecipient),
         }

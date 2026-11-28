@@ -251,7 +251,7 @@ fn test_not_built_texts() {
             Feature::VerifyManyDirectories,
             "verify from many directories is not built yet",
         ),
-        (Feature::Split, "split is not built yet"),
+        (Feature::SplitBundle, "split with a bundle is not built yet"),
     ] {
         let error = Error::NotBuilt(feature);
         assert_eq!(error.to_string(), want);
@@ -268,7 +268,8 @@ fn test_production_deps_have_no_seam() {
     assert_eq!(
         format!("{deps:?}"),
         "Deps { wrap_dst: false, wrap_ciphertext: false, sync_partial: false, txn: false, at_reconstruct: false, \
-         at_load_shard: false }"
+         at_load_shard: false, inject_ciphertext: false, at_ciphertext: false, before_shard_write: false, \
+         fail_manifest_write: false }"
     );
     let options = deps.txn_options();
     assert!(options.rename.is_none() && options.remove.is_none() && options.sync_dir.is_none());
@@ -276,7 +277,8 @@ fn test_production_deps_have_no_seam() {
         format!("{:?}", session()),
         "Session { cancel: Cancel { flag: false }, deps: Deps { wrap_dst: false, \
          wrap_ciphertext: false, sync_partial: false, \
-         txn: false, at_reconstruct: false, at_load_shard: false } }"
+         txn: false, at_reconstruct: false, at_load_shard: false, inject_ciphertext: false, \
+         at_ciphertext: false, before_shard_write: false, fail_manifest_write: false } }"
     );
 }
 
@@ -497,6 +499,20 @@ pub(crate) mod kit {
         pub(crate) fn remove(&self, index: usize) {
             fs::remove_file(self.shard(index)).expect("remove a shard");
         }
+    }
+
+    /// `len` bytes that do not repeat in a short period, from a fixed seed,
+    /// so a failure is the same in each run.
+    pub(crate) fn opaque(len: usize) -> Vec<u8> {
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state.to_le_bytes()[0]
+            })
+            .collect()
     }
 
     /// The SHA-256 hex of `bytes`, with the digest of `envelope-erasure`.

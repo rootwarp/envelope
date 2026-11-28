@@ -10,7 +10,8 @@ publish.workspace = true
 
 [features]
 # The binary of the signal tests: restore and verify park after their first
-# plaintext write until a signal sets the cancel token. Never a default feature. Only
+# plaintext write, and split parks before the write of shard-01, until a
+# signal sets the cancel token. Never a default feature. Only
 # `cargo test -p envelope --features signaltest --test signal` uses it.
 signaltest = ["envelope-pipeline/signaltest"]
 

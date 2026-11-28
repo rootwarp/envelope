@@ -6,6 +6,7 @@
 #        scripts/interop.sh restore path/to/rust/envelope
 #        scripts/interop.sh verify path/to/rust/envelope
 #        scripts/interop.sh age path/to/age-write
+#        scripts/interop.sh v1 path/to/rust/envelope
 #
 # The script builds the Go binary from this tree as envelope-go and prints
 # its version. The optional argument is the Rust binary. Without a stage,
@@ -63,6 +64,20 @@
 #   3. TestRustWrittenAgeFilesDecrypt in test/ decrypts each file with
 #      filippo.io/age and each identity of its recipients. The identity of no
 #      recipient gets no match.
+#
+# The stage v1 runs the demo of phase P4, both directions of the v1 format
+# and the memory test of split. Give it the release binary:
+#   1. The Rust binary makes an identity, splits a file with -k 3 -n 5
+#      (mode 0700 for -out, 0644 for each file), shard-03 and shard-04 are
+#      removed, and each binary restores the file. cmp compares each file.
+#   2. For each of the ten geometries of fixtures/geometry, the Go binary
+#      splits and the Rust binary verifies and restores, and the Rust binary
+#      splits and the Go binary verifies and restores. Each set is checked
+#      with no loss and with min(k, n - k) data shards removed. Both
+#      binaries give the same split stderr and the same verify report.
+#   3. The maximum resident set of the Rust split of 36 MiB at (3, 5) is at
+#      or below (1 + 1/k + 0.5) times the ciphertext length, plus 16 MiB.
+#      The Go binary restores that set with two data shards removed.
 # The script prints recipients and error texts, never an identity line.
 # Each binary runs with stdin from /dev/null, so no run waits for input.
 #
@@ -86,7 +101,7 @@ absolute() {
 
 stage=
 case "${1:-}" in
-identity | restore | verify | age)
+identity | restore | verify | age | v1)
 	stage=$1
 	shift
 	[ "$#" -eq 1 ] || usage "interop: the stage $stage needs the Rust binary"
@@ -136,6 +151,7 @@ repo=$PWD
 stage_restore=$repo/scripts/interop-restore.sh
 stage_verify=$repo/scripts/interop-verify.sh
 stage_age=$repo/scripts/interop-age.sh
+stage_v1=$repo/scripts/interop-v1.sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/envelope-interop.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 chmod 700 "$work"
@@ -170,6 +186,11 @@ fi
 if [ "$stage" = age ]; then
 	# shellcheck source=scripts/interop-age.sh
 	. "$stage_age"
+	exit 0
+fi
+if [ "$stage" = v1 ]; then
+	# shellcheck source=scripts/interop-v1.sh
+	. "$stage_v1"
 	exit 0
 fi
 

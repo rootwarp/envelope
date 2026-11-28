@@ -1,11 +1,13 @@
-//! The signal tests of `restore`, against the binary of the feature
-//! `signaltest`. The Go sources are `TestSIGINTMidRestore`,
+//! The signal tests of `restore` and `split`, against the binary of the
+//! feature `signaltest`. The Go sources are `TestSIGINTMidRestore`,
 //! `TestSIGTERMMidRestore` and `TestAcceptance_SIGINTMidRestore` of
 //! `cmd/envelope`.
 //!
 //! The binary of the feature parks the restore after its first plaintext
 //! write until the cancel token is set. Thus a signal that the test sends
-//! after the `.partial` file appears always lands in the copy. Run the tests
+//! after the `.partial` file appears always lands in the copy. It parks the
+//! split before the write of `shard-01`, so a signal that the test sends
+//! after `shard-00` appears always lands before a shard write. Run the tests
 //! with:
 //!
 //! ```text
@@ -192,4 +194,72 @@ fn test_second_signal_stops_the_process() {
         "the signal {signal}: {status:?}"
     );
     assert!(!restore.out().exists(), "-out exists");
+}
+
+/// Starts a split of the input of the restore fixture into `split/` with
+/// the identity of the fixture, and waits until `shard-00` exists.
+#[expect(
+    clippy::disallowed_types,
+    reason = "a signal test runs the built binary"
+)]
+fn start_parked_split(restore: &Restore) -> Child {
+    let root = restore.dir.root();
+    fs::write(root.join("secret.bin"), vec![0x5a; 300_000]).expect("write the input");
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_envelope"))
+        .arg("split")
+        .arg("-identity")
+        .arg(root.join("id.txt"))
+        .arg("-in")
+        .arg(root.join("secret.bin"))
+        .arg("-out")
+        .arg(root.join("split"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the binary");
+    let first = root.join("split").join("shard-00");
+    let start = Instant::now();
+    while !first.exists() {
+        if let Some(status) = child.try_wait().expect("wait") {
+            panic!("the process stopped before shard-00 appeared: {status:?}");
+        }
+        if start.elapsed() > DEADLINE {
+            let _ = child.kill();
+            panic!("no shard-00 after {DEADLINE:?}");
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    child
+}
+
+/// A signal before a shard write fails the split with "context canceled"
+/// and exit code 1. The split removes each shard that it wrote, and leaves
+/// the empty -out with mode 0700, as the Go cancel does.
+fn signal_before_a_shard_write(name: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let restore = Restore::new();
+    let child = start_parked_split(&restore);
+    kill(&child, name);
+    let (status, stderr) = wait(child);
+    assert_eq!(status.code(), Some(1), "{name}: {status:?} {stderr}");
+    assert_eq!(stderr, "context canceled\n", "{name}");
+    let out = restore.dir.root().join("split");
+    let left: Vec<_> = fs::read_dir(&out)
+        .expect("read -out")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert!(left.is_empty(), "{name}: the split left {left:?}");
+    let mode = fs::metadata(&out).expect("stat").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700, "{name}");
+}
+
+#[test]
+fn test_sigint_before_a_shard_write_leaves_no_shard() {
+    signal_before_a_shard_write("INT");
+}
+
+#[test]
+fn test_sigterm_before_a_shard_write_leaves_no_shard() {
+    signal_before_a_shard_write("TERM");
 }

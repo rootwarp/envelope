@@ -125,7 +125,7 @@ fn test_subprocess_streams_match_run() {
             ],
         ),
         (
-            "split stub",
+            "split of absent paths",
             &[
                 "split",
                 "-identity",

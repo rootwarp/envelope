@@ -59,26 +59,38 @@ The phase that adds the bundles adds the flag and removes this section.
 ## The close of a file
 
 The Go binary checks the error of `close` after it syncs a new identity
-file, and after it syncs the `.partial` file of `restore`. The Go text of
-that failure is `close <path>: <error>`. The Rust standard library gives no
+file, after it syncs the `.partial` file of `restore`, and after it syncs
+each shard and `manifest.age.tmp` of `split`. The Go text of that failure
+is `close <path>: <error>`. The Rust standard library gives no
 error of `close`, so the Rust binary never gives this text. The Rust binary
 closes each file only after a successful sync, so the data is on the disk
 before the close.
 
+## Out of memory in split
+
+The Go binary and the Rust binary hold the ciphertext of `split` in memory.
+If the system refuses memory, the Go runtime prints `fatal error: out of
+memory` and the Go binary stops with exit code 2. The Rust binary stops
+with the signal SIGABRT (exit code 134 in a shell) and prints `memory
+allocation of <n> bytes failed`. Neither binary removes the files that it
+made before the stop. If the memory runs out in the encrypt, `-out` stays
+as an empty directory with mode 0700 in both binaries.
+
 ## Features of a later phase of the port
 
-The Rust binary refuses some inputs with the text of a command or a feature
-that is not built yet. The Go binary has the command or the feature, so its
-result is different. Each row gives the exit code and the file effect of
-each binary. The Rust binary gives exit code 1 and changes no file in each
-row. A later phase of the port builds each command and each feature and
-removes its row.
+The Rust binary refuses some inputs with the text of a feature that is not
+built yet. The Go binary has the feature, so its result is different. Each
+row gives the exit code and the file effect of each binary. The Rust binary
+gives exit code 1 and changes no file in each row. A later phase of the port
+builds each feature and removes its row.
 
 | Input | Go binary | Rust binary |
 |---|---|---|
-| `split -identity id.txt -in secret.bin -out shards/`: a valid command line with a valid `(k, n)` | writes the shard set to `-out`, prints `encrypted <n> bytes` and `wrote <n> shards to <out>` on stderr, exit code 0 | `split is not built yet`, exit code 1, no file changes |
-| `restore` with `fixtures/malformed/identity-plugin-malformed` (a plugin identity line with a bad checksum) | `identity file is invalid`, exit code 1, no file changes | `plugin identities are not built yet`, exit code 1, no file changes |
-| `restore` with `fixtures/malformed/identity-hybrid-corrupt` (a hybrid identity line with a bad checksum) | `identity file is invalid`, exit code 1, no file changes | `hybrid keys are not built yet`, exit code 1, no file changes |
+| `split` with an identity bundle, for example `fixtures/v2-hybrid/bundle.txt` | writes a v2 shard set to the recorded recipients, exit code 0 | `split with a bundle is not built yet`, exit code 1, no file changes |
+| `split` with a hybrid identity, for example `fixtures/v2-hybrid/pq.identity.txt` | `identity is not an X25519 identity`, exit code 1, no file changes | `hybrid keys are not built yet`, exit code 1, no file changes |
+| `restore` and `split` with `fixtures/malformed/identity-plugin-malformed` (a plugin identity line with a bad checksum) | `identity file is invalid`, exit code 1, no file changes | `plugin identities are not built yet`, exit code 1, no file changes |
+| `split` with a valid plugin identity line, for example the `AGE-PLUGIN-` line of `fixtures/v2-plugin-and-native/bundle.txt` alone in a file | `identity file is invalid`, exit code 1, no file changes | `plugin identities are not built yet`, exit code 1, no file changes |
+| `restore` and `split` with `fixtures/malformed/identity-hybrid-corrupt` (a hybrid identity line with a bad checksum) | `identity file is invalid`, exit code 1, no file changes | `hybrid keys are not built yet`, exit code 1, no file changes |
 | `restore -in d -in ./d`: two names of one directory | removes the duplicate name, restores from `d`, exit code 0, and writes `-out` | `restore from many directories is not built yet`, exit code 1, no file changes |
 | `verify` with `fixtures/malformed/identity-plugin-malformed` | `identity file is invalid`, exit code 1, no report, no file changes | `plugin identities are not built yet`, exit code 1, no report, no file changes |
 | `verify` with `fixtures/malformed/identity-hybrid-corrupt` | `identity file is invalid`, exit code 1, no report, no file changes | `hybrid keys are not built yet`, exit code 1, no report, no file changes |

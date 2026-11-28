@@ -11,6 +11,9 @@
 //!   [`IdentityFile::single`] parses exactly one X25519 identity. [`load`]
 //!   does the two steps.
 //! - [`Identity::recipient_string`] gives the `age1` recipient.
+//!   [`RecipientSet::from_identity`] gives the recipient set of a v1 split.
+//!   [`RecipientSet::seal`] seals the header of the payload, and
+//!   [`RecipientSet::encrypt_bytes`] encrypts the manifest body.
 //! - [`Set::load`] reads the X25519 identities of each `-identity` path, in
 //!   path order. [`Set::decrypt_bytes`] and [`Set::decrypt_to`] call
 //!   `envelope_age::decrypt` one time for each identity (AD-3, ADR-0015),
@@ -39,10 +42,12 @@ mod error;
 mod identity;
 mod identity_file;
 mod mac;
+mod recipients;
 mod set;
 
 pub use error::Error;
 pub use identity::{Identity, create, load};
 pub use identity_file::{IDENTITY_FILE_MAX_BYTES, IdentityFile, LineKind};
 pub use mac::{MAC_KEY_LEN, MacKey};
+pub use recipients::RecipientSet;
 pub use set::{ManifestKeys, Set};

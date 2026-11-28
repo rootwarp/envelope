@@ -46,7 +46,7 @@ pub(crate) fn load_set(paths: &[PathBuf], cancel: &Cancel, bundle: Feature) -> R
 
 /// Gives [`Error::NotBuilt`] for a bundle (`bundle`), a hybrid line and a
 /// plugin line.
-fn refuse_later_features(file: &IdentityFile, bundle: Feature) -> Result<(), Error> {
+pub(crate) fn refuse_later_features(file: &IdentityFile, bundle: Feature) -> Result<(), Error> {
     if file.is_bundle() {
         return Err(Error::NotBuilt(bundle));
     }

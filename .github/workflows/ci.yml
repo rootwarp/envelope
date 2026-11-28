@@ -125,6 +125,12 @@ jobs:
           cargo build -p envelope-age --example age-write --locked --target ${{ matrix.target }}
           scripts/interop.sh age target/${{ matrix.target }}/examples/age-write
 
+      # The demo of P4, both directions of the v1 format for each geometry,
+      # and the memory test of split. The release binary of the restore
+      # step runs.
+      - name: Interop (split demo, v1 both directions and memory test of P4)
+        run: scripts/interop.sh v1 target/${{ matrix.target }}/release/envelope
+
       - name: cargo deny
         if: runner.os == 'Linux'
         run: |

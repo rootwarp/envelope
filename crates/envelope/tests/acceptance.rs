@@ -1353,8 +1353,7 @@ fn test_verify_report_to_a_closed_stdout_stops_with_sigpipe() {
 //     envelope-go restore -identity id.txt -in shards/ -out go.bin
 //     cmp secret.bin go.bin
 //
-// The tests are ignored with the phase name until the pipeline of split
-// exists. Each expected stderr is the stderr of the Go binary of this tree
+// Each expected stderr is the stderr of the Go binary of this tree
 // for the same command line and an input of the same length. Each run has
 // stdin from /dev/null, so no run waits for input.
 
@@ -1522,7 +1521,6 @@ impl SplitDir {
 // set. Two parity shards are deleted. The Rust binary and the Go binary each
 // restore the input byte for byte.
 #[test]
-#[ignore = "P4"]
 fn test_split_phase_demo() {
     let dir = SplitDir::new(1237);
     let out = dir.split("shards/", &["-k", "3", "-n", "5"]);
@@ -1584,7 +1582,6 @@ fn readme_round_trip() -> Vec<String> {
 // command that the test does not know fails the test, so the README and the
 // test cannot drift apart.
 #[test]
-#[ignore = "P4"]
 fn test_split_readme_round_trip() {
     let scratch = ScratchDir::new("envelope-acceptance-readme");
     let demo = scratch.root().to_str().expect("a UTF-8 path").to_owned();
@@ -1649,7 +1646,6 @@ fn test_split_readme_round_trip() {
 // an -out with a file in it gives the Go text and exit code 1, and the file
 // and the directory do not change.
 #[test]
-#[ignore = "P4"]
 fn test_split_refuses_an_out_that_is_not_empty() {
     let dir = SplitDir::new(32);
     let shards = dir.root().join("shards");
@@ -1669,7 +1665,6 @@ fn test_split_refuses_an_out_that_is_not_empty() {
 // An input that is shorter than k bytes: the age ciphertext is longer than
 // k, so the split works and the set restores the two bytes.
 #[test]
-#[ignore = "P4"]
 fn test_split_of_a_file_shorter_than_k_bytes() {
     let dir = SplitDir::new(2);
     let out = dir.split("shards", &["-k", "3", "-n", "5"]);
@@ -1689,7 +1684,6 @@ fn test_split_of_a_file_shorter_than_k_bytes() {
 // the ciphertext of an empty input is 200 bytes, so -k 201 gives the Go text
 // with the two numbers and exit code 1. No shard is written.
 #[test]
-#[ignore = "P4"]
 fn test_split_of_a_ciphertext_shorter_than_k_gives_the_go_text() {
     let dir = SplitDir::new(0);
     let out = dir.split("shards", &["-k", "201", "-n", "202"]);
@@ -1712,7 +1706,6 @@ fn test_split_of_a_ciphertext_shorter_than_k_gives_the_go_text() {
 // step: two status lines on stderr, the ciphertext length and the shard
 // count with -out as given.
 #[test]
-#[ignore = "P4"]
 fn test_split_writes_two_status_lines_on_stderr() {
     let dir = SplitDir::new(32);
     let out = dir.split("shards", &[]);
@@ -1730,7 +1723,6 @@ fn test_split_writes_two_status_lines_on_stderr() {
 
 // split prints nothing on stdout: not on a success, and not on a failure.
 #[test]
-#[ignore = "P4"]
 fn test_split_writes_nothing_on_stdout() {
     let dir = SplitDir::new(32);
     let runs = [
@@ -1744,5 +1736,192 @@ fn test_split_writes_nothing_on_stdout() {
     for out in &runs {
         assert!(out.stdout.is_empty(), "split printed on stdout: {out:?}");
         assert!(!out.stderr.is_empty(), "split printed nothing on stderr");
+    }
+}
+
+// The input is a pipe, so its size is not known: the ciphertext buffer
+// grows, and the split still works (architecture section 11). The Go binary
+// restores the set.
+#[test]
+#[expect(
+    clippy::disallowed_types,
+    reason = "an acceptance test runs the built binary"
+)]
+fn test_split_of_a_pipe() {
+    use std::io::Write;
+    let dir = SplitDir::new(0);
+    let input = opaque(300_000);
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_envelope"))
+        .args([
+            "split",
+            "-identity",
+            "id.txt",
+            "-in",
+            "/dev/stdin",
+            "-out",
+            "shards",
+        ])
+        .current_dir(dir.root())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("start the binary");
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    // A binary that stops early closes the pipe. The write error is then
+    // not the failure of the test: the exit code of the binary is.
+    let writer = {
+        let input = input.clone();
+        std::thread::spawn(move || stdin.write_all(&input).is_ok())
+    };
+    let out = child.wait_with_output().expect("wait");
+    assert_no_identity_text(&out);
+    assert_success(&out, &split_status(300_264, 5, b"shards"), "split");
+    assert!(writer.join().expect("the writer"), "the pipe write failed");
+    let out = go_in(dir.root(), &SplitDir::restore_args("shards", "go.bin"));
+    assert_success(&out, b"restored 300000 bytes to go.bin\n", "go restore");
+    assert!(
+        fs::read(dir.root().join("go.bin")).expect("read") == input,
+        "the restored file differs"
+    );
+}
+
+// The two binaries give the same stderr bytes and the same exit code for a
+// split, for the same input length and the same -out name, on a success and
+// on each refusal.
+#[test]
+fn test_split_stderr_equals_the_go_stderr() {
+    let rust = SplitDir::new(4096);
+    let go = ScratchDir::new("envelope-acceptance-split-go");
+    fs::copy(rust.root().join("id.txt"), go.root().join("id.txt")).expect("copy");
+    fs::copy(rust.root().join("secret.bin"), go.root().join("secret.bin")).expect("copy");
+    for dir in [rust.root(), go.root()] {
+        fs::create_dir(dir.join("full")).expect("mkdir");
+        fs::write(dir.join("full/occupant"), b"x").expect("write");
+        fs::write(dir.join("file"), b"x").expect("write");
+        fs::create_dir(dir.join("dir")).expect("mkdir");
+    }
+    let base = ["split", "-identity", "id.txt", "-in", "secret.bin", "-out"];
+    let cases: &[&[&str]] = &[
+        &["shards"],
+        &["./nested/a/b/", "-k", "4", "-n", "6"],
+        &["full"],
+        &["file"],
+        &["file/sub"],
+        &["short", "-k", "255", "-n", "256"],
+        &["absent-in", "-in", "absent.bin"],
+        &["dir-in", "-in", "dir"],
+        &["absent-id", "-identity", "absent.txt"],
+        &["dir-id", "-identity", "dir"],
+    ];
+    for case in cases {
+        let args: Vec<&str> = base.iter().chain(case.iter()).copied().collect();
+        let (got, want) = (rust_in(rust.root(), &args), go_in(go.root(), &args));
+        let name = case.join(" ");
+        assert_eq!(got.status.code(), want.status.code(), "{name}: {got:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&got.stderr),
+            String::from_utf8_lossy(&want.stderr),
+            "{name}"
+        );
+        assert!(got.stdout.is_empty() && want.stdout.is_empty(), "{name}");
+        let out = case[0];
+        let (rust_out, go_out) = (rust.root().join(out), go.root().join(out));
+        assert_eq!(rust_out.is_dir(), go_out.is_dir(), "{name}");
+        if go_out.is_dir() {
+            assert_eq!(names(&rust_out), names(&go_out), "{name}");
+            assert_eq!(mode(&rust_out), mode(&go_out), "{name}");
+        }
+    }
+}
+
+// The features of a later phase: a bundle, a hybrid identity and a plugin
+// identity give their texts and exit code 1 before -out is made.
+#[test]
+fn test_split_features_of_a_later_phase_make_no_file() {
+    let dir = SplitDir::new(32);
+    let line = fs::read_to_string(dir.root().join("id.txt")).expect("read");
+    fs::write(
+        dir.root().join("bundle.txt"),
+        format!("# envelope-bundle: v1\n{line}"),
+    )
+    .expect("write");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    for (identity, want) in [
+        (
+            dir.root().join("bundle.txt"),
+            "split with a bundle is not built yet",
+        ),
+        (
+            fixtures.join("v2-hybrid/bundle.txt"),
+            "split with a bundle is not built yet",
+        ),
+        (
+            fixtures.join("v2-hybrid/pq.identity.txt"),
+            "hybrid keys are not built yet",
+        ),
+        (
+            fixtures.join("malformed/identity-plugin-malformed/id.txt"),
+            "plugin identities are not built yet",
+        ),
+    ] {
+        let identity = identity.to_str().expect("UTF-8");
+        let out = rust_in(
+            dir.root(),
+            &[
+                "split",
+                "-identity",
+                identity,
+                "-in",
+                "secret.bin",
+                "-out",
+                "shards",
+            ],
+        );
+        assert_eq!(out.status.code(), Some(1), "{identity}: {out:?}");
+        assert!(out.stdout.is_empty(), "{identity}");
+        assert_stderr(&out, format!("{want}\n").as_bytes(), identity);
+        assert!(
+            !dir.root().join("shards").exists(),
+            "{identity}: -out was made"
+        );
+    }
+}
+
+// Under umask 077 the modes are still 0700 for -out and 0644 for each shard
+// and for manifest.age: the split sets each mode with chmod, as Go does.
+#[test]
+#[expect(
+    clippy::disallowed_types,
+    reason = "an acceptance test runs the built binary in a shell"
+)]
+fn test_split_modes_under_umask_077() {
+    let dir = SplitDir::new(5000);
+    let out = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"umask 077 && exec "$0" "$@""#,
+            env!("CARGO_BIN_EXE_envelope"),
+            "split",
+            "-identity",
+            "id.txt",
+            "-in",
+            "secret.bin",
+            "-out",
+            "shards",
+        ])
+        .current_dir(dir.root())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run the shell");
+    assert_no_identity_text(&out);
+    assert_success(&out, &split_status(5200, 5, b"shards"), "split");
+    let shards = dir.root().join("shards");
+    assert_eq!(mode(&shards), 0o700, "the mode of -out");
+    let mut want: Vec<String> = (0..5).map(shard_name).collect();
+    want.insert(0, "manifest.age".to_owned());
+    assert_eq!(names(&shards), want);
+    for name in &want {
+        assert_eq!(mode(&shards.join(name)), 0o644, "the mode of {name}");
     }
 }

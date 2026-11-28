@@ -27,8 +27,9 @@ pub enum Feature {
     VerifyBundle,
     /// `verify` from more than one `-in` directory.
     VerifyManyDirectories,
-    /// The command `split`.
-    Split,
+    /// `split` with an identity bundle: manifest v2 and bundles come in a
+    /// later phase.
+    SplitBundle,
 }
 
 impl Feature {
@@ -42,7 +43,7 @@ impl Feature {
             Feature::RestoreManyDirectories => "restore from many directories is not built yet",
             Feature::VerifyBundle => "verify with a bundle is not built yet",
             Feature::VerifyManyDirectories => "verify from many directories is not built yet",
-            Feature::Split => "split is not built yet",
+            Feature::SplitBundle => "split with a bundle is not built yet",
         }
     }
 }
@@ -124,6 +125,27 @@ pub enum Error {
         /// The error of the rename.
         error: envelope_filetxn::Error,
     },
+    /// The `-out` directory of `split` has an entry. Go `ErrOutDirNotEmpty`
+    /// with the directory as the operator gave it.
+    OutDirNotEmpty(PathBuf),
+    /// The ciphertext is shorter than `k` bytes, so a shard would be empty.
+    /// The text names the two numbers, as in Go.
+    CiphertextTooShort {
+        /// The length of the ciphertext.
+        len: u64,
+        /// The number of data shards.
+        k: usize,
+    },
+    /// The encrypt of the input failed. The text is the error of
+    /// `envelope-crypt`, unchanged, as in Go.
+    Encrypt(envelope_crypt::Error),
+    /// The seal of the manifest failed. The text is the error of
+    /// `envelope_manifest::seal`, unchanged, as in Go.
+    Seal(envelope_manifest::Error),
+    /// A step of a file transaction failed: for example the rename of
+    /// `manifest.age.tmp` or the sync of a parent directory. The text is the
+    /// Go text of the step.
+    Txn(envelope_filetxn::Error),
     /// A command failed, and the removal of its own files also failed. The
     /// text has one line for each error, as Go `errors.Join` gives.
     Abort {
@@ -201,6 +223,13 @@ impl Error {
             Error::Abort { error, abort } => {
                 [error.render().as_slice(), b"\n", &abort.render()].concat()
             }
+            Error::OutDirNotEmpty(out) => with_path(b"output directory is not empty", out),
+            Error::CiphertextTooShort { len, k } => {
+                format!("ciphertext is {len} bytes, shorter than k={k}").into_bytes()
+            }
+            Error::Encrypt(error) => error.to_string().into_bytes(),
+            Error::Seal(error) => manifest_text(error),
+            Error::Txn(error) => error.render(),
         }
     }
 }
@@ -221,7 +250,11 @@ impl std::error::Error for Error {
             Error::Manifest { error, .. } => Some(error),
             Error::Erasure(error) => Some(error),
             Error::Payload(error) | Error::Abort { error, .. } => Some(error.as_ref()),
-            Error::DirSync { error, .. } | Error::Rename { error, .. } => Some(error),
+            Error::DirSync { error, .. } | Error::Rename { error, .. } | Error::Txn(error) => {
+                Some(error)
+            }
+            Error::Encrypt(error) => Some(error),
+            Error::Seal(error) => Some(error),
             Error::NotBuilt(_)
             | Error::NoInDirectory
             | Error::PartialExists(_)
@@ -230,7 +263,9 @@ impl std::error::Error for Error {
             | Error::ManifestTooLarge(_)
             | Error::StaleManifest { .. }
             | Error::Canceled
-            | Error::Damaged => None,
+            | Error::Damaged
+            | Error::OutDirNotEmpty(_)
+            | Error::CiphertextTooShort { .. } => None,
         }
     }
 }

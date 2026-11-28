@@ -753,9 +753,10 @@ A failed restore never leaves a partial output file behind.
 ## Rust binary (in progress)
 
 A Rust port of Envelope is in `crates/`. Use the Go binary for your data
-until the port is complete. The Rust binary reads each v1 shard set that the Go
-binary writes, and it has the same exit codes: 0 (success), 1 (failure) and
-2 (usage).
+until the port is complete. The Rust binary has the round trip of Phase 1:
+it writes v1 shard sets that the Go binary restores, and it reads each v1
+shard set that the Go binary writes. It has the same exit codes: 0
+(success), 1 (failure) and 2 (usage).
 
 The Rust binary has these commands:
 
@@ -764,10 +765,11 @@ The Rust binary has these commands:
 - `recipient -identity identity.txt` prints the `age1` recipient of a file
   identity.
 - `split -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]`
-  has its flags, its help page and the usage errors of the Go binary, but
-  not the flag `-recipient`. A bad `(k, n)` gives exit code 2 before any file
-  is read or made. The split itself is not built yet: a valid command line
-  gives `split is not built yet` and exit code 1, and no file is made.
+  encrypts the file to the identity and writes a v1 shard set. The files,
+  the modes, the status lines and the error texts are those of
+  [Split a file](#2-split-a-file). The flag `-recipient` is not in the Rust
+  binary yet. A bad `(k, n)` gives exit code 2 before any file is read or
+  made.
 - `restore -identity identity.txt -in shards/ -out secret.bin` restores a v1
   shard set from one directory. The stderr lines, the error texts and the
   `.partial` rules are those of [Restore](#3-restore).
@@ -789,6 +791,7 @@ text in the table and exit code 1, and no file changes:
 | `verify` with more than one `-in` | `verify from many directories is not built yet` |
 | `verify` with an identity bundle | `verify with a bundle is not built yet` |
 | `recipient` with an identity bundle | `recipient with a bundle is not built yet` |
+| `split` with an identity bundle | `split with a bundle is not built yet` |
 | A hybrid identity | `hybrid keys are not built yet` |
 | A plugin identity | `plugin identities are not built yet` |
 
@@ -807,3 +810,21 @@ At the default 3-of-5 with a 36 MiB file, the release binary measured
 for each command. The test limit is 2.17 × C. `scripts/interop.sh restore`
 measures these values. The input must be a regular file, as for the Go
 binary.
+
+### Memory of the Rust split
+
+The Rust `split` holds one ciphertext buffer of `k` stripes and one parity
+row of one stripe. It sizes the buffer one time, from the length of the
+age header and the size of the input file:
+
+- split ≤ (1 + 1/k) × C + 16 MiB, by design
+- the test limit is (1 + 1/k + 0.5) × C + 16 MiB
+
+At the default 3-of-5 with a 36 MiB file, the release binary measured
+1.40 × C. The test limit is 1.83 × C. `scripts/interop.sh v1` measures this
+value.
+
+The memory ceiling needs a regular input file. For a pipe or a device, for
+example `-in /dev/stdin`, the size is not known before the read. The buffer
+then grows as the ciphertext comes, and the peak can be about 3 × C. The
+split still works, but the ceiling above does not apply.

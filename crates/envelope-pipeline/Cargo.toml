@@ -10,8 +10,9 @@ publish.workspace = true
 
 [features]
 # The signal test binary: restore and verify park after their first
-# plaintext write until the cancel token is set. Never a default feature. The workspace
-# tests never run with it.
+# plaintext write, and split parks before the write of shard-01, until the
+# cancel token is set. Never a default feature. The workspace tests never
+# run with it.
 signaltest = []
 
 [dependencies]

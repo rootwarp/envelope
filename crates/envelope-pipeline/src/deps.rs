@@ -4,8 +4,9 @@
 //! The default is production. A test of this crate replaces a field. The
 //! feature `signaltest` replaces the default of `wrap_dst` with a writer that
 //! parks after the first plaintext write until the token is set
-//! (architecture section 9.1). The feature is never a default feature, and
-//! the workspace tests never run with it.
+//! (architecture section 9.1). It also parks `split` before the write of
+//! shard 1. The feature is never a default feature, and the workspace tests
+//! never run with it.
 
 use std::fmt;
 use std::fs::File;
@@ -33,6 +34,21 @@ pub(crate) type AtReconstruct = Box<dyn Fn(&[Option<Vec<u8>>])>;
 /// Runs at the start of each shard open, with the path.
 pub(crate) type AtLoadShard = Box<dyn Fn(&std::path::Path)>;
 
+/// Gives the ciphertext of `split` in place of the encrypt of the input.
+pub(crate) type InjectCiphertext = Box<dyn Fn() -> Vec<u8>>;
+
+/// Sees the padded ciphertext buffer of `split` before the first shard
+/// write.
+pub(crate) type AtCiphertext = Box<dyn Fn(&Vec<u8>)>;
+
+/// Runs immediately before the cancel check of each shard write of `split`,
+/// with the index of the shard.
+pub(crate) type BeforeShardWrite = Box<dyn Fn(usize, &Cancel)>;
+
+/// Runs after the shards and the directory sync of `split`, before
+/// `manifest.age.tmp` is made. An error stops the split there.
+pub(crate) type FailManifestWrite = Box<dyn Fn() -> Result<(), crate::Error>>;
+
 /// The seams of one run. Each `None` is production.
 #[derive(Default)]
 pub(crate) struct Deps {
@@ -51,10 +67,35 @@ pub(crate) struct Deps {
     pub(crate) at_reconstruct: Option<AtReconstruct>,
     /// Runs at the start of each shard open.
     pub(crate) at_load_shard: Option<AtLoadShard>,
+    /// Replaces the encrypt of `split`. Tests inject the ciphertext of a Go
+    /// fixture. `None` encrypts the input.
+    pub(crate) inject_ciphertext: Option<InjectCiphertext>,
+    /// Sees the padded ciphertext buffer of `split`.
+    pub(crate) at_ciphertext: Option<AtCiphertext>,
+    /// Runs before the cancel check of each shard write of `split`. Tests
+    /// cancel there.
+    pub(crate) before_shard_write: Option<BeforeShardWrite>,
+    /// Runs before `manifest.age.tmp` is made. Tests make a failure or a
+    /// cancel in the window between the shards and the manifest.
+    pub(crate) fail_manifest_write: Option<FailManifestWrite>,
     /// Makes the selection keep each usable copy, as the Go selection does.
     /// A test compares the two passes.
     #[cfg(test)]
     pub(crate) keep_every_shard: bool,
+    /// Runs in `split` after `manifest.age.tmp` is written and synced, and
+    /// before the commit. A test cancels there.
+    #[cfg(test)]
+    pub(crate) after_manifest_tmp: Option<Box<dyn Fn()>>,
+    /// Replaces the capacity that `split` reserves for its ciphertext
+    /// buffer. A test gives a capacity that cannot be reserved.
+    #[cfg(test)]
+    pub(crate) reserve_capacity: Option<usize>,
+    /// The number of parity row buffers that `split` allocated.
+    #[cfg(test)]
+    pub(crate) parity_rows: std::cell::Cell<usize>,
+    /// The number of identity file reads of `split`.
+    #[cfg(test)]
+    pub(crate) identity_reads: std::cell::Cell<usize>,
 }
 
 impl fmt::Debug for Deps {
@@ -66,6 +107,10 @@ impl fmt::Debug for Deps {
             .field("txn", &self.txn.is_some())
             .field("at_reconstruct", &self.at_reconstruct.is_some())
             .field("at_load_shard", &self.at_load_shard.is_some())
+            .field("inject_ciphertext", &self.inject_ciphertext.is_some())
+            .field("at_ciphertext", &self.at_ciphertext.is_some())
+            .field("before_shard_write", &self.before_shard_write.is_some())
+            .field("fail_manifest_write", &self.fail_manifest_write.is_some())
             .finish()
     }
 }
@@ -73,7 +118,7 @@ impl fmt::Debug for Deps {
 impl Deps {
     /// The seams of the binary. Production has no seam. The feature
     /// `signaltest` parks `restore` and `verify` after their first
-    /// plaintext write.
+    /// plaintext write, and `split` before the write of its second shard.
     pub(crate) fn production() -> Deps {
         #[cfg(feature = "signaltest")]
         {
@@ -81,6 +126,7 @@ impl Deps {
                 wrap_dst: Some(Box::new(|file, cancel| {
                     Box::new(signaltest::HoldAfterFirstWrite::new(file, cancel.clone()))
                 })),
+                before_shard_write: Some(Box::new(signaltest::hold_before_second_shard)),
                 ..Deps::default()
             }
         }
@@ -131,6 +177,17 @@ mod signaltest {
                 inner,
                 cancel,
                 wrote: false,
+            }
+        }
+    }
+
+    /// Parks `split` before the write of shard 1 until the token is set.
+    /// Thus a signal that the test sends after `shard-00` appears always
+    /// lands before a shard write.
+    pub(super) fn hold_before_second_shard(index: usize, cancel: &Cancel) {
+        if index == 1 {
+            while !cancel.is_set() {
+                thread::sleep(POLL);
             }
         }
     }

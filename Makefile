@@ -55,8 +55,8 @@ rust-build:
 	CC=false CXX=false cargo build --workspace --locked
 
 # The signal tests need the binary of the feature signaltest. Never run the
-# workspace tests with the feature: each in-process restore and verify
-# would park.
+# workspace tests with the feature: each in-process restore, verify and
+# split would park.
 rust-test:
 	cargo test --workspace --locked
 	cargo test -p envelope --locked --features signaltest --test signal
@@ -80,7 +80,10 @@ rust-deny:
 # restore and verify measures the release binary. The demo of phase P3: the
 # Rust binary verifies, and both binaries give the same report for each v1
 # fixture set. The stage age: the example age-write of envelope-age writes
-# age files, and filippo.io/age decrypts them.
+# age files, and filippo.io/age decrypts them. The demo of phase P4: the
+# Rust binary splits, each binary restores, the v1 format works in both
+# directions for each geometry, and the memory test of split measures the
+# release binary.
 rust-interop:
 	cargo build -p envelope --locked
 	scripts/interop.sh identity target/debug/envelope
@@ -89,6 +92,7 @@ rust-interop:
 	scripts/interop.sh verify target/release/envelope
 	cargo build -p envelope-age --example age-write --locked
 	scripts/interop.sh age target/debug/examples/age-write
+	scripts/interop.sh v1 target/release/envelope
 
 fmt:
 	gofmt -w .

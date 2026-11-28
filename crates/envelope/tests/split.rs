@@ -1,5 +1,6 @@
 //! The command surface of `split` in the production table: the usage
-//! errors, the rules of `(k, n)`, the help pages and the stub.
+//! errors, the rules of `(k, n)`, the help pages, and the call of the
+//! pipeline.
 //!
 //! The tests call `run` in the process. Each expected text is the text of the
 //! Go binary of this tree, except the layout changes of the help pages and
@@ -29,9 +30,6 @@ const USAGE_MARK: &str = "MARKERxyzzy";
 
 const USAGE_SPLIT: &str =
     "envelope split   -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]";
-
-/// The text of the stub.
-const NOT_BUILT: &str = "split is not built yet";
 
 /// The usage text of the production table at this phase.
 const PRODUCTION_USAGE: &str = "\
@@ -109,16 +107,30 @@ impl Outcome {
         );
     }
 
-    /// Asserts the stub: exit code 1, nothing on stdout and exactly the
-    /// text of the stub on stderr.
-    fn assert_not_built(&self, name: &str) {
+    /// Asserts a failure of the pipeline: exit code 1, nothing on stdout
+    /// and exactly `text` on stderr.
+    fn assert_failure(&self, name: &str, text: &str) {
         assert_eq!(self.code, EXIT_FAILURE, "{name}: {self:?}");
         assert!(
             self.stdout.is_empty(),
             "{name}: stdout {:?}",
             self.out_text()
         );
-        assert_eq!(self.err_text(), format!("{NOT_BUILT}\n"), "{name}");
+        assert_eq!(self.err_text(), format!("{text}\n"), "{name}");
+    }
+
+    /// Asserts a split of 5 shards to `out`: exit code 0, nothing on stdout
+    /// and the two status lines on stderr.
+    fn assert_split(&self, name: &str, out: &str) {
+        assert_eq!(self.code, EXIT_OK, "{name}: {self:?}");
+        assert!(self.stdout.is_empty(), "{name}: stdout");
+        let text = self.err_text();
+        let (encrypted, wrote) = text.split_once('\n').expect("two lines");
+        assert!(
+            encrypted.starts_with("encrypted ") && encrypted.ends_with(" bytes"),
+            "{name}: {text:?}"
+        );
+        assert_eq!(wrote, format!("wrote 5 shards to {out}\n"), "{name}");
     }
 
     /// Asserts a help page: exit code 0, a page on stdout and an empty
@@ -400,11 +412,11 @@ fn test_split_has_no_recipient_flag_yet() {
     assert_no_file();
 }
 
-// A valid command line calls the stub of the pipeline: exit code 1, the text
-// of the stub, and no file. The rows of the flag forms of TestUsageMatrix
-// (exit code 0 in the Go binary) give the stub here.
+// A valid command line calls the pipeline, which reads the identity first.
+// The rows of the flag forms of TestUsageMatrix each give the Go text of the
+// open of the absent identity, exit code 1, and no file.
 #[test]
-fn test_split_is_not_built_yet() {
+fn test_split_valid_command_lines_reach_the_pipeline() {
     let paths = Paths::new();
     let rows: &[&[&str]] = &[
         &[],
@@ -420,10 +432,12 @@ fn test_split_is_not_built_yet() {
         &["-k", "255", "-n", "256"],
         &["-n", "4"],
     ];
+    let open = format!("open {}: no such file or directory", paths.identity);
     for extra in rows {
-        run(&paths.split(extra)).assert_not_built(&format!("{extra:?}"));
+        run(&paths.split(extra)).assert_failure(&format!("{extra:?}"), &open);
     }
-    run(&["split", "-identity=i", "--in", "x", "-out=o", "--"]).assert_not_built("-- at the end");
+    run(&["split", "-identity=i", "--in", "x", "-out=o", "--"])
+        .assert_failure("-- at the end", "open i: no such file or directory");
     assert_no_file();
 }
 
@@ -603,14 +617,14 @@ fn run_binary(list: &[&str]) -> Outcome {
     }
 }
 
-// A usage error of (k, n) and the stub change no file, also when each path
-// can be made or written: the identity and the input exist, and the parent
-// of -out exists. Each run, in the process and as the built binary, leaves
-// the names, the sizes, the modes and the bytes of the tree as they were.
-// The pipeline of split replaces the stub, so the issue that builds it
-// changes the stub case of this test.
+// A usage error of (k, n) changes no file, also when each path can be made
+// or written: the identity and the input exist, and the parent of -out
+// exists. Each run, in the process and as the built binary, leaves the
+// names, the sizes, the modes and the bytes of the tree as they were. A
+// valid command line adds only the shard set in -out: each file of the tree
+// before the run stays as it was.
 #[test]
-fn test_split_usage_error_and_stub_change_no_file() {
+fn test_split_usage_error_changes_no_file_and_split_adds_only_out() {
     let scratch = ScratchDir::new("envelope-split-snapshot");
     let path = |name: &str| {
         scratch
@@ -641,20 +655,330 @@ fn test_split_usage_error_and_stub_change_no_file() {
         list
     };
     let geometry = split(&["-k", "5", "-n", "3"]);
-    let stub = split(&[]);
-    for (name, list) in [("geometry", &geometry), ("stub", &stub)] {
-        let list: Vec<&str> = list.iter().map(String::as_str).collect();
-        for (how, outcome) in [("run", run(&list)), ("binary", run_binary(&list))] {
-            let name = format!("{name} ({how})");
-            if list.contains(&"-k") {
-                outcome.assert_usage(&name, "n must be greater than k");
-            } else {
-                outcome.assert_not_built(&name);
-            }
-            assert!(
-                snapshot(scratch.root()) == before,
-                "{name}: the tree changed"
-            );
-        }
+    let geometry: Vec<&str> = geometry.iter().map(String::as_str).collect();
+    for (how, outcome) in [("run", run(&geometry)), ("binary", run_binary(&geometry))] {
+        outcome.assert_usage(&format!("geometry ({how})"), "n must be greater than k");
+        assert!(
+            snapshot(scratch.root()) == before,
+            "geometry ({how}): the tree changed"
+        );
+    }
+
+    let valid = split(&[]);
+    let valid: Vec<&str> = valid.iter().map(String::as_str).collect();
+    let shards = Path::new(&out);
+    for how in ["run", "binary"] {
+        let outcome = if how == "run" {
+            run(&valid)
+        } else {
+            run_binary(&valid)
+        };
+        outcome.assert_split(how, &out);
+        let after = snapshot(scratch.root());
+        let (new, old): (Vec<_>, Vec<_>) = after
+            .into_iter()
+            .partition(|entry| entry.path.starts_with("parent/shards"));
+        let unchanged: Vec<_> = before
+            .iter()
+            .filter(|entry| entry.path != Path::new("parent"))
+            .collect();
+        let kept: Vec<_> = old
+            .iter()
+            .filter(|entry| entry.path != Path::new("parent"))
+            .collect();
+        assert!(kept == unchanged, "{how}: a file of the tree changed");
+        assert_eq!(new.len(), 7, "{how}: -out and the six files of the set");
+        fs::remove_dir_all(shards).expect("remove -out");
+    }
+}
+
+/// `len` bytes that do not repeat in a short period, from a fixed seed.
+fn opaque(len: usize) -> Vec<u8> {
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        })
+        .collect()
+}
+
+/// A scratch directory with a new identity and an input of `len` bytes.
+struct Round {
+    dir: ScratchDir,
+}
+
+impl Round {
+    fn new(len: usize) -> Round {
+        let dir = ScratchDir::new("envelope-split-run");
+        let round = Round { dir };
+        let keygen = run(&["keygen", "-out", &round.path("identity.txt")]);
+        assert_eq!(keygen.code, EXIT_OK, "keygen: {keygen:?}");
+        fs::write(round.path("in.bin"), opaque(len)).expect("write the input");
+        round
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.dir
+            .root()
+            .join(name)
+            .to_str()
+            .expect("UTF-8")
+            .to_owned()
+    }
+
+    /// Splits the input into `out` with `extra`, and asserts a success.
+    fn split(&self, out: &str, extra: &[&str]) -> Outcome {
+        let (identity, input, out) = (
+            self.path("identity.txt"),
+            self.path("in.bin"),
+            self.path(out),
+        );
+        let mut list = vec!["split", "-identity", &identity, "-in", &input, "-out", &out];
+        list.extend_from_slice(extra);
+        let outcome = run(&list);
+        assert_eq!(outcome.code, EXIT_OK, "split: {outcome:?}");
+        outcome
+    }
+
+    /// The number of shard files in `out`, and if it has the manifest.
+    fn count(&self, out: &str) -> (usize, bool) {
+        let names: Vec<String> = fs::read_dir(self.path(out))
+            .expect("read -out")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        let shards = names
+            .iter()
+            .filter(|name| name.starts_with("shard-"))
+            .count();
+        (shards, names.iter().any(|name| name == "manifest.age"))
+    }
+}
+
+// TestFlagSyntaxes: -flag v, -flag=v, --flag v and --flag=v give the same
+// split, and the set restores the input.
+#[test]
+fn test_flag_syntaxes() {
+    let round = Round::new(64);
+    let (identity, input) = (round.path("identity.txt"), round.path("in.bin"));
+    for (i, form) in ["-flag v", "-flag=v", "--flag v", "--flag=v"]
+        .iter()
+        .enumerate()
+    {
+        let (shards, out) = (
+            round.path(&format!("shards-{i}")),
+            round.path(&format!("out-{i}.bin")),
+        );
+        let flags = |pairs: &[(&str, &str)]| -> Vec<String> {
+            let dashes = if form.starts_with("--") { "--" } else { "-" };
+            pairs
+                .iter()
+                .flat_map(|(name, value)| {
+                    if form.contains('=') {
+                        vec![format!("{dashes}{name}={value}")]
+                    } else {
+                        vec![format!("{dashes}{name}"), (*value).to_owned()]
+                    }
+                })
+                .collect()
+        };
+        let mut split = vec!["split".to_owned()];
+        split.extend(flags(&[
+            ("identity", &identity),
+            ("in", &input),
+            ("out", &shards),
+            ("k", "4"),
+            ("n", "6"),
+        ]));
+        let split: Vec<&str> = split.iter().map(String::as_str).collect();
+        assert_eq!(run(&split).code, EXIT_OK, "{form}");
+        assert_eq!(round.count(&format!("shards-{i}")), (6, true), "{form}");
+        let mut restore = vec!["restore".to_owned()];
+        restore.extend(flags(&[
+            ("identity", &identity),
+            ("in", &shards),
+            ("out", &out),
+        ]));
+        let restore: Vec<&str> = restore.iter().map(String::as_str).collect();
+        assert_eq!(run(&restore).code, EXIT_OK, "{form}");
+        assert!(
+            fs::read(&out).expect("read") == fs::read(&input).expect("read"),
+            "{form}: the restored file differs"
+        );
+    }
+}
+
+// TestRunIsReentrant: a second run does not keep the -k and -n of the
+// first run.
+#[test]
+fn test_run_is_reentrant() {
+    let round = Round::new(32);
+    round.split("first", &["-k", "4", "-n", "6"]);
+    round.split("second", &[]);
+    assert_eq!(round.count("first"), (6, true));
+    assert_eq!(round.count("second"), (5, true));
+}
+
+/// A synthetic marker in the input. It is never a path or a usage text.
+const PAYLOAD_MARK: &[u8] = b"PAYLOAD-MARK-5f3a9c-never-printed";
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+// TestStatusLinesPayloadFree and TestMarkerNeverReachesOutput: keygen,
+// split and restore print the status lines on stderr and nothing on stdout,
+// and no stream and no file of the set holds the marker of the input.
+#[test]
+fn test_status_lines_are_payload_free() {
+    let round = Round::new(0);
+    let mut input = opaque(4096);
+    input[1024..1024 + PAYLOAD_MARK.len()].copy_from_slice(PAYLOAD_MARK);
+    fs::write(round.path("in.bin"), &input).expect("write the input");
+    let (identity, inp, shards, out) = (
+        round.path("identity.txt"),
+        round.path("in.bin"),
+        round.path("shards"),
+        round.path("out.bin"),
+    );
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    for list in [
+        &[
+            "split",
+            "-identity",
+            &identity,
+            "-in",
+            &inp,
+            "-out",
+            &shards,
+        ][..],
+        &[
+            "restore",
+            "-identity",
+            &identity,
+            "-in",
+            &shards,
+            "-out",
+            &out,
+        ],
+    ] {
+        let outcome = run(list);
+        assert_eq!(outcome.code, EXIT_OK, "{list:?}: {outcome:?}");
+        stdout.extend(outcome.stdout);
+        stderr.extend(outcome.stderr);
+    }
+    assert!(stdout.is_empty(), "a status line on stdout");
+    assert!(!contains(&stderr, PAYLOAD_MARK), "the marker is on stderr");
+    let stderr = String::from_utf8(stderr).expect("UTF-8");
+    assert_eq!(
+        stderr,
+        format!("encrypted 4296 bytes\nwrote 5 shards to {shards}\nrestored 4096 bytes to {out}\n")
+    );
+    for entry in fs::read_dir(&shards).expect("read") {
+        let path = entry.expect("an entry").path();
+        assert!(
+            !contains(&fs::read(&path).expect("read"), PAYLOAD_MARK),
+            "the marker is in {}",
+            path.display()
+        );
+    }
+}
+
+// TestStaleManifestMessage: the manifest of another split of the same input
+// matches no shard, and restore gives the stale-manifest diagnosis.
+#[test]
+fn test_stale_manifest_message() {
+    let round = Round::new(4096);
+    round.split("a", &[]);
+    round.split("b", &[]);
+    fs::copy(round.path("a/manifest.age"), round.path("b/manifest.age"))
+        .expect("copy the stale manifest");
+    let outcome = run(&[
+        "restore",
+        "-identity",
+        &round.path("identity.txt"),
+        "-in",
+        &round.path("b"),
+        "-out",
+        &round.path("out.bin"),
+    ]);
+    assert_eq!(outcome.code, EXIT_FAILURE, "{outcome:?}");
+    let text = outcome.err_text();
+    assert!(
+        text.contains(
+            "0 of 5 shards matched the manifest \u{2014} the manifest may not belong to this shard set."
+        ),
+        "{text}"
+    );
+    assert!(
+        !text.to_lowercase().contains("all shards corrupt"),
+        "{text}"
+    );
+}
+
+// TestErrorPrintedOnce, the cases of split: each failure is printed one
+// time on stderr and not on stdout.
+#[test]
+fn test_split_error_printed_once() {
+    let round = Round::new(32);
+    fs::create_dir(round.path("full")).expect("mkdir");
+    fs::write(round.path("full/occupant"), b"x").expect("write");
+    let (identity, input) = (round.path("identity.txt"), round.path("in.bin"));
+    let (full, short, absent) = (
+        round.path("full"),
+        round.path("short"),
+        round.path("absent.txt"),
+    );
+    let cases: [(&str, Vec<&str>); 3] = [
+        (
+            "output directory is not empty",
+            vec![
+                "split",
+                "-identity",
+                &identity,
+                "-in",
+                &input,
+                "-out",
+                &full,
+            ],
+        ),
+        (
+            "ciphertext is 232 bytes, shorter than k=255",
+            vec![
+                "split",
+                "-identity",
+                &identity,
+                "-in",
+                &input,
+                "-out",
+                &short,
+                "-k",
+                "255",
+                "-n",
+                "256",
+            ],
+        ),
+        (
+            "no such file or directory",
+            vec!["split", "-identity", &absent, "-in", &input, "-out", &short],
+        ),
+    ];
+    for (want, list) in &cases {
+        let outcome = run(list);
+        assert_eq!(outcome.code, EXIT_FAILURE, "{want}: {outcome:?}");
+        assert!(outcome.stdout.is_empty(), "{want}: stdout");
+        let text = outcome.err_text();
+        assert_eq!(text.lines().count(), 1, "{want}: {text:?}");
+        assert_eq!(text.matches(want).count(), 1, "{want}: {text:?}");
     }
 }

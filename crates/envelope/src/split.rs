@@ -7,7 +7,8 @@
 //!
 //! The handler checks `(k, n)` before it calls the pipeline, as the Go
 //! handler does. A bad geometry is a usage error with the Go text, and no
-//! file changes.
+//! file changes. The pipeline writes a v1 shard set, and its two status
+//! lines go to stderr.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -61,7 +62,7 @@ pub(crate) const SPLIT: Command = Command {
 fn split(invocation: &Invocation, io: &mut Io<'_>) -> Result<(), Error> {
     let session = Session::new(Cancel::new(Arc::clone(io.cancel)));
     split_with(invocation, io, |options, status| {
-        session.split(options, status)
+        session.split(options, status).map(drop)
     })
 }
 
@@ -226,13 +227,13 @@ mod tests {
                 stderr: &mut stderr,
                 cancel: &cancel,
             },
-            |_, _| Err(envelope_pipeline::Error::NotBuilt(Feature::Split)),
+            |_, _| Err(envelope_pipeline::Error::NotBuilt(Feature::SplitBundle)),
         );
         assert!(
             matches!(
                 &result,
                 Err(Error::Pipeline(envelope_pipeline::Error::NotBuilt(
-                    Feature::Split
+                    Feature::SplitBundle
                 )))
             ),
             "{result:?}"
@@ -241,7 +242,8 @@ mod tests {
     }
 
     // The row calls the pipeline and does not use the stub of the table. The
-    // pipeline is a stub at this phase, and it makes no file.
+    // pipeline reads the identity first, so an absent identity gives the Go
+    // text of the open, and no file is made.
     #[test]
     fn test_split_handler_calls_the_pipeline() {
         let dir =
@@ -259,14 +261,12 @@ mod tests {
                 cancel: &cancel,
             },
         );
-        assert!(
-            matches!(
-                &result,
-                Err(Error::Pipeline(envelope_pipeline::Error::NotBuilt(
-                    Feature::Split
-                )))
-            ),
-            "{result:?}"
+        let Err(Error::Pipeline(error)) = &result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(
+            error.to_string(),
+            format!("open {identity}: no such file or directory")
         );
         assert!(stdout.is_empty() && stderr.is_empty());
         assert!(!dir.exists(), "split made a file");
