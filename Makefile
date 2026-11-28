@@ -1,6 +1,6 @@
 # Pins match .github/workflows/ci.yml (FR-29). Do not float tool tags.
 .PHONY: build test race lint vuln vet ci fmt clean run tidy sigstress \
-	rust-build rust-test rust-lint rust-deny rust-interop
+	rust-build rust-test rust-lint rust-deny rust-interop rust-measure
 
 APP_NAME := envelope
 BUILD_DIR := bin
@@ -31,8 +31,12 @@ race:
 # Never run the suite with -tags envelope_signaltest: every in-process restore
 # and every plugin PIN prompt would park until go test's own timeout.
 # -run SIG covers the exec'd signal tests and excludes the WaitTimer sleep.
+# scripts/sigstress.sh runs the Rust signal tests 20 times, each run with a
+# limit of 300 seconds and its own temporary directory, and fails if a run
+# leaves a file there.
 sigstress:
 	go test -count=20 -race -run 'SIG' ./cmd/envelope
+	scripts/sigstress.sh 20
 
 vet:
 	go vet ./...
@@ -47,7 +51,7 @@ vuln:
 
 ci: test race vet lint vuln
 	scripts/check-discipline.sh
-	$(MAKE) rust-build rust-test rust-lint rust-deny rust-interop
+	$(MAKE) rust-build rust-test rust-lint rust-deny rust-interop rust-measure
 
 # The Rust workspace. rust-toolchain.toml pins the toolchain.
 # CC and CXX are false, so a build script that compiles C fails the build.
@@ -101,6 +105,15 @@ rust-interop:
 	scripts/interop.sh multidir target/release/envelope
 	scripts/interop.sh v2 target/release/envelope
 	scripts/interop.sh hybrid target/release/envelope
+
+# The memory and time measurement of both binaries (architecture section
+# 11): split, restore with no lost shard and with min(k, n - k) data shards
+# deleted, and verify, of 36 MiB at (3, 5) and (2, 8). Each Rust maximum must
+# be at or below its test factor and below the Go maximum. The script prints
+# one table.
+rust-measure:
+	cargo build -p envelope --release --locked
+	scripts/measure.sh target/release/envelope
 
 fmt:
 	gofmt -w .

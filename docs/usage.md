@@ -287,6 +287,9 @@ maximum resident set in bytes; Linux reports it in kilobytes.
 A file that does not fit dies with `fatal error: out of memory`, exit 2. That
 exit is not a usage error. See [Troubleshooting](#troubleshooting).
 
+These ceilings are the ceilings of the Go binary. The Rust binary holds less
+memory. See [Memory of the Rust binary](#memory-of-the-rust-binary).
+
 ## Print the recipient
 
 ```sh
@@ -903,37 +906,52 @@ leaves the empty directory. The Rust binary refuses the set before it makes
 not a directory, and of a `-in` that does not open, because the Go binary
 finds these errors before its encrypt.
 
-### Memory of the Rust restore and verify
+### Memory of the Rust binary
 
-The Rust `restore` and `verify` join nothing. Each holds at most `k` shards
-and the data shards that it reconstructs, for any number of `-in`
+The Rust binary holds less memory than the Go binary. `split` holds one
+ciphertext buffer of `k` stripes and one parity row of one stripe. It sizes
+the buffer one time, from the length of the age header and the size of the
+input file. `restore` and `verify` join nothing. Each holds at most `k`
+shards and the data shards that it reconstructs, for any number of `-in`
 directories. `verify` reads each other shard and each other copy in blocks
-of 64 KiB and keeps none of it. `C` is the ciphertext size, and `d`
-is the number of data shards with no usable copy:
+of 64 KiB and keeps none of it.
 
-- restore and verify ≤ (1 + d/k) × C + 16 MiB, by design
-- the test limit is (1 + min(k, n − k)/k + 0.5) × C + 16 MiB
+`C` is the ciphertext size, and `d` is the number of data shards with no
+usable copy. The limits are:
 
-At the default 3-of-5 with a 36 MiB file, the release binary measured
-1.08 × C with no lost shard and 1.75 × C with shard-00 and shard-01 lost,
-for each command. The test limit is 2.17 × C. `scripts/interop.sh restore`
-measures these values. The input must be a regular file, as for the Go
-binary.
+| Command | Design peak | Test limit |
+|---|---|---|
+| `split` | (1 + 1/k) × C + 16 MiB | (1 + 1/k + 0.5) × C + 16 MiB |
+| `restore`, `verify` | (1 + d/k) × C + 16 MiB | (1 + min(k, n − k)/k + 0.5) × C + 16 MiB |
 
-### Memory of the Rust split
+`make rust-measure` runs `scripts/measure.sh`. The script measures the
+maximum resident set and the wall time of each binary for a regular file of
+36 MiB. In the table, "lost" is a set with min(k, n − k) data shards
+deleted: shard-00 and shard-01 at both geometries. The values are from the
+release binaries on an Apple M-series Mac (darwin, arm64). Each memory value
+is a multiple of C, and C is 36.0 MiB:
 
-The Rust `split` holds one ciphertext buffer of `k` stripes and one parity
-row of one stripe. It sizes the buffer one time, from the length of the
-age header and the size of the input file:
+| Geometry | Run | Rust | Test factor | Go | Rust s | Go s |
+|---|---|---|---|---|---|---|
+| (3,5) | split | 1.41 | 1.83 | 4.28 | 0.21 | 0.72 |
+| (3,5) | restore, no loss | 1.08 | 2.17 | 5.00 | 0.15 | 0.19 |
+| (3,5) | verify, no loss | 1.08 | 2.17 | 5.28 | 0.10 | 0.16 |
+| (3,5) | restore, lost | 1.75 | 2.17 | 4.96 | 0.18 | 0.17 |
+| (3,5) | verify, lost | 1.75 | 2.17 | 4.99 | 0.13 | 0.32 |
+| (2,8) | split | 1.57 | 2.00 | 6.79 | 0.36 | 0.32 |
+| (2,8) | restore, no loss | 1.08 | 2.50 | 7.34 | 0.20 | 0.28 |
+| (2,8) | verify, no loss | 1.08 | 2.50 | 7.33 | 0.12 | 0.35 |
+| (2,8) | restore, lost | 2.08 | 2.50 | 7.36 | 0.22 | 0.42 |
+| (2,8) | verify, lost | 2.08 | 2.50 | 7.00 | 0.17 | 0.23 |
 
-- split ≤ (1 + 1/k) × C + 16 MiB, by design
-- the test limit is (1 + 1/k + 0.5) × C + 16 MiB
+The measured values include the 16 MiB, but the test factors do not. Thus a
+measured value can be above the design peak and still pass. The script fails
+if a Rust value is above its test limit. It also fails if a Rust value is
+not below the Go value of the same run. The
+times have no limit, and they change from one run to the next.
 
-At the default 3-of-5 with a 36 MiB file, the release binary measured
-1.40 × C. The test limit is 1.83 × C. `scripts/interop.sh v1` measures this
-value.
-
-The memory ceiling needs a regular input file. For a pipe or a device, for
+The memory limit needs a regular input file. For a pipe or a device, for
 example `-in /dev/stdin`, the size is not known before the read. The buffer
 then grows as the ciphertext comes, and the peak can be about 3 × C. The
-split still works, but the ceiling above does not apply.
+split still works, but the limit above does not apply, and no test measures
+this case.

@@ -166,9 +166,9 @@ cargo run -p envelope -- -version
 ```
 
 `make ci` runs the Go checks and then the Rust checks. The Rust checks are
-`make rust-build`, `make rust-test`, `make rust-lint`, `make rust-deny` and
-`make rust-interop`. `make rust-interop` runs eight stages of
-`scripts/interop.sh`:
+`make rust-build`, `make rust-test`, `make rust-lint`, `make rust-deny`,
+`make rust-interop` and `make rust-measure`. `make rust-interop` runs eight
+stages of `scripts/interop.sh`:
 
 - `identity`: each binary reads the identities of the other and prints the
   same recipient, and the two binaries refuse bad identity files with the
@@ -219,7 +219,21 @@ cargo run -p envelope -- -version
   a bundle of two hybrid recipients, each binary updates a hybrid bundle of
   the other, and both binaries give the same refusals of a mixed set.
 
+`make rust-measure` runs `scripts/measure.sh` with the release Rust binary
+and the Go binary of the tree. For a regular file of 36 MiB at `(3,5)` and
+at `(2,8)`, each binary splits, restores with no lost shard and with
+`min(k, n - k)` data shards deleted, and verifies the two sets. The script
+prints one table of the maximum resident sets and the wall times. Each Rust
+maximum must be at or below its test factor (section 11 of the architecture
+of the port) and below the Go maximum of the same run. The times have no
+limit. The measurement needs `python3`.
+
 `make rust-test` also runs the signal tests of `restore` and `split` with
 `cargo test -p envelope --features signaltest --test signal`. Do not run the
 workspace tests with the feature `signaltest`: each restore, each verify and
-each split of the other test binaries would wait for a signal.
+each split of the other test binaries would wait for a signal. The rule R6
+of `scripts/check-rust-discipline.sh` refuses a test run with the feature
+that does not name `--test signal`. `make sigstress` runs the Go signal
+tests 20 times, and then `scripts/sigstress.sh 20`: 20 runs of the Rust
+signal tests, each with a limit of 300 seconds and its own temporary
+directory. A run that leaves a file in its temporary directory fails.

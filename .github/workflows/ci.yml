@@ -150,6 +150,12 @@ jobs:
       - name: Interop (hybrid key demo of P7)
         run: scripts/interop.sh hybrid target/${{ matrix.target }}/release/envelope
 
+      # The memory and time of both binaries at (3, 5) and (2, 8), as one
+      # table. Each Rust maximum is at or below its test factor and below the
+      # Go maximum. The release binary of the restore step runs.
+      - name: Memory and time of both binaries
+        run: scripts/measure.sh target/${{ matrix.target }}/release/envelope
+
       - name: cargo deny
         if: runner.os == 'Linux'
         run: |

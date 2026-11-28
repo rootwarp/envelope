@@ -7,6 +7,7 @@
 //! No tracked file holds a native identity line, so a test assembles the
 //! prefix of the line at run time.
 
+mod closed_stream;
 #[allow(dead_code, reason = "this file does not use each helper of the module")]
 mod common;
 
@@ -863,21 +864,27 @@ fn test_restore_under_a_file_size_limit_gives_the_go_text() {
     set.assert_refused(&out, &want);
 }
 
-/// Runs `args` with fd 2 on a pipe that has no reader.
-#[expect(
-    clippy::disallowed_types,
-    reason = "an acceptance test runs the built binary"
-)]
+/// Runs `args` in `dir` with fd 2 on a FIFO that has no reader in any
+/// process (see the module `closed_stream`).
 fn envelope_with_closed_stderr<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Output {
-    let (reader, writer) = std::io::pipe().expect("make a pipe");
-    drop(reader);
-    std::process::Command::new(env!("CARGO_BIN_EXE_envelope"))
+    envelope_with_closed(dir, closed_stream::Stream::Stderr, args)
+}
+
+/// Runs `args` in `dir` with `stream` on a FIFO that has no reader in any
+/// process. The FIFO is made in `dir` and removed after the run.
+fn envelope_with_closed<S: AsRef<OsStr>>(
+    dir: &Path,
+    stream: closed_stream::Stream,
+    args: &[S],
+) -> Output {
+    let fifo = dir.join("closed-stream.fifo");
+    let out = closed_stream::command(&fifo, stream, Path::new(env!("CARGO_BIN_EXE_envelope")))
         .args(args)
         .current_dir(dir)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::from(writer))
         .output()
-        .expect("run the envelope binary")
+        .expect("run the shell");
+    fs::remove_file(&fifo).expect("remove the FIFO");
+    out
 }
 
 /// The signal number of SIGPIPE on Linux and on macOS.
@@ -1268,21 +1275,10 @@ fn test_verify_of_a_v1_set_with_hybrid_keys_gives_the_go_texts() {
     }
 }
 
-/// Runs `args` with fd 1 on a pipe that has no reader.
-#[expect(
-    clippy::disallowed_types,
-    reason = "an acceptance test runs the built binary"
-)]
+/// Runs `args` in `dir` with fd 1 on a FIFO that has no reader in any
+/// process.
 fn envelope_with_closed_stdout<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Output {
-    let (reader, writer) = std::io::pipe().expect("make a pipe");
-    drop(reader);
-    std::process::Command::new(env!("CARGO_BIN_EXE_envelope"))
-        .args(args)
-        .current_dir(dir)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::from(writer))
-        .output()
-        .expect("run the envelope binary")
+    envelope_with_closed(dir, closed_stream::Stream::Stdout, args)
 }
 
 // The report goes through the stdout of the process: a pipe with no reader

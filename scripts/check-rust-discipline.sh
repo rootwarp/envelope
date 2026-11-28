@@ -10,6 +10,7 @@
 #     payload, secret, scalar or mac_key.
 # R5: no process::Command and no Command::new under crates/, except in tests/
 #     directories (AD-13). clippy.toml has the type-aware form of R3 and R5.
+# R6: no test run turns on the feature signaltest, except --test signal.
 # A search error stops the script with a failure, so a broken search cannot
 # pass a gate.
 set -euo pipefail
@@ -96,4 +97,102 @@ fi
 command_re='Command::new|process::.*\bCommand\b'
 if find_matches -rnE --include='*.rs' --exclude-dir=tests "$command_re" crates; then
 	fail "R5: process::Command outside tests/ (AD-13)" "$matches"
+fi
+
+# R6: no test run turns on the feature signaltest, except the run of the
+# signal tests (architecture section 9.1). With the feature, each restore,
+# verify and split of the other test binaries parks until its token is set.
+# The rule reads each tracked Makefile, script and workflow as command
+# lines: it removes each shell comment (a # at the start or after white
+# space), and it joins a line that ends in \ to the next line. A command
+# line of a test run (cargo test, cargo nextest, cargo llvm-cov) that names
+# the feature or --all-features must name --test signal exactly one time,
+# and no other target selection (--tests, --workspace, --all, --all-targets,
+# --lib, --bins, --examples, --benches, --doc). In a Cargo.toml, the
+# feature can only be defined: a default set or a dependency that turns it
+# on fails.
+feature_re='signaltest|--all-features'
+run_re='\bcargo\b.*\b(test|nextest|llvm-cov)\b'
+signal_re='--test[= ]signal([[:space:]]|$)'
+target_re='--test[= ]'
+other_re='--(tests|workspace|all|all-targets|lib|bins|examples|benches|doc)([[:space:]=]|$)'
+
+# tracked_lines puts the tracked lines that match the extended pattern $1
+# in $matches, as file:line:text. The other arguments are pathspecs. It
+# returns 0 if a line matches and 1 if not. A git error stops the script.
+tracked_lines() {
+	local pattern=$1 rc=0
+	shift
+	matches=$(git grep -nE -e "$pattern" -- "$@") || rc=$?
+	case $rc in
+	0) return 0 ;;
+	1) return 1 ;;
+	*) fail "R6: git grep error (status $rc)" ;;
+	esac
+}
+
+# command_lines prints each command line of the file $1 as file:line:text,
+# with the shell comments removed and the continued lines joined. The line
+# is the number of the first physical line.
+command_lines() {
+	awk -v file="$1" '
+	function flush() {
+		if (joined != "") print file ":" first ":" joined
+		joined = ""
+	}
+	{
+		text = $0
+		sub(/(^|[ \t])#.*$/, "", text)
+		if (joined == "") first = FNR
+		continued = sub(/\\[ \t]*$/, "", text)
+		joined = joined " " text
+		if (!continued) flush()
+	}
+	END { flush() }
+	' "$1"
+}
+
+# is_comment returns 0 if the text $1 starts with # after white space.
+is_comment() {
+	local text=${1#"${1%%[![:space:]]*}"}
+	[[ $text == '#'* ]]
+}
+
+# has_one_signal_target returns 0 if the command line $1 names --test
+# signal, names no other --test, and names no other target selection.
+has_one_signal_target() {
+	local rest=$1 count=0
+	printf '%s\n' "$1" | grep -qE -e "$signal_re" || return 1
+	printf '%s\n' "$1" | grep -qE -e "$other_re" && return 1
+	while [[ $rest =~ $target_re ]]; do
+		count=$((count + 1))
+		rest=${rest#*"${BASH_REMATCH[0]}"}
+	done
+	[ "$count" -eq 1 ]
+}
+
+bad=
+files=$(git ls-files -- Makefile '*.mk' 'scripts/*' '.github/workflows/*') ||
+	fail "R6: git ls-files error"
+while IFS= read -r file; do
+	[ -n "$file" ] || continue
+	lines=$(command_lines "$file") || fail "R6: awk error: $file"
+	while IFS= read -r hit; do
+		text=${hit#*:*:}
+		printf '%s\n' "$text" | grep -qE -e "$feature_re" || continue
+		printf '%s\n' "$text" | grep -qE -e "$run_re" || continue
+		has_one_signal_target "$text" && continue
+		bad+="$hit"$'\n'
+	done <<<"$lines"
+done <<<"$files"
+if tracked_lines 'signaltest' Cargo.toml 'crates/*/Cargo.toml'; then
+	while IFS= read -r hit; do
+		text=${hit#*:*:}
+		is_comment "$text" && continue
+		[[ $text =~ ^[[:space:]]*signaltest[[:space:]]*= ]] && continue
+		bad+="$hit"$'\n'
+	done <<<"$matches"
+fi
+if [ -n "$bad" ]; then
+	fail "R6: a test run with the feature signaltest that is not the run of --test signal" "$bad"
 fi

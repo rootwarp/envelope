@@ -263,3 +263,142 @@ fn test_sigint_before_a_shard_write_leaves_no_shard() {
 fn test_sigterm_before_a_shard_write_leaves_no_shard() {
     signal_before_a_shard_write("TERM");
 }
+
+/// `O_NONBLOCK` of Linux and of macOS. An open of a FIFO for writing with
+/// the flag fails with ENXIO while the FIFO has no reader.
+#[cfg(target_os = "linux")]
+const O_NONBLOCK: i32 = 0o4000;
+#[cfg(not(target_os = "linux"))]
+const O_NONBLOCK: i32 = 0x0004;
+
+/// The errno ENXIO of Linux and of macOS.
+const ENXIO: i32 = 6;
+
+/// The time between two signals. A process that the runner does not
+/// schedule in this time can get the next signal while the earlier one is
+/// still pending. The two signals then merge into one, so the test sends a
+/// signal again until the process stops.
+const BETWEEN_SIGNALS: Duration = Duration::from_millis(300);
+
+/// The time that the process has to stop after the first signal.
+const STOP_LIMIT: Duration = Duration::from_secs(10);
+
+/// Makes a FIFO at `path` with mkfifo(1).
+#[expect(
+    clippy::disallowed_types,
+    reason = "the test makes a FIFO with mkfifo(1)"
+)]
+fn mkfifo(path: &Path) {
+    let status = std::process::Command::new("mkfifo")
+        .arg("-m")
+        .arg("600")
+        .arg(path)
+        .stdin(Stdio::null())
+        .status()
+        .expect("run mkfifo");
+    assert!(status.success(), "mkfifo: {status:?}");
+}
+
+/// Starts a restore whose identity file is the FIFO `id.fifo`, and waits
+/// until the restore opened the FIFO. The writer that the function gives
+/// back keeps the FIFO open with no data, so the restore waits in its read
+/// of the identity and never returns by itself.
+#[expect(
+    clippy::disallowed_types,
+    reason = "a signal test runs the built binary"
+)]
+fn start_blocked_on_the_identity(restore: &Restore) -> (Child, fs::File) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let fifo = restore.dir.root().join("id.fifo");
+    mkfifo(&fifo);
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_envelope"))
+        .arg("restore")
+        .arg("-identity")
+        .arg(&fifo)
+        .arg("-in")
+        .arg(restore.dir.root().join("shards"))
+        .arg("-out")
+        .arg(restore.out())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the binary");
+    // The open succeeds only when the restore holds the read end. main
+    // registers the signal handlers before the run reads the identity.
+    let start = Instant::now();
+    let writer = loop {
+        match fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(O_NONBLOCK)
+            .open(&fifo)
+        {
+            Ok(writer) => break writer,
+            Err(error) if error.raw_os_error() == Some(ENXIO) => {}
+            Err(error) => panic!("open the FIFO: {error}"),
+        }
+        if let Some(status) = child.try_wait().expect("wait") {
+            panic!("the process stopped before it opened the FIFO: {status:?}");
+        }
+        if start.elapsed() > DEADLINE {
+            let _ = child.kill();
+            panic!("the process did not open the FIFO after {DEADLINE:?}");
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    (child, writer)
+}
+
+/// Waits at most `limit` for the child. Gives `None` if it still runs.
+fn wait_at_most(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().expect("wait") {
+            return Some(status);
+        }
+        if start.elapsed() > limit {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+// FR-RS-09: a second Ctrl-C stops a command that does not return. The first
+// SIGINT sets the cancel token, but the restore waits in a read of its
+// identity file and cannot see the token. The process must stay alive
+// after the first SIGINT, and a later SIGINT must stop it by the signal, as
+// the Go binary does after the first signal of signal.NotifyContext.
+#[test]
+fn test_second_sigint_stops_a_command_that_does_not_return() {
+    let restore = Restore::new();
+    let (mut child, writer) = start_blocked_on_the_identity(&restore);
+
+    kill(&child, "INT");
+    thread::sleep(BETWEEN_SIGNALS);
+    let first = child.try_wait().expect("wait");
+    assert_eq!(first, None, "the first SIGINT stopped the process");
+
+    // A signal that merges with a pending signal is lost. Thus the test
+    // sends SIGINT again at each interval, and the first SIGINT that the
+    // process gets after the token is set stops it.
+    let start = Instant::now();
+    let second = loop {
+        kill(&child, "INT");
+        if let Some(status) = wait_at_most(&mut child, BETWEEN_SIGNALS) {
+            break Some(status);
+        }
+        if start.elapsed() > STOP_LIMIT {
+            break None;
+        }
+    };
+    if second.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    drop(writer);
+    let status = second.expect("no later SIGINT stopped the process");
+    assert_eq!(status.code(), None, "an exit code: {status:?}");
+    assert_eq!(status.signal(), Some(SIGINT), "{status:?}");
+    assert!(!restore.partial().exists(), "a .partial is left");
+    assert!(!restore.out().exists(), "-out exists");
+}

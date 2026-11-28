@@ -1,10 +1,13 @@
 //! Process tests: the built binary, its streams and its exit codes.
 
+#[allow(dead_code, reason = "this file does not use each helper of the module")]
+mod closed_stream;
+
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -288,13 +291,27 @@ fn test_closed_stdout_exits_ok() {
     assert!(child.stderr.is_empty());
 }
 
+/// Runs `args` with fd 1 on a FIFO that has no reader in any process (see
+/// the module `closed_stream`).
+fn envelope_with_closed_stdout(args: &[&str]) -> Output {
+    let dir = private_dir("envelope-closed-stdout");
+    let child = closed_stream::command(
+        &dir.join("stdout.fifo"),
+        closed_stream::Stream::Stdout,
+        Path::new(env!("CARGO_BIN_EXE_envelope")),
+    )
+    .args(args)
+    .output()
+    .expect("run the shell");
+    fs::remove_dir_all(&dir).expect("remove the private directory");
+    child
+}
+
 // A pipe with no reader stops the process with SIGPIPE and an empty stderr,
 // as the Go runtime does for a write to fd 1.
 #[test]
 fn test_broken_pipe_on_stdout_stops_with_sigpipe() {
-    let (reader, writer) = std::io::pipe().expect("make a pipe");
-    drop(reader);
-    let child = envelope_with_stdout(&["-version"], Stdio::from(writer));
+    let child = envelope_with_closed_stdout(&["-version"]);
     assert_eq!(child.status.signal(), Some(SIGPIPE), "{:?}", child.status);
     assert!(
         child.stderr.is_empty(),
@@ -323,9 +340,7 @@ fn test_help_on_a_read_only_stdout_exits_ok() {
 // binary.
 #[test]
 fn test_help_on_a_broken_pipe_stops_with_sigpipe() {
-    let (reader, writer) = std::io::pipe().expect("make a pipe");
-    drop(reader);
-    let child = envelope_with_stdout(&["help"], Stdio::from(writer));
+    let child = envelope_with_closed_stdout(&["help"]);
     assert_eq!(child.status.signal(), Some(SIGPIPE), "{:?}", child.status);
     assert!(child.stderr.is_empty());
 }

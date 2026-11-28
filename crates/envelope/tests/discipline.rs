@@ -343,3 +343,140 @@ fn test_check_rust_discipline_missing_crates_directory_fails() {
     fs::remove_dir_all(scratch.dir.root().join("crates")).expect("remove crates/");
     scratch.assert_fails("R0");
 }
+
+/// The name of the feature of the signal test binary.
+const FEATURE: &str = "signaltest";
+
+#[test]
+fn test_check_rust_discipline_signal_test_run_passes() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "Makefile",
+        &format!(
+            "rust-test:\n\tcargo test --workspace --locked\n\
+             \tcargo test -p envelope --locked --features {FEATURE} --test signal\n\
+             \tcargo clippy -p envelope --all-targets --features {FEATURE} -- -D warnings\n\
+             # Never run cargo test --workspace with the feature {FEATURE}.\n"
+        ),
+    );
+    scratch.write(
+        "scripts/stress.sh",
+        &format!("cargo test -p envelope --features={FEATURE} --test=signal --no-run\n"),
+    );
+    scratch.write(
+        "crates/envelope/Cargo.toml",
+        &format!(
+            "[features]\n# Only the signal tests use {FEATURE}.\n\
+             {FEATURE} = [\"envelope-pipeline/{FEATURE}\"]\n"
+        ),
+    );
+    scratch.assert_passes();
+}
+
+#[test]
+fn test_check_rust_discipline_workspace_tests_with_the_feature_fail() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "Makefile",
+        &format!("rust-test:\n\tcargo test --workspace --locked --features {FEATURE}\n"),
+    );
+    scratch.assert_fails("R6");
+}
+
+#[test]
+fn test_check_rust_discipline_other_test_target_with_the_feature_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        ".github/workflows/ci.yml",
+        &format!("      - run: cargo test -p envelope --features {FEATURE} --test signals\n"),
+    );
+    scratch.assert_fails("R6");
+}
+
+#[test]
+fn test_check_rust_discipline_tests_with_all_features_fail() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "scripts/coverage.sh",
+        "cargo llvm-cov --workspace --all-features --summary-only\n",
+    );
+    scratch.assert_fails("R6");
+}
+
+#[test]
+fn test_check_rust_discipline_feature_in_a_default_set_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "crates/envelope-pipeline/Cargo.toml",
+        &format!("[features]\ndefault = [\"{FEATURE}\"]\n{FEATURE} = []\n"),
+    );
+    scratch.assert_fails("R6");
+}
+
+#[test]
+fn test_check_rust_discipline_feature_on_a_dependency_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "crates/envelope/Cargo.toml",
+        &format!(
+            "[dev-dependencies]\nenvelope-pipeline = {{ path = \"../envelope-pipeline\", features = [\"{FEATURE}\"] }}\n"
+        ),
+    );
+    scratch.assert_fails("R6");
+}
+
+#[test]
+fn test_check_rust_discipline_joined_signal_test_run_passes() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "scripts/stress.sh",
+        &format!(
+            "cargo test -p envelope --locked \\\n\t--features {FEATURE} \\\n\t--test signal --no-run\n"
+        ),
+    );
+    scratch.assert_passes();
+}
+
+#[test]
+fn test_check_rust_discipline_feature_on_a_continued_line_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "Makefile",
+        &format!("rust-test:\n\tcargo test -p envelope \\\n\t\t--features {FEATURE}\n"),
+    );
+    scratch.assert_fails("R6");
+}
+
+#[test]
+fn test_check_rust_discipline_second_test_target_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "Makefile",
+        &format!(
+            "rust-test:\n\tcargo test -p envelope --features {FEATURE} --test signal --test acceptance\n"
+        ),
+    );
+    scratch.assert_fails("R6");
+}
+
+#[test]
+fn test_check_rust_discipline_signal_target_in_a_comment_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        ".github/workflows/ci.yml",
+        &format!("      - run: cargo test -p envelope --features {FEATURE} # --test signal\n"),
+    );
+    scratch.assert_fails("R6");
+}
+
+#[test]
+fn test_check_rust_discipline_signal_target_with_the_workspace_fails() {
+    for selection in ["--workspace", "--tests", "--all-targets", "--lib"] {
+        let scratch = Scratch::new();
+        scratch.write(
+            "scripts/run.sh",
+            &format!("cargo test {selection} --features {FEATURE} --test signal\n"),
+        );
+        scratch.assert_fails("R6");
+    }
+}
