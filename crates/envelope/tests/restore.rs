@@ -425,30 +425,36 @@ fn test_restore_of_absent_paths_gives_no_manifest() {
     assert!(!absent_path("").exists(), "restore made the directory");
 }
 
-// More than one -in is a feature of a later phase.
+// Each flag form of more than one -in reaches the pipeline of many
+// directories. It checks each directory before any read, and the first
+// directory that does not exist gives the Go text of resolveInDirs.
 #[test]
-fn test_restore_from_many_directories_is_not_built_yet() {
+fn test_restore_from_many_directories_checks_each_directory() {
+    let a = absent_path("a");
+    let b = absent_path("b");
+    let (a, b) = (a.to_str().expect("UTF-8"), b.to_str().expect("UTF-8"));
+    let (in_a, in_b) = (format!("-in={a}"), format!("--in={a}"));
     for list in [
         &[
             "restore",
             "-identity",
             "id",
             "-in",
-            "a",
+            a,
             "-in",
-            "b",
+            b,
             "-out",
             "o",
         ][..],
-        &["restore", "-identity", "id", "-in=a", "--in=a", "-out", "o"],
+        &["restore", "-identity", "id", &in_a, &in_b, "-out", "o"],
         &[
             "restore",
             "-identity",
             "id",
             "--in",
-            "a",
+            a,
             "-in",
-            "b",
+            b,
             "--in",
             "c",
             "-out",
@@ -457,9 +463,10 @@ fn test_restore_from_many_directories_is_not_built_yet() {
     ] {
         run(list).assert_failure(
             &format!("{list:?}"),
-            "restore from many directories is not built yet",
+            &format!("-in {a}: stat {a}: no such file or directory"),
         );
     }
+    assert!(!absent_path("").exists(), "restore made the directory");
 }
 
 #[test]

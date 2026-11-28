@@ -83,7 +83,9 @@ rust-deny:
 # age files, and filippo.io/age decrypts them. The demo of phase P4: the
 # Rust binary splits, each binary restores, the v1 format works in both
 # directions for each geometry, and the memory test of split measures the
-# release binary.
+# release binary. The demo of phase P5: the Rust binary restores and verifies
+# a set in three directories, its verify equals fixtures/v1-multidir, and
+# both binaries give the same output for each layout of many directories.
 rust-interop:
 	cargo build -p envelope --locked
 	scripts/interop.sh identity target/debug/envelope
@@ -93,6 +95,7 @@ rust-interop:
 	cargo build -p envelope-age --example age-write --locked
 	scripts/interop.sh age target/debug/examples/age-write
 	scripts/interop.sh v1 target/release/envelope
+	scripts/interop.sh multidir target/release/envelope
 
 fmt:
 	gofmt -w .

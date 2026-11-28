@@ -109,6 +109,40 @@ fn test_error_texts_are_the_go_texts() {
             },
             "context canceled\ncommit source was not created by this transaction",
         ),
+        // The texts of internal/pipeline/inset.go.
+        (
+            Error::InDir(os("stat", "b", 2)),
+            "-in b: stat b: no such file or directory",
+        ),
+        (
+            Error::InDir(os("open", "b", 13)),
+            "-in b: open b: permission denied",
+        ),
+        (
+            Error::InDirNotDirectory("b/f".into()),
+            "-in b/f: not a directory",
+        ),
+        (
+            Error::NoManifestSearched(vec!["a/manifest.age".into(), "b/manifest.age".into()]),
+            "no manifest.age in the shard directory: searched a/manifest.age, b/manifest.age",
+        ),
+        (
+            Error::ConflictingManifests {
+                first: "a/manifest.age".into(),
+                second: "b/manifest.age".into(),
+                mixed: false,
+            },
+            "conflicting manifests: a/manifest.age and b/manifest.age describe different shard sets",
+        ),
+        (
+            Error::ConflictingManifests {
+                first: "a/manifest.age".into(),
+                second: "b/manifest.age".into(),
+                mixed: true,
+            },
+            "conflicting manifests: a/manifest.age and b/manifest.age: these directories hold \
+             manifests from different splits",
+        ),
     ];
     for (error, want) in cases {
         assert_eq!(error.to_string(), want, "{error:?}");
@@ -134,7 +168,24 @@ fn test_path_bytes_are_kept() {
     use std::os::unix::ffi::OsStrExt;
     let path = PathBuf::from(OsStr::from_bytes(b"d\xff/manifest.age"));
     assert_eq!(
-        Error::NoManifest(path).render(),
+        Error::NoManifest(path.clone()).render(),
         b"no manifest.age in the shard directory: d\xff/manifest.age"
+    );
+    assert_eq!(
+        Error::NoManifestSearched(vec![path.clone(), "b".into()]).render(),
+        b"no manifest.age in the shard directory: searched d\xff/manifest.age, b"
+    );
+    assert_eq!(
+        Error::ConflictingManifests {
+            first: path.clone(),
+            second: "b".into(),
+            mixed: false
+        }
+        .render(),
+        b"conflicting manifests: d\xff/manifest.age and b describe different shard sets"
+    );
+    assert_eq!(
+        Error::InDirNotDirectory(path).render(),
+        b"-in d\xff/manifest.age: not a directory"
     );
 }

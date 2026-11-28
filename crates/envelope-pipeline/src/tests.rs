@@ -240,16 +240,8 @@ fn test_not_built_texts() {
             "restore with a bundle is not built yet",
         ),
         (
-            Feature::RestoreManyDirectories,
-            "restore from many directories is not built yet",
-        ),
-        (
             Feature::VerifyBundle,
             "verify with a bundle is not built yet",
-        ),
-        (
-            Feature::VerifyManyDirectories,
-            "verify from many directories is not built yet",
         ),
         (Feature::SplitBundle, "split with a bundle is not built yet"),
     ] {
@@ -337,33 +329,6 @@ fn test_restore_with_no_directory_gives_the_go_text() {
         .restore(&restore_options(&dir, &[]), &mut Vec::new())
         .expect_err("no -in");
     assert_eq!(error.to_string(), "at least one -in directory is required");
-}
-
-// More than one -in is a feature of a later phase. The text names the
-// feature, and the command touches no file.
-#[test]
-fn test_restore_from_many_directories_is_not_built_yet() {
-    let dir = TempDir::new();
-    for in_dirs in [&["a", "b"][..], &["a", "a"], &["a", "b", "c"]] {
-        let mut status = Vec::new();
-        let error = session()
-            .restore(&restore_options(&dir, in_dirs), &mut status)
-            .expect_err("many directories");
-        assert!(
-            matches!(error, Error::NotBuilt(Feature::RestoreManyDirectories)),
-            "{in_dirs:?}: {error:?}"
-        );
-        assert_eq!(
-            error.to_string(),
-            "restore from many directories is not built yet",
-            "{in_dirs:?}"
-        );
-        assert!(
-            status.is_empty(),
-            "{in_dirs:?}: restore wrote a status line"
-        );
-    }
-    assert!(entries(&dir).is_empty(), "restore made a file");
 }
 
 /// Helpers of the tests of this crate: a temporary directory and the copies

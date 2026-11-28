@@ -91,20 +91,31 @@ builds each feature and removes its row.
 | `restore` and `split` with `fixtures/malformed/identity-plugin-malformed` (a plugin identity line with a bad checksum) | `identity file is invalid`, exit code 1, no file changes | `plugin identities are not built yet`, exit code 1, no file changes |
 | `split` with a valid plugin identity line, for example the `AGE-PLUGIN-` line of `fixtures/v2-plugin-and-native/bundle.txt` alone in a file | `identity file is invalid`, exit code 1, no file changes | `plugin identities are not built yet`, exit code 1, no file changes |
 | `restore` and `split` with `fixtures/malformed/identity-hybrid-corrupt` (a hybrid identity line with a bad checksum) | `identity file is invalid`, exit code 1, no file changes | `hybrid keys are not built yet`, exit code 1, no file changes |
-| `restore -in d -in ./d`: two names of one directory | removes the duplicate name, restores from `d`, exit code 0, and writes `-out` | `restore from many directories is not built yet`, exit code 1, no file changes |
 | `verify` with `fixtures/malformed/identity-plugin-malformed` | `identity file is invalid`, exit code 1, no report, no file changes | `plugin identities are not built yet`, exit code 1, no report, no file changes |
 | `verify` with `fixtures/malformed/identity-hybrid-corrupt` | `identity file is invalid`, exit code 1, no report, no file changes | `hybrid keys are not built yet`, exit code 1, no report, no file changes |
 | `verify -identity bundle.txt` of the v2 set `fixtures/v2-hybrid` | prints the report `result: healthy`, exit code 0, no file changes | `verify with a bundle is not built yet`, exit code 1, no report, no file changes |
-| `verify -in d -in ./d`: two names of one directory | removes the duplicate name, prints the report of `d`, exit code 0 for a healthy set, no file changes | `verify from many directories is not built yet`, exit code 1, no report, no file changes |
 | `restore` or `verify` with `-identity id.txt -identity plug.txt`: the identity of the set and a valid plugin identity line (the plugin line of `fixtures/v2-plugin-and-native/bundle.txt`) | stderr `this run needs 2 plugin interactions, each of which may prompt`, exit code 0. `restore` writes `-out` and prints `restored <n> bytes to <out>`. `verify` prints the report `result: healthy` and changes no file | `plugin identities are not built yet`, exit code 1, no report, no file changes |
 | `restore` or `verify` with `-identity id.txt -identity pq.txt`: the identity of the set and a valid hybrid identity (`fixtures/v2-hybrid/pq.identity.txt`) | exit code 0. `restore` writes `-out` and prints `restored <n> bytes to <out>`. `verify` prints the report `result: healthy` and changes no file | `hybrid keys are not built yet`, exit code 1, no report, no file changes |
 | `restore` or `verify` with `-identity pq.txt` only: a valid hybrid identity and a v1 set | `identity has no X25519 scalar`, exit code 1, no report, no file changes | `hybrid keys are not built yet`, exit code 1, no report, no file changes |
 
 The reason: the Rust binary checks the kind of each identity line before it
-parses the line, and it counts the `-in` values before it reads a
-directory. `verify` uses the same checks as `restore`. Thus an input of a
+parses the line. `verify` uses the same checks as `restore`. Thus an input of a
 later feature never gets a text that hides the feature, for example
 `identity file is invalid` for a valid plugin line.
+
+## A v2 manifest with a bare X25519 identity
+
+The Rust binary does not open manifest v2 yet. A v2 `manifest.age` that a
+bare X25519 identity decrypts gives the text of an unknown version. The Go
+binary gives the text of a missing identity bundle. The exit code and the
+file effect are the same. With many `-in` directories, the text is also the
+line of the failed copy on stderr when another copy authenticates. The
+phase that adds manifest v2 gives the Go text and removes this section.
+
+| Input | Go binary | Rust binary |
+|---|---|---|
+| `restore` or `verify` of the v2 set `fixtures/v2-native` with `-identity id.txt`, where `id.txt` holds the bare X25519 identity of `a.identity.bech32data`, for example `-in v`, `-in e -in v` or `-in v -in e` (`e` is an empty directory) | `no identity bundle in this run; create one with envelope bind: v/manifest.age`, exit code 1, no report, no file changes | `unsupported manifest version: v/manifest.age`, exit code 1, no report, no file changes |
+| The same v2 `manifest.age` in `v`, and a v1 set of the same identity in `s`, with `-in s -in v` or `-in v -in s` | the line `no identity bundle in this run; create one with envelope bind: v/manifest.age` on stderr, then the output of the v1 set, exit code 0 | the line `unsupported manifest version: v/manifest.age` on stderr, then the same output of the v1 set, exit code 0 |
 
 ## The text of a cancel
 
@@ -119,7 +130,7 @@ are the same:
 | Window of the signal | Go binary | Rust binary |
 |---|---|---|
 | After the shard scan and before the first read of the payload header, for example in the reconstruction of a large set, in `restore` or `verify` | One line for each native identity in `-identity` order: `payload: failed to read header: parsing age header: failed to read intro: context canceled` for the first identity, and `failed to read header: parsing age header: failed to read intro: context canceled` for each other identity. Exit code 1, no report. `restore` removes its `.partial` and does not change `-out` | One line: `payload: context canceled`. Exit code 1, no report. `restore` removes its `.partial` and does not change `-out` |
-| In the decrypt of `manifest.age`, in `restore` or `verify` | `context canceled` (from the first shard read), exit code 1, no report, no file changes | `context canceled: <path of manifest.age>`, exit code 1, no report, no file changes |
+| In the decrypt of `manifest.age`, in `restore` or `verify`, also of the second or a later copy of `manifest.age` with many `-in` directories | `context canceled` (from the first shard read), exit code 1, no report, no file changes | One line: `context canceled: <path of the manifest.age of the decrypt>`, exit code 1, no report, no file changes |
 | After the last payload chunk authenticates and before the reader checks for the end of the file, in `restore` or `verify` | `payload: non-EOF error reading after end of encrypted file: context canceled` (`internal/stream/stream.go` of `filippo.io/age` v1.3.1), exit code 1, no report. `restore` removes its `.partial` and does not change `-out` | `payload: context canceled`, exit code 1, no report. `restore` removes its `.partial` and does not change `-out` |
 
 The Go binary built from this tree gave the lines of the first row for

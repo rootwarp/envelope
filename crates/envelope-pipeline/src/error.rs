@@ -20,13 +20,9 @@ pub enum Feature {
     HybridKeys,
     /// Plugin identity stubs.
     PluginIdentities,
-    /// `restore` from more than one `-in` directory.
-    RestoreManyDirectories,
     /// `verify` with an identity bundle: manifest v2 and bundles come in a
     /// later phase.
     VerifyBundle,
-    /// `verify` from more than one `-in` directory.
-    VerifyManyDirectories,
     /// `split` with an identity bundle: manifest v2 and bundles come in a
     /// later phase.
     SplitBundle,
@@ -40,9 +36,7 @@ impl Feature {
             Feature::RestoreBundle => "restore with a bundle is not built yet",
             Feature::HybridKeys => "hybrid keys are not built yet",
             Feature::PluginIdentities => "plugin identities are not built yet",
-            Feature::RestoreManyDirectories => "restore from many directories is not built yet",
             Feature::VerifyBundle => "verify with a bundle is not built yet",
-            Feature::VerifyManyDirectories => "verify from many directories is not built yet",
             Feature::SplitBundle => "split with a bundle is not built yet",
         }
     }
@@ -66,9 +60,30 @@ pub enum Error {
     /// The `.partial` file of an earlier restore exists. Go
     /// `ErrPartialExists` with the path.
     PartialExists(PathBuf),
+    /// A check of an `-in` directory failed: the stat or the open. Go
+    /// `-in <dir>: <error>` of `resolveInDirs`, with the directory as the
+    /// operator gave it. Only a run with two or more `-in` values checks
+    /// the directories.
+    InDir(OsError),
+    /// An `-in` value is not a directory. Go `-in <dir>: not a directory`.
+    InDirNotDirectory(PathBuf),
     /// The shard directory has no `manifest.age`. Go `ErrNoManifest` with the
     /// path of the manifest.
     NoManifest(PathBuf),
+    /// No `-in` directory of a run with many directories has
+    /// `manifest.age`. Go `ErrNoManifest` with each path that was searched,
+    /// in `-in` order.
+    NoManifestSearched(Vec<PathBuf>),
+    /// Two manifests authenticated and their MACs are not equal (ADR 0010).
+    /// Go `ErrConflictingManifests`. No shard was read.
+    ConflictingManifests {
+        /// The manifest that the run chose first, in `-in` order.
+        first: PathBuf,
+        /// The manifest that does not agree with `first`.
+        second: PathBuf,
+        /// The two manifests have different versions.
+        mixed: bool,
+    },
     /// `manifest.age` is not a regular file.
     ManifestNotRegular(PathBuf),
     /// `manifest.age` is larger than the cap of `envelope-crypt`. Go
@@ -157,7 +172,7 @@ pub enum Error {
 }
 
 /// Gives `text`, `": "` and the bytes of `path`.
-fn with_path(text: &[u8], path: &Path) -> Vec<u8> {
+pub(crate) fn with_path(text: &[u8], path: &Path) -> Vec<u8> {
     [text, b": ", path.as_os_str().as_bytes()].concat()
 }
 
@@ -168,7 +183,7 @@ fn path_prefix(prefix: &[u8], path: &Path, inner: &[u8]) -> Vec<u8> {
 
 /// The text of an error of `envelope_manifest::open`. The error of the key
 /// source is an [`envelope_key::Error`], whose bytes the function keeps.
-fn manifest_text(error: &envelope_manifest::Error) -> Vec<u8> {
+pub(crate) fn manifest_text(error: &envelope_manifest::Error) -> Vec<u8> {
     match error {
         envelope_manifest::Error::Other(inner) => match inner.downcast_ref::<envelope_key::Error>()
         {
@@ -190,7 +205,39 @@ impl Error {
             Error::PartialExists(path) => {
                 with_path(b"a .partial file from a previous run is present", path)
             }
+            Error::InDir(error) => path_prefix(b"-in ", error.path(), &error.render()),
+            Error::InDirNotDirectory(path) => path_prefix(b"-in ", path, b"not a directory"),
             Error::NoManifest(path) => with_path(b"no manifest.age in the shard directory", path),
+            Error::NoManifestSearched(paths) => {
+                let searched: Vec<&[u8]> = paths
+                    .iter()
+                    .map(|path| path.as_os_str().as_bytes())
+                    .collect();
+                [
+                    b"no manifest.age in the shard directory: searched ".as_slice(),
+                    &searched.join(b", ".as_slice()),
+                ]
+                .concat()
+            }
+            Error::ConflictingManifests {
+                first,
+                second,
+                mixed,
+            } => {
+                let tail: &[u8] = if *mixed {
+                    b": these directories hold manifests from different splits"
+                } else {
+                    b" describe different shard sets"
+                };
+                [
+                    b"conflicting manifests: ".as_slice(),
+                    first.as_os_str().as_bytes(),
+                    b" and ",
+                    second.as_os_str().as_bytes(),
+                    tail,
+                ]
+                .concat()
+            }
             Error::ManifestNotRegular(path) => {
                 with_path(b"manifest.age is not a regular file", path)
             }
@@ -244,9 +291,10 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Error::Key(error) => Some(error),
-            Error::File(error) | Error::CreatePartial(error) | Error::SyncPartial(error) => {
-                Some(error)
-            }
+            Error::File(error)
+            | Error::InDir(error)
+            | Error::CreatePartial(error)
+            | Error::SyncPartial(error) => Some(error),
             Error::Manifest { error, .. } => Some(error),
             Error::Erasure(error) => Some(error),
             Error::Payload(error) | Error::Abort { error, .. } => Some(error.as_ref()),
@@ -258,7 +306,10 @@ impl std::error::Error for Error {
             Error::NotBuilt(_)
             | Error::NoInDirectory
             | Error::PartialExists(_)
+            | Error::InDirNotDirectory(_)
             | Error::NoManifest(_)
+            | Error::NoManifestSearched(_)
+            | Error::ConflictingManifests { .. }
             | Error::ManifestNotRegular(_)
             | Error::ManifestTooLarge(_)
             | Error::StaleManifest { .. }

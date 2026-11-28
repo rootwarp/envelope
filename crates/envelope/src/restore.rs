@@ -262,15 +262,27 @@ mod tests {
         assert!(stdout.is_empty() && stderr.is_empty());
         assert!(!dir.exists(), "restore made a file");
 
-        let (result, _, _) = run_handler(&["-identity", "id", "-in", "a", "-in", "b", "-out", "o"]);
+        // Two -in values: the pipeline checks each directory first.
+        let a = dir.join("a");
+        let args = [
+            "-identity",
+            "id",
+            "-in",
+            a.to_str().expect("UTF-8"),
+            "-in",
+            "b",
+            "-out",
+            "o",
+        ];
+        let (result, stdout, stderr) = run_handler(&args);
         assert!(
             matches!(
                 &result,
-                Err(Error::Pipeline(envelope_pipeline::Error::NotBuilt(
-                    Feature::RestoreManyDirectories
-                )))
+                Err(Error::Pipeline(envelope_pipeline::Error::InDir(e))) if e.path() == a
             ),
             "{result:?}"
         );
+        assert!(stdout.is_empty() && stderr.is_empty());
+        assert!(!dir.exists(), "restore made a file");
     }
 }

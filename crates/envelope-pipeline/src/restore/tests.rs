@@ -138,7 +138,8 @@ fn select(session: &Session, set: &Copied, dir: &Path) -> (ShardSet, String) {
     let (shards, _) = open_shard_set(
         session,
         &[set.identity()],
-        dir,
+        &[dir.to_path_buf()],
+        false,
         Feature::RestoreBundle,
         &mut status,
     )

@@ -771,11 +771,20 @@ The Rust binary has these commands:
   binary yet. A bad `(k, n)` gives exit code 2 before any file is read or
   made.
 - `restore -identity identity.txt -in shards/ -out secret.bin` restores a v1
-  shard set from one directory. The stderr lines, the error texts and the
-  `.partial` rules are those of [Restore](#3-restore).
-- `verify -identity identity.txt -in shards/` checks a v1 shard set from one
-  directory. The report on stdout, the stderr lines and the exit codes are
-  those of the Go binary. The command writes no file.
+  shard set. The stderr lines, the error texts and the `.partial` rules are
+  those of [Restore](#3-restore).
+- `verify -identity identity.txt -in shards/` checks a v1 shard set. The
+  report on stdout, the stderr lines and the exit codes are those of the Go
+  binary. The command writes no file.
+- `restore` and `verify` accept a repeated `-in`, for shards on more than
+  one volume, for example
+  `restore -identity identity.txt -in /mnt/a -in /mnt/b -in /mnt/c -out secret.bin`.
+  The rules are those of the Go binary: the directories are searched in the
+  order given, the first usable copy of each shard wins, and two names of one
+  directory are one directory. The copies of `manifest.age` must agree, and
+  a conflict stops the command before it reads a shard. `restore` stops at
+  the first usable copy of each shard. `verify` reads each copy in each
+  directory and names each bad copy on stderr.
 - `help` and `-version`.
 
 The command `bind` is not in the Rust binary yet. The binary gives the
@@ -786,9 +795,7 @@ text in the table and exit code 1, and no file changes:
 
 | Input | Text |
 |---|---|
-| `restore` with more than one `-in` | `restore from many directories is not built yet` |
 | `restore` with an identity bundle | `restore with a bundle is not built yet` |
-| `verify` with more than one `-in` | `verify from many directories is not built yet` |
 | `verify` with an identity bundle | `verify with a bundle is not built yet` |
 | `recipient` with an identity bundle | `recipient with a bundle is not built yet` |
 | `split` with an identity bundle | `split with a bundle is not built yet` |
@@ -798,8 +805,9 @@ text in the table and exit code 1, and no file changes:
 ### Memory of the Rust restore and verify
 
 The Rust `restore` and `verify` join nothing. Each holds at most `k` shards
-and the data shards that it reconstructs. `verify` reads each other shard in
-blocks of 64 KiB and keeps none of it. `C` is the ciphertext size, and `d`
+and the data shards that it reconstructs, for any number of `-in`
+directories. `verify` reads each other shard and each other copy in blocks
+of 64 KiB and keeps none of it. `C` is the ciphertext size, and `d`
 is the number of data shards with no usable copy:
 
 - restore and verify ≤ (1 + d/k) × C + 16 MiB, by design

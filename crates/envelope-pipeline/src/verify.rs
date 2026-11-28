@@ -1,11 +1,12 @@
-//! `verify`: the check of a v1 shard set from one directory. The Go source
-//! is `Verify` of `internal/pipeline/verify.go`.
+//! `verify`: the check of a v1 shard set from one or more directories. The
+//! Go source is `Verify` of `internal/pipeline/verify.go`.
 //!
 //! `verify` is `restore` with a full scan and a sink that counts
 //! (architecture section 9.4):
 //!
 //! 1. Open the shard set ([`crate::inset`]). The pass reads and checks each
-//!    copy and reports each copy that is not usable.
+//!    copy in each directory, and reports each copy that is not usable.
+//!    It selects the copy that `restore` selects (ADR 0011).
 //! 2. Build one status for each slot: `ok`, `missing` or `corrupt`.
 //! 3. If fewer than `k` slots have a usable copy, the result is
 //!    `unrestorable` and the payload is skipped.
@@ -19,7 +20,7 @@
 
 use std::fmt;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::Session;
 use crate::error::{Error, Feature};
@@ -186,7 +187,7 @@ fn statuses(shards: &ShardSet) -> Vec<ShardStatus> {
         .collect()
 }
 
-/// Verifies the shard set in `dir`.
+/// Verifies the shard set in `options.in_dirs`.
 ///
 /// # Errors
 ///
@@ -195,13 +196,14 @@ fn statuses(shards: &ShardSet) -> Vec<ShardStatus> {
 pub(crate) fn verify(
     session: &Session,
     options: &VerifyOptions,
-    dir: &Path,
     status: &mut dyn Write,
 ) -> Result<VerifyOutcome, Error> {
+    // verify reads each copy of each slot (ADR 0011).
     let (shards, set) = open_shard_set(
         session,
         &options.identity_paths,
-        dir,
+        &options.in_dirs,
+        true,
         Feature::VerifyBundle,
         status,
     )?;

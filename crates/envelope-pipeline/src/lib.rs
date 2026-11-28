@@ -9,12 +9,12 @@
 //!   `internal/pipeline/keygen.go`.
 //! - [`Session::recipient`] gives the recipient of a file identity. The Go
 //!   source is `internal/pipeline/recipient.go`, the file identity part.
-//! - [`Session::restore`] restores the file of a v1 shard set from one
-//!   directory. The Go sources are `internal/pipeline/restore.go` and
+//! - [`Session::restore`] restores the file of a v1 shard set from one or
+//!   more directories. The Go sources are `internal/pipeline/restore.go` and
 //!   `internal/pipeline/inset.go`. Every v1 set that the Go binary wrote
 //!   restores byte for byte.
-//! - [`Session::verify`] checks a v1 shard set from one directory and gives
-//!   the report of the Go binary. The Go source is
+//! - [`Session::verify`] checks a v1 shard set from one or more directories
+//!   and gives the report of the Go binary. The Go source is
 //!   `internal/pipeline/verify.go`. It writes no file.
 //! - [`Session::split`] encrypts one file and writes a v1 shard set that the
 //!   Go binary restores byte for byte. [`validate_kn`] checks the shard
@@ -23,8 +23,8 @@
 //!
 //! A feature of a built command that a later phase adds gives
 //! [`Error::NotBuilt`] and exit code 1, before any file changes: `split`,
-//! `recipient`, `restore` and `verify` with a bundle, a hybrid key, a plugin
-//! identity, and `restore` and `verify` from more than one directory.
+//! `recipient`, `restore` and `verify` with a bundle, a hybrid key and a
+//! plugin identity.
 //!
 //! # Memory
 //!
@@ -170,7 +170,10 @@ impl Session {
     /// Restores the file of the shard set in `options.in_dirs` to
     /// `options.out_path`, mode 0600. The status lines go to `status`: each
     /// "unusable" line, then each "failed digest" line, then `restored <n>
-    /// bytes to <out>`.
+    /// bytes to <out>`. With two or more directories after the dedup, the
+    /// failures of the other manifest copies come first, and each shard line
+    /// names its path. The directories are searched in `-in` order, and the
+    /// first usable copy of each shard wins.
     ///
     /// The plaintext goes to `<out>.partial` and appears at `<out>` by rename
     /// only after the decrypt and the sync succeed. On a failure, the
@@ -179,19 +182,16 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// - [`Error::NotBuilt`] with [`Feature::RestoreManyDirectories`] for
-    ///   more than one `-in` directory, before any file is read.
     /// - [`Error::PartialExists`] for a leftover `.partial`, which does not
     ///   change.
-    /// - The manifest errors, the identity errors and the errors of the
-    ///   selection, of the reconstruction, of the decrypt and of the commit,
-    ///   each with the Go text.
+    /// - [`Error::NoInDirectory`], and the errors of the check of the
+    ///   directories, before any file is read.
+    /// - The manifest errors, [`Error::ConflictingManifests`] before any
+    ///   shard is read, the identity errors and the errors of the selection,
+    ///   of the reconstruction, of the decrypt and of the commit, each with
+    ///   the Go text.
     pub fn restore(&self, options: &RestoreOptions, status: &mut dyn Write) -> Result<(), Error> {
-        match options.in_dirs.as_slice() {
-            [dir] => restore::restore(self, options, dir, status),
-            [] => Err(Error::NoInDirectory),
-            _ => Err(Error::NotBuilt(Feature::RestoreManyDirectories)),
-        }
+        restore::restore(self, options, status)
     }
 
     /// Encrypts `options.in_path` to the identity of
@@ -225,7 +225,10 @@ impl Session {
 
     /// Checks the shard set in `options.in_dirs` and gives its report. The
     /// status lines go to `status`: each "unusable" line, then each "failed
-    /// digest" line. The command reads each shard file and writes no file.
+    /// digest" line. The command reads each copy of each shard file in each
+    /// directory, and writes no file. It selects the copy that `restore`
+    /// selects, and its stderr also names each bad copy that `restore` does
+    /// not read (ADR 0011).
     ///
     /// The outcome has the report and, for `damaged` and `unrestorable`, the
     /// error of the result. The binary prints the report also in these
@@ -235,11 +238,13 @@ impl Session {
     ///
     /// An error with no report:
     ///
-    /// - [`Error::NotBuilt`] with [`Feature::VerifyManyDirectories`] for
-    ///   more than one `-in` directory, before any file is read, and with
-    ///   [`Feature::VerifyBundle`] for an identity bundle.
+    /// - [`Error::NoInDirectory`] and the errors of the check of the
+    ///   directories, before any file is read.
+    /// - [`Error::NotBuilt`] with [`Feature::VerifyBundle`] for an identity
+    ///   bundle.
     /// - The manifest errors, the identity errors and the errors of the
-    ///   selection, each with the Go text and the same text as `restore`.
+    ///   selection, and [`Error::ConflictingManifests`], each with the Go
+    ///   text and the same text as `restore`.
     /// - A cancel: [`Error::Canceled`] in the selection, and `payload:
     ///   context canceled` in the decrypt.
     pub fn verify(
@@ -247,11 +252,7 @@ impl Session {
         options: &VerifyOptions,
         status: &mut dyn Write,
     ) -> Result<VerifyOutcome, Error> {
-        match options.in_dirs.as_slice() {
-            [dir] => verify::verify(self, options, dir, status),
-            [] => Err(Error::NoInDirectory),
-            _ => Err(Error::NotBuilt(Feature::VerifyManyDirectories)),
-        }
+        verify::verify(self, options, status)
     }
 }
 

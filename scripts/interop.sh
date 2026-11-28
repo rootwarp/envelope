@@ -7,6 +7,7 @@
 #        scripts/interop.sh verify path/to/rust/envelope
 #        scripts/interop.sh age path/to/age-write
 #        scripts/interop.sh v1 path/to/rust/envelope
+#        scripts/interop.sh multidir path/to/rust/envelope
 #
 # The script builds the Go binary from this tree as envelope-go and prints
 # its version. The optional argument is the Rust binary. Without a stage,
@@ -78,6 +79,21 @@
 #   3. The maximum resident set of the Rust split of 36 MiB at (3, 5) is at
 #      or below (1 + 1/k + 0.5) times the ciphertext length, plus 16 MiB.
 #      The Go binary restores that set with two data shards removed.
+# The stage multidir runs the demo of phase P5 with the set
+# fixtures/v1-shardset in more than one -in directory:
+#   1. The Rust binary restores and verifies the set with its shards in
+#      three directories a, b and c, with a copy of manifest.age in each.
+#   2. The Rust verify of the layout of fixtures/v1-multidir (b/manifest.age
+#      is a directory) gives the stdout and the stderr of the capture, byte
+#      for byte.
+#   3. Each binary restores and verifies the same layouts: the demo, the
+#      capture, a slot rescued by a later directory, the manifest in the
+#      last directory only, three spellings of one directory, two manifests
+#      that do not agree, a missing directory, no manifest, and a FIFO at a
+#      shard path and at the path of manifest.age. The exit codes, the
+#      stdout bytes and the stderr bytes are equal, the restored files are
+#      equal, and the Rust verify changes no file. Each run has a limit of
+#      60 seconds, so a read that waits on a FIFO fails the stage.
 # The script prints recipients and error texts, never an identity line.
 # Each binary runs with stdin from /dev/null, so no run waits for input.
 #
@@ -101,7 +117,7 @@ absolute() {
 
 stage=
 case "${1:-}" in
-identity | restore | verify | age | v1)
+identity | restore | verify | age | v1 | multidir)
 	stage=$1
 	shift
 	[ "$#" -eq 1 ] || usage "interop: the stage $stage needs the Rust binary"
@@ -152,6 +168,7 @@ stage_restore=$repo/scripts/interop-restore.sh
 stage_verify=$repo/scripts/interop-verify.sh
 stage_age=$repo/scripts/interop-age.sh
 stage_v1=$repo/scripts/interop-v1.sh
+stage_multidir=$repo/scripts/interop-multidir.sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/envelope-interop.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 chmod 700 "$work"
@@ -191,6 +208,11 @@ fi
 if [ "$stage" = v1 ]; then
 	# shellcheck source=scripts/interop-v1.sh
 	. "$stage_v1"
+	exit 0
+fi
+if [ "$stage" = multidir ]; then
+	# shellcheck source=scripts/interop-multidir.sh
+	. "$stage_multidir"
 	exit 0
 fi
 

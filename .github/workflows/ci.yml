@@ -131,6 +131,13 @@ jobs:
       - name: Interop (split demo, v1 both directions and memory test of P4)
         run: scripts/interop.sh v1 target/${{ matrix.target }}/release/envelope
 
+      # The demo of P5: restore and verify from three directories, the
+      # capture of fixtures/v1-multidir, and the same output of both
+      # binaries for each layout of many directories. The release binary of
+      # the restore step runs.
+      - name: Interop (many-directory demo of P5)
+        run: scripts/interop.sh multidir target/${{ matrix.target }}/release/envelope
+
       - name: cargo deny
         if: runner.os == 'Linux'
         run: |

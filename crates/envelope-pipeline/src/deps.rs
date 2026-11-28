@@ -96,6 +96,15 @@ pub(crate) struct Deps {
     /// The number of identity file reads of `split`.
     #[cfg(test)]
     pub(crate) identity_reads: std::cell::Cell<usize>,
+    /// The SHA-256 of each manifest blob that `restore` and `verify`
+    /// decrypt, in the order of the decrypts: the counting opener of the Go
+    /// tests.
+    #[cfg(test)]
+    pub(crate) manifest_opens: std::cell::RefCell<Vec<[u8; envelope_erasure::DIGEST_LEN]>>,
+    /// Runs before each manifest decrypt of `restore` and `verify`, with
+    /// the number of the decrypt, from 1. A test cancels there.
+    #[cfg(test)]
+    pub(crate) before_manifest_open: Option<Box<dyn Fn(usize)>>,
 }
 
 impl fmt::Debug for Deps {

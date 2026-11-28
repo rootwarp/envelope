@@ -568,25 +568,10 @@ fn test_verify_of_an_unreadable_shard() {
     assert_eq!(status, "unusable shard at index 0\n");
 }
 
-// The not-built features come before any file is read.
+// No -in directory gives the Go text.
 #[test]
-fn test_verify_from_many_directories_is_not_built_yet() {
+fn test_verify_with_no_directory_gives_the_go_text() {
     let dir = TempDir::new();
-    for in_dirs in [&["a", "b"][..], &["a", "a"], &["a", "b", "c"]] {
-        let options = VerifyOptions {
-            identity_paths: vec![dir.join("id.txt")],
-            in_dirs: in_dirs.iter().map(|d| dir.join(d)).collect(),
-        };
-        let mut status = Vec::new();
-        let error = plain()
-            .verify(&options, &mut status)
-            .expect_err("many directories");
-        assert!(
-            matches!(error, Error::NotBuilt(Feature::VerifyManyDirectories)),
-            "{error:?}"
-        );
-        assert!(status.is_empty());
-    }
     let options = VerifyOptions {
         identity_paths: vec![dir.join("id.txt")],
         in_dirs: Vec::new(),

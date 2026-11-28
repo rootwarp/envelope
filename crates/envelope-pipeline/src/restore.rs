@@ -1,4 +1,4 @@
-//! `restore`: the file of a v1 shard set from one directory. The Go source
+//! `restore`: the file of a v1 shard set from one or more directories. The Go source
 //! is `Restore` and `decryptToFile` of `internal/pipeline/restore.go`.
 //!
 //! The steps (architecture section 9.4):
@@ -43,11 +43,11 @@ pub(crate) fn partial_path(out: &Path) -> PathBuf {
     PathBuf::from(partial)
 }
 
-/// Restores the file of the shard set in `dir` to `options.out_path`.
+/// Restores the file of the shard set in `options.in_dirs` to
+/// `options.out_path`.
 pub(crate) fn restore(
     session: &Session,
     options: &RestoreOptions,
-    dir: &Path,
     status: &mut dyn Write,
 ) -> Result<(), Error> {
     let out = &options.out_path;
@@ -60,10 +60,12 @@ pub(crate) fn restore(
         Err(error) => return Err(OsError::new("lstat", &partial, error).into()),
     }
 
+    // restore stops at the first usable copy of each slot (ADR 0011).
     let (shards, set) = open_shard_set(
         session,
         &options.identity_paths,
-        dir,
+        &options.in_dirs,
+        false,
         Feature::RestoreBundle,
         status,
     )?;

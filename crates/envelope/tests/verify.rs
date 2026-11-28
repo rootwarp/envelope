@@ -346,18 +346,23 @@ fn test_verify_of_absent_paths_gives_no_manifest() {
     assert!(!absent_path("").exists(), "verify made the directory");
 }
 
-// More than one -in is a feature of a later phase.
+// Each flag form of more than one -in reaches the pipeline of many
+// directories. It checks each directory before any read.
 #[test]
-fn test_verify_from_many_directories_is_not_built_yet() {
+fn test_verify_from_many_directories_checks_each_directory() {
+    let a = absent_path("a");
+    let a = a.to_str().expect("UTF-8");
+    let (in_a, in_b) = (format!("-in={a}"), format!("--in={a}"));
     for list in [
-        &["verify", "-identity", "id", "-in", "a", "-in", "b"][..],
-        &["verify", "-identity", "id", "-in=a", "--in=a"],
+        &["verify", "-identity", "id", "-in", a, "-in", "b"][..],
+        &["verify", "-identity", "id", &in_a, &in_b],
     ] {
         run(list).assert_failure(
             &format!("{list:?}"),
-            "verify from many directories is not built yet",
+            &format!("-in {a}: stat {a}: no such file or directory"),
         );
     }
+    assert!(!absent_path("").exists(), "verify made the directory");
 }
 
 #[test]

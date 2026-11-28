@@ -110,7 +110,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use envelope_pipeline::{Feature, ShardState, ShardStatus, VerifyResult};
+    use envelope_pipeline::{ShardState, ShardStatus, VerifyResult};
 
     use super::*;
     use crate::parser::parse;
@@ -487,7 +487,7 @@ mod tests {
     }
 
     // The handler of the row calls the pipeline: the absent manifest comes
-    // first, and more than one -in is a feature of a later phase.
+    // first for one -in, and the check of each directory for two.
     #[test]
     fn test_verify_handler_calls_the_pipeline() {
         let dir =
@@ -516,13 +516,19 @@ mod tests {
             ),
             "{result:?}"
         );
-        let result = run(&["-identity", "id", "-in", "a", "-in", "b"]);
+        let a = dir.join("a");
+        let result = run(&[
+            "-identity",
+            "id",
+            "-in",
+            a.to_str().expect("UTF-8"),
+            "-in",
+            "b",
+        ]);
         assert!(
             matches!(
                 &result,
-                Err(Error::Pipeline(envelope_pipeline::Error::NotBuilt(
-                    Feature::VerifyManyDirectories
-                )))
+                Err(Error::Pipeline(envelope_pipeline::Error::InDir(e))) if e.path() == a
             ),
             "{result:?}"
         );

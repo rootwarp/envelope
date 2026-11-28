@@ -1277,8 +1277,8 @@ fn test_verify_from_a_directory_with_a_comma_or_a_space() {
     }
 }
 
-// A feature of a later phase: a bundle, a hybrid identity, a plugin
-// identity and more than one -in. The Rust binary gives the text of the
+// A feature of a later phase: a bundle, a hybrid identity and a plugin
+// identity. The Rust binary gives the text of the
 // feature, exit code 1 and no report, and no file changes. The Go binary
 // has each feature, so known-differences.md lists each row.
 #[test]
@@ -1300,8 +1300,7 @@ fn test_verify_of_later_features_is_not_built_yet() {
     let hybrid = fixtures.join("v2-hybrid/pq.identity.txt");
     let plugin = fixtures.join("malformed/identity-plugin-malformed/id.txt");
     let shards = set.shards();
-    let identity = set.identity();
-    let cases: [(&[&Path], Vec<&Path>, &str); 5] = [
+    let cases: [(&[&Path], Vec<&Path>, &str); 4] = [
         (
             &[&bundle],
             vec![&shards],
@@ -1317,11 +1316,6 @@ fn test_verify_of_later_features_is_not_built_yet() {
             &[&plugin],
             vec![&shards],
             "plugin identities are not built yet",
-        ),
-        (
-            &[&identity],
-            vec![&shards, &shards],
-            "verify from many directories is not built yet",
         ),
     ];
     for (identities, dirs, text) in cases {
@@ -2076,7 +2070,6 @@ fn assert_streams(out: &Output, code: i32, stdout: &[u8], stderr: &[u8], name: &
 // restore gives the payload back byte for byte, and verify reports a
 // healthy set and changes no file.
 #[test]
-#[ignore = "P5"]
 fn test_many_directories_phase_demo() {
     let dir = ScatterDir::new();
     dir.add("a", &[0], true);
@@ -2106,7 +2099,6 @@ fn test_many_directories_phase_demo() {
 // verify gives the stdout and the stderr of the capture byte for byte.
 // restore gives the same stderr line, then the status line.
 #[test]
-#[ignore = "P5"]
 fn test_many_directories_equal_the_go_capture() {
     let capture = fixtures().join("v1-multidir");
     let stdout = fs::read(capture.join("stdout")).expect("read the stdout of the capture");
@@ -2132,7 +2124,6 @@ fn test_many_directories_equal_the_go_capture() {
 // each shard. The first directory with no manifest is the normal case of a
 // scatter, so stderr has no line for it.
 #[test]
-#[ignore = "P5"]
 fn test_many_directories_with_the_manifest_in_the_second_directory_only() {
     let dir = ScatterDir::new();
     dir.add("a", &[0, 1, 2, 3, 4], false);
@@ -2158,7 +2149,6 @@ fn test_many_directories_with_the_manifest_in_the_second_directory_only() {
 // one directory have no path. shard-02 is corrupt, so the lines are not
 // empty.
 #[test]
-#[ignore = "P5"]
 fn test_two_spellings_of_one_directory_are_one_directory() {
     let dir = ScatterDir::new();
     let d = dir.add("d", &[0, 1, 2, 3, 4], true);
@@ -2224,7 +2214,6 @@ fn test_two_spellings_of_one_directory_are_one_directory() {
 // before it reads a shard: shard-00 of a is corrupt, and no line names it.
 // restore writes no file, and verify prints no report.
 #[test]
-#[ignore = "P5"]
 fn test_conflict_between_two_authentic_manifests() {
     let dir = ScatterDir::new();
     let a = dir.add("a", &[0, 1, 2, 3, 4], true);
@@ -2275,4 +2264,294 @@ fn test_conflict_between_two_authentic_manifests() {
             &format!("verify -in {name}"),
         );
     }
+}
+
+// The cases of cmd/envelope/indir_test.go that need the pipeline of many
+// directories. Each expected stream is the Go text.
+
+impl ScatterDir {
+    /// Makes the directory `name` with each shard and `manifest.age`.
+    fn add_all(&self, name: &str) -> PathBuf {
+        self.add(name, &[0, 1, 2, 3, 4], true)
+    }
+
+    /// Changes the first byte of the file `relative`.
+    fn flip(&self, relative: &str) {
+        let path = self.root().join(relative);
+        let mut bytes = fs::read(&path).expect("read a file");
+        bytes[0] ^= 0x01;
+        fs::write(&path, bytes).expect("write a file");
+    }
+
+    /// Asserts a failure of `out` with exit code 1, no stdout and `line` as
+    /// the only stderr line. No `-out` and no `.partial` exist.
+    fn assert_refused(&self, out: &Output, line: &str, name: &str) {
+        assert_streams(out, 1, b"", format!("{line}\n").as_bytes(), name);
+        assert!(!self.root().join("secret.bin").exists(), "{name}: -out");
+        assert!(
+            !self.root().join("secret.bin.partial").exists(),
+            "{name}: .partial"
+        );
+    }
+}
+
+// TestFlagAccumulationForms: each flag form gives the directories in the
+// order of the command line, and the order is the search order. a has a
+// corrupt shard-00: the line names it only if a comes first.
+#[test]
+fn test_each_flag_form_restores_in_the_given_order() {
+    let dir = ScatterDir::new();
+    dir.add_all("a");
+    dir.add_all("b");
+    dir.flip("a/shard-00");
+    let forms: [(&[&str], bool); 8] = [
+        (&["-in", "a", "-in", "b"], true),
+        (&["-in=a", "-in=b"], true),
+        (&["--in", "a", "--in", "b"], true),
+        (&["--in=a", "--in=b"], true),
+        (&["-in", "a", "--in=b"], true),
+        (&["--in", "a", "-in=b"], true),
+        (&["-in=a", "--in", "b"], true),
+        (&["-in", "b", "-in", "a"], false),
+    ];
+    for (form, a_first) in forms {
+        let name = form.join(" ");
+        let mut args = vec!["restore", "-identity", "id.txt"];
+        args.extend(form);
+        args.extend(["-out", "secret.bin"]);
+        let out = dir.run(&args);
+        let line = if a_first {
+            "failed digest at index 0: a/shard-00\n"
+        } else {
+            ""
+        };
+        let stderr = format!("{line}restored 4096 bytes to secret.bin\n");
+        assert_streams(&out, 0, b"", stderr.as_bytes(), &name);
+        dir.assert_payload("secret.bin");
+        fs::remove_file(dir.root().join("secret.bin")).expect("remove -out");
+    }
+}
+
+// TestInDirMustExist: with two or more -in values, each directory is
+// checked before any read. One absent -in gives the absent manifest, as
+// in P4.
+#[test]
+fn test_each_in_directory_must_exist() {
+    let dir = ScatterDir::new();
+    dir.add_all("shards");
+    fs::write(dir.root().join("file"), b"").expect("write a file");
+    fs::create_dir(dir.root().join("locked")).expect("make a directory");
+    for (other, line) in [
+        (
+            "missing",
+            "-in missing: stat missing: no such file or directory",
+        ),
+        ("file", "-in file: not a directory"),
+    ] {
+        let out = dir.restore(&["shards", other], "secret.bin");
+        dir.assert_refused(&out, line, other);
+        let out = dir.verify(&["shards", other]);
+        dir.assert_refused(&out, line, other);
+    }
+
+    let locked = dir.root().join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod");
+    // The superuser opens a directory of mode 0000.
+    if fs::File::open(&locked).is_err() {
+        let out = dir.restore(&["shards", "locked"], "secret.bin");
+        dir.assert_refused(&out, "-in locked: open locked: permission denied", "0000");
+    }
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("chmod");
+
+    let out = dir.restore(&["nope"], "secret.bin");
+    dir.assert_refused(
+        &out,
+        "no manifest.age in the shard directory: nope/manifest.age",
+        "one nope",
+    );
+    let out = dir.restore(&["nope", "nope/"], "secret.bin");
+    dir.assert_refused(
+        &out,
+        "-in nope: stat nope: no such file or directory",
+        "two nope",
+    );
+}
+
+// TestWrongIdentityPrintedOnceScattered: a wrong identity over two
+// directories prints its error one time.
+#[test]
+fn test_wrong_identity_printed_once_scattered() {
+    let dir = ScatterDir::new();
+    dir.add_all("a");
+    dir.add_all("b");
+    let out = dir.run(&["keygen", "-out", "other.txt"]);
+    assert_streams(&out, 0, b"", b"", "keygen");
+    let line = "no identity matched the file: other.txt";
+    let out = dir.run(&[
+        "restore",
+        "-identity",
+        "other.txt",
+        "-in",
+        "a",
+        "-in",
+        "b",
+        "-out",
+        "secret.bin",
+    ]);
+    dir.assert_refused(&out, line, "restore");
+    let out = dir.run(&["verify", "-identity", "other.txt", "-in", "a", "-in", "b"]);
+    dir.assert_refused(&out, line, "verify");
+}
+
+// TestScatteredMarkerNeverReachesOutput: a marker in the payload and the
+// identity never reach a stream of a run over two directories. rust_in
+// checks each stream for an identity line.
+#[test]
+fn test_scattered_marker_never_reaches_output() {
+    let dir = ScatterDir::new();
+    let marker = b"MARKERxyzzy-payload-marker";
+    let mut payload = opaque(4096);
+    payload[1024..1024 + marker.len()].copy_from_slice(marker);
+    fs::write(dir.root().join("in.bin"), &payload).expect("write the input");
+    let out = dir.run(&["keygen", "-out", "mine.txt"]);
+    assert_streams(&out, 0, b"", b"", "keygen");
+    let out = dir.run(&[
+        "split",
+        "-identity",
+        "mine.txt",
+        "-in",
+        "in.bin",
+        "-out",
+        "shards",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "split: {out:?}");
+    let shards = dir.root().join("shards");
+    for (index, name) in ["a", "b"].iter().enumerate() {
+        let target = dir.root().join(name);
+        fs::create_dir(&target).expect("make a directory");
+        fs::copy(shards.join("manifest.age"), target.join("manifest.age"))
+            .expect("copy the manifest");
+        for shard in (index..5).step_by(2) {
+            fs::copy(
+                shards.join(shard_name(shard)),
+                target.join(shard_name(shard)),
+            )
+            .expect("copy a shard");
+        }
+    }
+    let has = |bytes: &[u8]| bytes.windows(marker.len()).any(|w| w == marker);
+    let out = dir.run(&[
+        "restore",
+        "-identity",
+        "mine.txt",
+        "-in",
+        "a",
+        "-in",
+        "b",
+        "-out",
+        "out.bin",
+    ]);
+    assert_streams(&out, 0, b"", b"restored 4096 bytes to out.bin\n", "restore");
+    assert!(
+        !has(&out.stdout) && !has(&out.stderr),
+        "the marker is in a stream"
+    );
+    assert!(
+        has(&fs::read(dir.root().join("out.bin")).expect("read -out")),
+        "the marker is not in the restored file"
+    );
+    let out = dir.run(&["verify", "-identity", "mine.txt", "-in", "a", "-in", "b"]);
+    assert_eq!(out.status.code(), Some(0), "verify: {out:?}");
+    assert!(
+        !has(&out.stdout) && !has(&out.stderr),
+        "the marker is in a stream"
+    );
+}
+
+// TestAsGivenDiagnosticPath: the path of a line is Go filepath.Join of the
+// -in value as given: "./a" gives "a/shard-01", never an absolute path.
+#[test]
+fn test_as_given_diagnostic_path() {
+    let dir = ScatterDir::new();
+    dir.add_all("a");
+    dir.add_all("b");
+    dir.flip("a/shard-01");
+    let out = dir.restore(&["./a", "./b"], "secret.bin");
+    assert_streams(
+        &out,
+        0,
+        b"",
+        b"failed digest at index 1: a/shard-01\nrestored 4096 bytes to secret.bin\n",
+        "restore",
+    );
+}
+
+// TestScanDepthDiscriminator (ADR 0011): an unreadable later copy of a slot
+// that a holds intact. restore does not open it and does not name it.
+// verify opens it, names it and reports a healthy set.
+#[test]
+fn test_scan_depth_discriminator() {
+    let dir = ScatterDir::new();
+    dir.add_all("a");
+    let b = dir.add_all("b");
+    let decoy = b.join(shard_name(2));
+    fs::set_permissions(&decoy, fs::Permissions::from_mode(0o000)).expect("chmod");
+    // The superuser reads a file of mode 0000.
+    if fs::File::open(&decoy).is_ok() {
+        return;
+    }
+    let out = dir.restore(&["a", "b"], "secret.bin");
+    assert_streams(
+        &out,
+        0,
+        b"",
+        b"restored 4096 bytes to secret.bin\n",
+        "restore",
+    );
+    let out = dir.verify(&["a", "b"]);
+    assert_streams(
+        &out,
+        0,
+        multi_healthy().as_bytes(),
+        b"unusable shard at index 2: b/shard-02\n",
+        "verify",
+    );
+    fs::set_permissions(&decoy, fs::Permissions::from_mode(0o644)).expect("chmod");
+}
+
+// TestVerifyWritesNothingScattered: neither command writes into -in, also
+// with a directory of mode 0555 that holds files of mode 0444.
+#[test]
+fn test_verify_writes_nothing_scattered() {
+    let dir = ScatterDir::new();
+    let rw = dir.add_all("rw");
+    let ro = dir.add_all("ro");
+    for entry in fs::read_dir(&ro).expect("read a directory") {
+        let path = entry.expect("an entry").path();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).expect("chmod");
+    }
+    fs::set_permissions(&ro, fs::Permissions::from_mode(0o555)).expect("chmod");
+    let before = (snapshot(&rw), snapshot(&ro));
+    let out = dir.verify(&["rw", "ro"]);
+    assert_streams(&out, 0, multi_healthy().as_bytes(), b"", "verify");
+    assert_eq!(
+        (snapshot(&rw), snapshot(&ro)),
+        before,
+        "verify changed a file"
+    );
+    let out = dir.restore(&["rw", "ro"], "secret.bin");
+    assert_streams(
+        &out,
+        0,
+        b"",
+        b"restored 4096 bytes to secret.bin\n",
+        "restore",
+    );
+    dir.assert_payload("secret.bin");
+    assert_eq!(
+        (snapshot(&rw), snapshot(&ro)),
+        before,
+        "restore changed a file"
+    );
+    fs::set_permissions(&ro, fs::Permissions::from_mode(0o755)).expect("chmod");
 }

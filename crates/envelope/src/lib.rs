@@ -158,8 +158,9 @@ mod tests {
     }
 
     // The row of restore calls the pipeline, not the stub of the table
-    // (Action::NotBuilt). The pipeline reads the absent manifest first, and
-    // more than one -in is a feature of a later phase. Neither makes a file.
+    // (Action::NotBuilt). With one -in, the pipeline reads the absent
+    // manifest first. With two -in values, it checks each directory first.
+    // Neither makes a file.
     #[test]
     fn test_restore_calls_the_pipeline() {
         let dir = std::env::temp_dir().join(format!("envelope-lib-restore-{}", std::process::id()));
@@ -199,9 +200,8 @@ mod tests {
         assert!(
             matches!(
                 &result,
-                Err(Error::Pipeline(envelope_pipeline::Error::NotBuilt(
-                    envelope_pipeline::Feature::RestoreManyDirectories
-                )))
+                Err(Error::Pipeline(envelope_pipeline::Error::InDir(e)))
+                    if e.path() == dir.join("shards")
             ),
             "{result:?}"
         );

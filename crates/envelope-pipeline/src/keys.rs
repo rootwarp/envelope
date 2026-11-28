@@ -119,14 +119,31 @@ impl MacKeySource for Bridge<'_, '_> {
 /// Tells if the error of `envelope_manifest::open` is, or holds, the wrong
 /// identity sentinel. This is Go `errors.Is(err, crypt.ErrWrongIdentity)`.
 pub(crate) fn is_wrong_identity(error: &envelope_manifest::Error) -> bool {
+    holds_crypt(error, &|crypt| {
+        matches!(crypt, envelope_crypt::Error::WrongIdentity)
+    })
+}
+
+/// Tells if the error of `envelope_manifest::open` is, or holds, a cancel:
+/// the set read the token before an identity attempt.
+pub(crate) fn is_canceled(error: &envelope_manifest::Error) -> bool {
+    holds_crypt(error, &|crypt| {
+        matches!(crypt, envelope_crypt::Error::Canceled)
+    })
+}
+
+/// Tells if the error of `envelope_manifest::open` holds an error of
+/// `envelope-crypt` that `matches`.
+fn holds_crypt(
+    error: &envelope_manifest::Error,
+    matches: &dyn Fn(&envelope_crypt::Error) -> bool,
+) -> bool {
     let envelope_manifest::Error::Other(inner) = error else {
         return false;
     };
     inner
         .downcast_ref::<envelope_key::Error>()
-        .is_some_and(|key| {
-            key.any_crypt(&|crypt| matches!(crypt, envelope_crypt::Error::WrongIdentity))
-        })
+        .is_some_and(|key| key.any_crypt(matches))
 }
 
 #[cfg(test)]
