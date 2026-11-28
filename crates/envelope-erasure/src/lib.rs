@@ -28,10 +28,12 @@
 //! buffer and gives views of it to the coder. The data region is
 //! `k · stripe_len` bytes, and the bytes after the ciphertext are zero.
 //!
-//! # This build
+//! # Parity rows
 //!
-//! This build has [`validate`], [`Coder::reconstruct_data`] and the
-//! digest. The parity encoder is not built yet.
+//! [`Coder::encode_row`] computes one parity shard `j`, `k <= j < n`, from
+//! the `k` data views into a buffer of the caller. The caller uses one
+//! buffer for each parity row in turn, so the split needs one stripe of
+//! memory for the parity. The function allocates nothing.
 #![forbid(unsafe_code)]
 
 mod coder;

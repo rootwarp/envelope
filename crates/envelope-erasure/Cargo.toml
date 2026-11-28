@@ -12,7 +12,16 @@ publish.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+# The seed of each property test, so that each run checks new input.
+getrandom.workspace = true
 reed-solomon-erasure.workspace = true
+
+# Times the parity encode of 36 MiB for this coder and for the oracle:
+# cargo bench -p envelope-erasure --bench encode. cargo test does not build
+# it.
+[[bench]]
+name = "encode"
+harness = false
 
 [lints]
 workspace = true

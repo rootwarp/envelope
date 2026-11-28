@@ -81,6 +81,50 @@ impl Coder {
         ciphertext_len.div_ceil(self.k as u64)
     }
 
+    /// Computes parity shard `j` from the `k` data shards, into `out`.
+    ///
+    /// `j` is the index of the parity shard in the shard set:
+    /// `k <= j < n`. `data` holds the `k` data shards in index order, as
+    /// views of the padded ciphertext buffer. `out` gets the parity shard.
+    /// The old bytes of `out` do not go into the result, so the caller can
+    /// use one buffer for each parity row (architecture section 11).
+    ///
+    /// All shards and `out` have the same length. A length of zero gives
+    /// an empty parity shard. The function allocates nothing.
+    ///
+    /// # Errors
+    ///
+    /// These errors, in this order. On an error, `out` does not change.
+    ///
+    /// - [`Error::ParityRow`] if `j` is less than `k` or is not less than
+    ///   `n`.
+    /// - [`Error::DataShardCount`] if `data` does not hold `k` shards.
+    /// - [`Error::ShardSize`] if a data shard and `out` have different
+    ///   lengths.
+    pub fn encode_row(&self, j: usize, data: &[&[u8]], out: &mut [u8]) -> Result<(), Error> {
+        if j < self.k || j >= self.n {
+            return Err(Error::ParityRow {
+                row: j,
+                k: self.k,
+                n: self.n,
+            });
+        }
+        if data.len() != self.k {
+            return Err(Error::DataShardCount {
+                need: self.k,
+                have: data.len(),
+            });
+        }
+        if data.iter().any(|shard| shard.len() != out.len()) {
+            return Err(Error::ShardSize);
+        }
+        out.fill(0);
+        for (&coefficient, shard) in self.parity.row(j - self.k).iter().zip(data) {
+            gf::mul_add(coefficient, shard, out);
+        }
+        Ok(())
+    }
+
     /// Fills each missing data shard from `k` shards that are present.
     ///
     /// `shards` has `n` positional slots: slot `i` holds shard `i` or is
@@ -241,3 +285,6 @@ mod tests;
 
 #[cfg(test)]
 mod reconstruct_tests;
+
+#[cfg(test)]
+mod encode_tests;

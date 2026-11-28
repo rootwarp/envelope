@@ -8,10 +8,10 @@ use super::*;
 
 /// A small deterministic generator (SplitMix64). The tests need repeatable
 /// input, not secret input.
-struct SplitMix64(u64);
+pub(super) struct SplitMix64(pub(super) u64);
 
 impl SplitMix64 {
-    fn next_u64(&mut self) -> u64 {
+    pub(super) fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -21,17 +21,17 @@ impl SplitMix64 {
 
     /// A value in `low..=high`. The small bias of the remainder does not
     /// matter for a test.
-    fn in_range(&mut self, low: usize, high: usize) -> usize {
+    pub(super) fn in_range(&mut self, low: usize, high: usize) -> usize {
         let span = u64::try_from(high - low + 1).expect("the span fits in u64");
         low + usize::try_from(self.next_u64() % span).expect("the value fits in usize")
     }
 
-    fn bytes(&mut self, len: usize) -> Vec<u8> {
+    pub(super) fn bytes(&mut self, len: usize) -> Vec<u8> {
         (0..len).map(|_| self.next_u64().to_le_bytes()[0]).collect()
     }
 
     /// `count` different indices of `0..n`, in a random order.
-    fn indices(&mut self, n: usize, count: usize) -> Vec<usize> {
+    pub(super) fn indices(&mut self, n: usize, count: usize) -> Vec<usize> {
         let mut all: Vec<usize> = (0..n).collect();
         for i in 0..count {
             let j = self.in_range(i, n - 1);
@@ -65,7 +65,12 @@ fn erase(shards: &[Vec<u8>], erased: &[usize]) -> Vec<Option<Vec<u8>>> {
 /// data slot holds its shard, each erased parity slot stays empty, and each
 /// other slot keeps its shard at its index. No shard byte goes into a
 /// message.
-fn assert_reconstructs(coder: &Coder, shards: &[Vec<u8>], erased: &[usize], label: &str) {
+pub(super) fn assert_reconstructs(
+    coder: &Coder,
+    shards: &[Vec<u8>],
+    erased: &[usize],
+    label: &str,
+) {
     let mut slots = erase(shards, erased);
     assert_eq!(
         coder.reconstruct_data(&mut slots),
@@ -91,7 +96,12 @@ fn assert_reconstructs(coder: &Coder, shards: &[Vec<u8>], erased: &[usize], labe
 /// Checks that one more erasure gives the error with the two counts: the
 /// slots of `erased` and one more slot are empty, so `k - 1` slots hold a
 /// shard.
-fn assert_one_more_erasure_fails(coder: &Coder, shards: &[Vec<u8>], erased: &[usize], label: &str) {
+pub(super) fn assert_one_more_erasure_fails(
+    coder: &Coder,
+    shards: &[Vec<u8>],
+    erased: &[usize],
+    label: &str,
+) {
     let (k, n) = (coder.k(), coder.n());
     assert_eq!(
         erased.len(),
@@ -381,7 +391,7 @@ fn test_reconstruct_data_each_pattern_for_each_small_geometry() {
 
 /// Gives a random geometry `1 <= k < n <= 256`. Half of the geometries have
 /// `n <= 24`, so each small count occurs often.
-fn random_geometry(rng: &mut SplitMix64) -> (usize, usize) {
+pub(super) fn random_geometry(rng: &mut SplitMix64) -> (usize, usize) {
     let n = if rng.next_u64().is_multiple_of(2) {
         rng.in_range(2, 24)
     } else {

@@ -1,4 +1,5 @@
-//! The error of the crate. Each text is the Go text.
+//! The error of the crate. Each text of an error that Go has is the Go
+//! text.
 
 use std::error::Error as StdError;
 use std::fmt;
@@ -6,8 +7,10 @@ use std::fmt;
 /// An error of [`validate`](crate::validate) or of the
 /// [`Coder`](crate::Coder).
 ///
-/// Each variant is an error of the Go package `internal/erasure`, with its
-/// text.
+/// Each variant but [`Error::ParityRow`] and [`Error::DataShardCount`] is
+/// an error of the Go package `internal/erasure`, with its text. The Go
+/// package has no call that encodes one parity row, so these two variants
+/// have no Go text.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Error {
     /// `k` is less than 1. Go `ErrInvalidK`.
@@ -31,6 +34,25 @@ pub enum Error {
     /// wrapper gives the library error `ErrShardSize` with the prefix
     /// `reedsolomon: `.
     ShardSize,
+    /// The row index of [`Coder::encode_row`](crate::Coder::encode_row) is
+    /// not the index of a parity shard: `row` is less than `k` or is not
+    /// less than `n`.
+    ParityRow {
+        /// The row index that the caller gave.
+        row: usize,
+        /// The number of data shards: the first parity row.
+        k: usize,
+        /// The number of shards: one more than the last parity row.
+        n: usize,
+    },
+    /// [`Coder::encode_row`](crate::Coder::encode_row) did not get `need`
+    /// (`k`) data shards.
+    DataShardCount {
+        /// The number of data shards that the encode needs: `k`.
+        need: usize,
+        /// The number of data shards that the caller gave.
+        have: usize,
+    },
 }
 
 impl fmt::Display for Error {
@@ -44,6 +66,12 @@ impl fmt::Display for Error {
                 write!(f, "need at least {need} usable shards, have {have}")
             }
             Error::ShardSize => f.write_str("reedsolomon: shard sizes do not match"),
+            Error::ParityRow { row, k, n } => {
+                write!(f, "parity row {row} must be at least {k} and less than {n}")
+            }
+            Error::DataShardCount { need, have } => {
+                write!(f, "encode needs {need} data shards, have {have}")
+            }
         }
     }
 }
@@ -79,6 +107,17 @@ mod tests {
     }
 
     #[test]
+    fn test_error_of_encode_row_names_the_counts() {
+        let error = Error::ParityRow { row: 2, k: 3, n: 5 };
+        assert_eq!(
+            error.to_string(),
+            "parity row 2 must be at least 3 and less than 5"
+        );
+        let error = Error::DataShardCount { need: 3, have: 4 };
+        assert_eq!(error.to_string(), "encode needs 3 data shards, have 4");
+    }
+
+    #[test]
     fn test_error_debug_names_each_variant_and_has_no_source() {
         let cases = [
             (Error::InvalidK, "InvalidK"),
@@ -89,6 +128,14 @@ mod tests {
             (
                 Error::TooFewShards { need: 3, have: 2 },
                 "TooFewShards { need: 3, have: 2 }",
+            ),
+            (
+                Error::ParityRow { row: 5, k: 3, n: 5 },
+                "ParityRow { row: 5, k: 3, n: 5 }",
+            ),
+            (
+                Error::DataShardCount { need: 3, have: 0 },
+                "DataShardCount { need: 3, have: 0 }",
             ),
         ];
         for (error, want) in cases {
