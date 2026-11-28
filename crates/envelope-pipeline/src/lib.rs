@@ -16,6 +16,8 @@
 //! - [`Session::verify`] checks a v1 shard set from one or more directories
 //!   and gives the report of the Go binary. The Go source is
 //!   `internal/pipeline/verify.go`. It writes no file.
+//! - [`Session::bind`] makes or updates an identity bundle. The Go source
+//!   is `internal/pipeline/bind.go`. The command is not built yet.
 //! - [`Session::split`] encrypts one file and writes a v1 shard set that the
 //!   Go binary restores byte for byte. [`validate_kn`] checks the shard
 //!   counts of `split` with the Go rules. The Go source is
@@ -23,8 +25,8 @@
 //!
 //! A feature of a built command that a later phase adds gives
 //! [`Error::NotBuilt`] and exit code 1, before any file changes: `split`,
-//! `recipient`, `restore` and `verify` with a bundle, a hybrid key and a
-//! plugin identity.
+//! `recipient`, `restore` and `verify` with a bundle, a hybrid key, a
+//! plugin identity, and `split` with a valid `-recipient` set.
 //!
 //! # Memory
 //!
@@ -41,6 +43,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use envelope_key::{IdentityFile, LineKind};
 
+mod bind;
 mod deps;
 mod error;
 mod inset;
@@ -49,6 +52,7 @@ mod restore;
 mod split;
 mod verify;
 
+pub use bind::{BindMode, BindOptions};
 pub use error::{Error, Feature};
 pub use split::{SplitOptions, SplitReport, validate_kn};
 pub use verify::{
@@ -212,6 +216,10 @@ impl Session {
     /// - The identity errors, and [`Error::NotBuilt`] with
     ///   [`Feature::SplitBundle`], [`Feature::HybridKeys`] or
     ///   [`Feature::PluginIdentities`], before `-out` is touched.
+    /// - For a `-recipient` set, after the identity file and before `-out`
+    ///   is touched: the errors of [`envelope_key::parse_recipients`], for
+    ///   which [`Error::is_bad_recipient`] can be true. A valid set gives
+    ///   [`Error::NotBuilt`] with [`Feature::SplitRecipient`].
     /// - [`Error::OutDirNotEmpty`] for an `-out` with an entry.
     /// - [`Error::CiphertextTooShort`], [`Error::DirSync`], [`Error::Canceled`]
     ///   and the errors of each file step, each with the Go text.
@@ -221,6 +229,17 @@ impl Session {
         status: &mut dyn Write,
     ) -> Result<SplitReport, Error> {
         split::split(self, options, status)
+    }
+
+    /// Makes or updates the identity bundle of `options.mode`. The status
+    /// lines go to `status`. Go `Bind`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotBuilt`] with [`Feature::Bind`] in each mode: the bundles
+    /// come in a later phase. No file changes.
+    pub fn bind(&self, options: &BindOptions, status: &mut dyn Write) -> Result<(), Error> {
+        bind::bind(self, options, status)
     }
 
     /// Checks the shard set in `options.in_dirs` and gives its report. The

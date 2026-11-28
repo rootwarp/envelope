@@ -4,6 +4,13 @@
 /// The usage line of `keygen`.
 pub(crate) const USAGE_KEYGEN: &str = "envelope keygen  -out identity.txt";
 
+/// The usage lines of `bind`, one for each mode. Go `usageBind`: the lines
+/// `usageBindCreate`, `usageBindAdd` and `usageBindReplace`.
+pub(crate) const USAGE_BIND: &str = "\
+envelope bind    -identity stub.txt -recipient age1... -out bundle.txt
+envelope bind    -bundle bundle.txt -add-recipient age1...
+envelope bind    -bundle bundle.txt -replace-identity stub.txt";
+
 /// The usage line of `split`.
 pub(crate) const USAGE_SPLIT: &str =
     "envelope split   -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]";
@@ -31,6 +38,9 @@ pub(crate) const SUMMARY_ROOT: &str =
 /// The summary of `keygen`.
 pub(crate) const SUMMARY_KEYGEN: &str = "create an identity file";
 
+/// The summary of `bind`.
+pub(crate) const SUMMARY_BIND: &str = "create or update an identity bundle";
+
 /// The summary of `split`.
 pub(crate) const SUMMARY_SPLIT: &str = "encrypt a file and write n shards";
 
@@ -54,8 +64,25 @@ Losing the identity is unrecoverable.
 Examples:
   envelope keygen -out identity.txt";
 
+/// The description of `bind`.
+pub(crate) const DESCRIPTION_BIND: &str = "Creates or updates an identity bundle. Bind creates no key material on a device: generate or import keys with the plugin itself, then pass the identity file it prints.
+
+Three modes; exactly one of:
+  -identity FILE -recipient AGE1 -out FILE   create a bundle (0 plugin interactions; encryption is to recipient strings)
+  -bundle FILE -add-recipient AGE1           re-wrap the same seed to more recipients (1 plugin interaction; never mints a seed)
+  -bundle FILE -replace-identity FILE        swap identity lines; pin ciphertext copied verbatim (0 plugin interactions)
+
+-identity, -recipient, -add-recipient and -replace-identity may be repeated.
+Prints nothing on success. Create refuses to overwrite: identity file already exists (exit 1).
+A conflict or a missing pair is usage (exit 2).
+
+Examples:
+  envelope bind -identity stub.txt -recipient age1... -out bundle.txt
+  envelope bind -bundle bundle.txt -add-recipient age1...
+  envelope bind -bundle bundle.txt -replace-identity stub.txt";
+
 /// The description of `split`. It is the full Go text, also the sentences
-/// about `-recipient` and a bundle, which come in a later phase.
+/// about a bundle, which comes in a later phase.
 pub(crate) const DESCRIPTION_SPLIT: &str = "Protects -in using the identity from keygen, or a bundle from bind.
 Optional -recipient replaces the recorded recipient set for this split only; it never rewrites the bundle.
 Constraint: 1 ≤ k < n ≤ 256. -out must be absent or empty; created 0700 if absent.

@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 mod app;
+mod bind;
 mod error;
 mod help;
 mod isprint;

@@ -32,6 +32,9 @@ const USAGE_VERIFY: &str = "envelope verify -identity identity.txt -in shards/";
 /// The usage text of the production table at this phase.
 const PRODUCTION_USAGE: &str = "\
 envelope keygen  -out identity.txt
+envelope bind    -identity stub.txt -recipient age1... -out bundle.txt
+envelope bind    -bundle bundle.txt -add-recipient age1...
+envelope bind    -bundle bundle.txt -replace-identity stub.txt
 envelope split   -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]
 envelope restore -identity identity.txt -in shards/ -out secret.bin
 envelope verify -identity identity.txt -in shards/

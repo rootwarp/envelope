@@ -129,6 +129,9 @@ fn test_usage() -> String {
 /// The usage text of the production table at this phase.
 const PRODUCTION_USAGE: &str = "\
 envelope keygen  -out identity.txt
+envelope bind    -identity stub.txt -recipient age1... -out bundle.txt
+envelope bind    -bundle bundle.txt -add-recipient age1...
+envelope bind    -bundle bundle.txt -replace-identity stub.txt
 envelope split   -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]
 envelope restore -identity identity.txt -in shards/ -out secret.bin
 envelope verify -identity identity.txt -in shards/
@@ -225,6 +228,9 @@ NAME:
 
 USAGE:
    envelope keygen  -out identity.txt
+   envelope bind    -identity stub.txt -recipient age1... -out bundle.txt
+   envelope bind    -bundle bundle.txt -add-recipient age1...
+   envelope bind    -bundle bundle.txt -replace-identity stub.txt
    envelope split   -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]
    envelope restore -identity identity.txt -in shards/ -out secret.bin
    envelope verify -identity identity.txt -in shards/
@@ -235,6 +241,7 @@ USAGE:
 COMMANDS:
    help, h    show help for envelope or one command
    keygen     create an identity file
+   bind       create or update an identity bundle
    split      encrypt a file and write n shards
    restore    restore a file from k shards
    verify     check whether a shard set would restore
@@ -645,7 +652,7 @@ fn commands_section(page: &str) -> Option<&str> {
 }
 
 // Ported from cmd/envelope/help_test.go, against the test table. The Go case
-// "bind" needs the text of bind, which lands with bind.
+// "bind" is in tests/bind.rs, against the production table.
 #[test]
 fn test_help_content() {
     let pages: &[(&str, &[&str])] = &[
@@ -727,7 +734,8 @@ fn test_help_matches_contract() {
 }
 
 // Ported from cmd/envelope/parity_test.go, against the test table: -h prints
-// help and does not call the handler. The Go case "bind" lands with bind.
+// help and does not call the handler. The Go case "bind" is in
+// tests/bind.rs.
 #[test]
 fn test_help_does_not_act() {
     let cases: &[&[&str]] = &[

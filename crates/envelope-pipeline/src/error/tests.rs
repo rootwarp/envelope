@@ -160,6 +160,44 @@ fn test_hybrid_recipient_text_is_the_text_of_the_feature() {
     );
 }
 
+// The texts of the features of the bundle phase that the command surface
+// reaches first.
+#[test]
+fn test_feature_texts_of_bind_and_split_recipient() {
+    assert_eq!(
+        Error::NotBuilt(Feature::Bind).to_string(),
+        "bind is not built yet"
+    );
+    assert_eq!(
+        Error::NotBuilt(Feature::SplitRecipient).to_string(),
+        "split -recipient is not built yet"
+    );
+}
+
+// Go errors.Is(err, ErrBadRecipient): only the recipient error of
+// envelope-key, also as a member of a joined error, is the sentinel.
+#[test]
+fn test_is_bad_recipient() {
+    let bad =
+        || envelope_key::Error::BadRecipient(envelope_key::BadRecipient::Malformed(b"x".to_vec()));
+    assert!(Error::Key(bad()).is_bad_recipient());
+    assert!(
+        Error::Key(envelope_key::Error::Joined(vec![
+            envelope_key::Error::NoPin,
+            bad()
+        ]))
+        .is_bad_recipient()
+    );
+    for other in [
+        Error::Key(envelope_key::Error::HybridKeys),
+        Error::Key(envelope_key::Error::NoPin),
+        Error::NotBuilt(Feature::SplitRecipient),
+        Error::Canceled,
+    ] {
+        assert!(!other.is_bad_recipient(), "{other:?}");
+    }
+}
+
 #[test]
 fn test_error_sources() {
     assert!(std::error::Error::source(&Error::Canceled).is_none());

@@ -3,8 +3,9 @@
 //! pipeline.
 //!
 //! The tests call `run` in the process. Each expected text is the text of the
-//! Go binary of this tree, except the layout changes of the help pages and
-//! the flag `-recipient` that `known-differences.md` lists.
+//! Go binary of this tree, except the layout changes of the help pages that
+//! `known-differences.md` lists. The v2 split comes with the bundles, so a
+//! valid `-recipient` set gives `split -recipient is not built yet`.
 //! `tests/acceptance.rs` has the acceptance tests of the command against the
 //! built binary.
 
@@ -34,6 +35,9 @@ const USAGE_SPLIT: &str =
 /// The usage text of the production table at this phase.
 const PRODUCTION_USAGE: &str = "\
 envelope keygen  -out identity.txt
+envelope bind    -identity stub.txt -recipient age1... -out bundle.txt
+envelope bind    -bundle bundle.txt -add-recipient age1...
+envelope bind    -bundle bundle.txt -replace-identity stub.txt
 envelope split   -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]
 envelope restore -identity identity.txt -in shards/ -out secret.bin
 envelope verify -identity identity.txt -in shards/
@@ -42,7 +46,7 @@ envelope help [command]
 envelope -version
 ";
 
-/// The page of `help split`. The Go page also has the row of `-recipient`
+/// The page of `help split`: the Go page with one dash for each flag
 /// (`known-differences.md`).
 const SPLIT_PAGE: &str = "\
 NAME:
@@ -62,12 +66,13 @@ DESCRIPTION:
      envelope split -identity bundle.txt -in secret.bin -out shards/
 
 OPTIONS:
-   -identity FILE  identity FILE from keygen
-   -in FILE        input FILE
-   -out DIR        output DIR
-   -k int          shards needed to restore (default: 3)
-   -n int          total shards (default: 5)
-   -help, -h       show help
+   -identity FILE                           identity FILE from keygen
+   -recipient string [ -recipient string ]  public age recipient
+   -in FILE                                 input FILE
+   -out DIR                                 output DIR
+   -k int                                   shards needed to restore (default: 3)
+   -n int                                   total shards (default: 5)
+   -help, -h                                show help
 ";
 
 /// The streams and the exit code of one run.
@@ -398,18 +403,188 @@ fn test_split_usage_errors() {
     assert_no_file();
 }
 
-// The flag -recipient comes with the bundles. Until then, the parser does
-// not know the flag (known-differences.md). The Go binary accepts it.
-#[test]
-fn test_split_has_no_recipient_flag_yet() {
-    let paths = Paths::new();
-    for extra in [&["-recipient", "age1x"][..], &["--recipient=age1x"]] {
-        run(&paths.split(extra)).assert_usage(
-            &format!("{extra:?}"),
-            "flag provided but not defined: -recipient",
+/// A scratch directory with a new identity `id.txt` and an input
+/// `in.bin` of 32 bytes. `-out` is `shards`, which no run may make.
+struct RecipientDir {
+    dir: ScratchDir,
+}
+
+impl RecipientDir {
+    fn new() -> RecipientDir {
+        let dir = ScratchDir::new("envelope-split-recipient");
+        let id = dir.root().join("id.txt");
+        let keygen = run(&["keygen", "-out", id.to_str().expect("UTF-8")]);
+        assert_eq!(keygen.code, EXIT_OK, "keygen: {keygen:?}");
+        fs::write(dir.root().join("in.bin"), [7u8; 32]).expect("write the input");
+        RecipientDir { dir }
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.dir
+            .root()
+            .join(name)
+            .to_str()
+            .expect("UTF-8")
+            .to_owned()
+    }
+
+    /// The recipient string of `id.txt`.
+    fn recipient(&self) -> String {
+        let out = run(&["recipient", "-identity", &self.path("id.txt")]);
+        assert_eq!(out.code, EXIT_OK, "recipient: {out:?}");
+        out.out_text().trim_end().to_owned()
+    }
+
+    /// Runs `split -identity <identity> -in in.bin -out shards` and `extra`.
+    fn split(&self, identity: &str, extra: &[&str]) -> Outcome {
+        let (identity, input, out) = (
+            self.path(identity),
+            self.path("in.bin"),
+            self.path("shards"),
+        );
+        let mut list = vec!["split", "-identity", &identity, "-in", &input, "-out", &out];
+        list.extend_from_slice(extra);
+        run(&list)
+    }
+
+    /// Asserts that the directory still holds only `id.txt` and `in.bin`,
+    /// and that the input did not change.
+    fn assert_unchanged(&self, name: &str) {
+        let mut names: Vec<String> = fs::read_dir(self.dir.root())
+            .expect("read the directory")
+            .map(|entry| {
+                entry
+                    .expect("read an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        assert_eq!(names, ["id.txt", "in.bin"], "{name}: split made a file");
+        assert_eq!(
+            fs::read(self.dir.root().join("in.bin")).expect("read the input"),
+            [7u8; 32],
+            "{name}"
         );
     }
-    assert_no_file();
+}
+
+// Ported from cmd/envelope/split_test.go TestSplitNonRecipientUsage and
+// TestSplitPassphraseRecipientUsage: a -recipient string that is not a
+// recipient is a usage error that names -recipient and quotes the string,
+// with the usage line of split. -out is not made. The Go binary gives each
+// text. A plugin recipient gets the same prefix, with the reason of this
+// build (known-differences.md).
+#[test]
+fn test_split_bad_recipient_is_a_usage_error() {
+    let dir = RecipientDir::new();
+    let valid = dir.recipient();
+    let plugin = "age1envfixture1qy94xp7l";
+    let plugin_reason = format!(
+        "-recipient: not an age recipient: \"{plugin}\": this build has no plugin support \
+         (use envelope-legacy)"
+    );
+    let rows: Vec<(Vec<&str>, String)> = vec![
+        (
+            vec!["-recipient", "not-a-recipient"],
+            r#"-recipient: not an age recipient: "not-a-recipient""#.to_owned(),
+        ),
+        (
+            vec!["-recipient", "correct horse battery staple"],
+            r#"-recipient: not an age recipient: "correct horse battery staple""#.to_owned(),
+        ),
+        (
+            vec!["--recipient=bogus"],
+            r#"-recipient: not an age recipient: "bogus""#.to_owned(),
+        ),
+        (
+            vec!["-recipient", &valid, "-recipient", "bogus"],
+            r#"-recipient: not an age recipient: "bogus""#.to_owned(),
+        ),
+        (
+            vec!["-recipient", " bogus\t"],
+            r#"-recipient: not an age recipient: "bogus""#.to_owned(),
+        ),
+        (vec!["-recipient", plugin], plugin_reason),
+    ];
+    for (extra, reason) in rows {
+        let name = format!("{extra:?}");
+        dir.split("id.txt", &extra).assert_usage(&name, &reason);
+        dir.assert_unchanged(&name);
+    }
+}
+
+// A valid -recipient set makes the split v2 (I-9), which comes with the
+// bundles. The split gives the text of the feature, exit code 1, and makes
+// no file. A hybrid recipient gives the text of the hybrid phase.
+#[test]
+fn test_split_valid_recipient_is_not_built_yet() {
+    let dir = RecipientDir::new();
+    let valid = dir.recipient();
+    let other = "age1u9u7dcqgefh2vn8hjwnly22nhz9v3493wcrkn0dfphnnz4u8w4wqecvtaj";
+    for extra in [
+        vec!["-recipient", valid.as_str()],
+        vec!["-recipient", other],
+        vec![
+            "-recipient",
+            &valid,
+            "--recipient",
+            other,
+            "-recipient",
+            &valid,
+        ],
+    ] {
+        let name = format!("{extra:?}");
+        dir.split("id.txt", &extra)
+            .assert_failure(&name, "split -recipient is not built yet");
+        dir.assert_unchanged(&name);
+    }
+    let hybrid = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/v2-hybrid/pq.recipient.txt"),
+    )
+    .expect("read the hybrid recipient");
+    dir.split("id.txt", &["-recipient", hybrid.trim_end()])
+        .assert_failure("hybrid", "hybrid keys are not built yet");
+    dir.assert_unchanged("hybrid");
+}
+
+// The identity file is read and parsed before the -recipient strings, as in
+// Go: an absent, empty or invalid identity file gives its own text and exit
+// code 1, not the usage error. The Go binary gives each text.
+#[test]
+fn test_split_reads_the_identity_before_the_recipients() {
+    let dir = RecipientDir::new();
+    let missing = dir.path("missing.txt");
+    dir.split("missing.txt", &["-recipient", "bogus"])
+        .assert_failure(
+            "missing identity",
+            &format!("open {missing}: no such file or directory"),
+        );
+    dir.assert_unchanged("missing identity");
+    // The parse of the identity file also comes first: an empty file and a
+    // line that is not an identity give the Go text and exit code 1, not the
+    // usage error of the recipient.
+    for (name, content, text) in [
+        (
+            "empty.txt",
+            "",
+            "identity file must contain exactly one identity",
+        ),
+        (
+            "comment.txt",
+            "# only a comment\n\n",
+            "identity file must contain exactly one identity",
+        ),
+        ("bad.txt", "garbage\n", "identity file is invalid"),
+    ] {
+        let path = dir.dir.root().join(name);
+        fs::write(&path, content).expect("write the identity file");
+        let out = dir.split(name, &["-recipient", "bogus"]);
+        fs::remove_file(&path).expect("remove the identity file");
+        out.assert_failure(name, text);
+        dir.assert_unchanged(name);
+    }
 }
 
 // A valid command line calls the pipeline, which reads the identity first.
@@ -480,6 +655,9 @@ NAME:
 
 USAGE:
    envelope keygen  -out identity.txt
+   envelope bind    -identity stub.txt -recipient age1... -out bundle.txt
+   envelope bind    -bundle bundle.txt -add-recipient age1...
+   envelope bind    -bundle bundle.txt -replace-identity stub.txt
    envelope split   -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]
    envelope restore -identity identity.txt -in shards/ -out secret.bin
    envelope verify -identity identity.txt -in shards/
@@ -490,6 +668,7 @@ USAGE:
 COMMANDS:
    help, h    show help for envelope or one command
    keygen     create an identity file
+   bind       create or update an identity bundle
    split      encrypt a file and write n shards
    restore    restore a file from k shards
    verify     check whether a shard set would restore
@@ -537,7 +716,7 @@ fn test_help_content() {
         page.lines().any(|line| line.trim() == USAGE_SPLIT),
         "split: help missing contract line {USAGE_SPLIT:?}"
     );
-    for flag in ["-identity", "-in", "-out", "-k", "-n"] {
+    for flag in ["-identity", "-recipient", "-in", "-out", "-k", "-n"] {
         assert!(page.contains(flag), "split: help missing flag {flag}");
     }
     for text in [

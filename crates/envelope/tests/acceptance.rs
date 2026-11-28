@@ -2555,3 +2555,662 @@ fn test_verify_writes_nothing_scattered() {
     );
     fs::set_permissions(&ro, fs::Permissions::from_mode(0o755)).expect("chmod");
 }
+
+// Phase P6: bundles and manifest v2.
+//
+// The demo of the phase:
+//
+//     envelope keygen -out main.txt && envelope keygen -out paper.txt
+//     envelope bind -identity main.txt -recipient $(envelope recipient -identity main.txt) \
+//                   -recipient $(envelope recipient -identity paper.txt) -out bundle.txt
+//     envelope split   -identity bundle.txt -in secret.bin -out shards/
+//     envelope restore -identity bundle.txt -identity paper.txt -in shards/ -out restored.bin
+//     envelope-go restore -identity bundle.txt -in shards/ -out go.bin
+//
+// The tests are ignored with the phase name until the bundles exist. Each
+// run has the scratch directory as its working directory and stdin from
+// /dev/null. Each expected stream is the stream of the Go binary of this
+// tree, except the refusals of a plugin recipient and of a plugin identity:
+// the Rust binary has no plugin support (FR-RS-11, known-differences.md).
+
+/// Runs the binary under test of this phase in `dir`.
+fn bundle_run<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Output {
+    rust_in(dir, args)
+}
+
+/// The usage lines of `bind`. Go `usageBind`.
+const USAGE_BIND: &str = "\
+envelope bind    -identity stub.txt -recipient age1... -out bundle.txt
+envelope bind    -bundle bundle.txt -add-recipient age1...
+envelope bind    -bundle bundle.txt -replace-identity stub.txt
+";
+
+/// The usage line of `split`.
+const USAGE_SPLIT: &str =
+    "envelope split   -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]\n";
+
+/// The plugin recipient of `fixtures/v2-plugin-and-native/bundle.txt`.
+const PLUGIN_RECIPIENT: &str = "age1envfixture1qy94xp7l";
+
+/// The reason of the refusal of `PLUGIN_RECIPIENT` in this build.
+fn plugin_reason() -> String {
+    format!(
+        "not an age recipient: \"{PLUGIN_RECIPIENT}\": this build has no plugin support (use \
+         envelope-legacy)"
+    )
+}
+
+/// Writes the identity in split form `fixtures/<data>` to `path` with mode
+/// 0600. The line is assembled at run time.
+fn write_split_identity(data: &str, path: &Path) {
+    let data = fs::read_to_string(fixtures().join(data)).expect("read the bech32 data");
+    fs::write(path, format!("{}{}\n", identity_prefix(), data.trim_end()))
+        .expect("write the identity file");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("set the mode");
+}
+
+/// Writes the bundle of `fixtures/v2-native` to `path`: `bundle.head`, then
+/// one identity line for each name of `bundle.identities`. The bytes must
+/// have the digest and the length of `bundle.sha256`.
+fn write_native_bundle(path: &Path) {
+    let set = fixtures().join("v2-native");
+    let mut text = fs::read_to_string(set.join("bundle.head")).expect("read bundle.head");
+    let names = fs::read_to_string(set.join("bundle.identities")).expect("read the names");
+    for name in names.lines().filter(|name| !name.is_empty()) {
+        let data = fs::read_to_string(set.join(name)).expect("read the bech32 data");
+        text.push_str(&format!("{}{}\n", identity_prefix(), data.trim_end()));
+    }
+    let want = fs::read_to_string(set.join("bundle.sha256")).expect("read bundle.sha256");
+    let got = format!(
+        "{}  {}",
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>(),
+        text.len()
+    );
+    assert_eq!(got, want.trim_end(), "the assembled bundle of v2-native");
+    fs::write(path, text).expect("write the bundle");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("set the mode");
+}
+
+/// The header lines of a bundle: each line that starts with `#`. The lines
+/// hold no secret, so a failed assertion can print them.
+fn bundle_header(path: &Path) -> Vec<String> {
+    fs::read_to_string(path)
+        .expect("read the bundle")
+        .lines()
+        .filter(|line| line.starts_with('#'))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The value of the field `envelope-<field>` of the bundle at `path`, one
+/// item for each line of the field.
+fn bundle_field(path: &Path, field: &str) -> Vec<String> {
+    let prefix = format!("# envelope-{field}: ");
+    bundle_header(path)
+        .iter()
+        .filter_map(|line| line.strip_prefix(&prefix).map(str::to_owned))
+        .collect()
+}
+
+/// The SHA-256 of each identity line of the bundle at `path`. A digest
+/// compares two lines and holds no secret.
+fn identity_digests(path: &Path) -> Vec<Vec<u8>> {
+    fs::read_to_string(path)
+        .expect("read the bundle")
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.is_empty())
+        .map(|line| Sha256::digest(line.as_bytes()).to_vec())
+        .collect()
+}
+
+/// A scratch directory for the tests of the bundles.
+struct BundleDir {
+    dir: ScratchDir,
+}
+
+impl BundleDir {
+    fn new() -> BundleDir {
+        BundleDir {
+            dir: ScratchDir::new("envelope-acceptance-bundle"),
+        }
+    }
+
+    fn root(&self) -> &Path {
+        self.dir.root()
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.root().join(name)
+    }
+
+    /// Runs the binary with `args` in the scratch directory.
+    fn run(&self, args: &[&str]) -> Output {
+        bundle_run(self.root(), args)
+    }
+
+    /// Makes a new identity `name` and gives its recipient string.
+    fn keygen(&self, name: &str) -> String {
+        let out = self.run(&["keygen", "-out", name]);
+        assert_success(&out, b"", "keygen");
+        self.recipient(name)
+    }
+
+    /// The recipient string of the file identity `name`.
+    fn recipient(&self, name: &str) -> String {
+        let out = self.run(&["recipient", "-identity", name]);
+        assert_eq!(out.status.code(), Some(0), "recipient: {out:?}");
+        String::from_utf8(out.stdout)
+            .expect("UTF-8")
+            .trim_end()
+            .to_owned()
+    }
+
+    /// Runs `bind` with `args` and asserts a success that prints nothing.
+    fn bind(&self, args: &[&str]) {
+        let mut list = vec!["bind"];
+        list.extend_from_slice(args);
+        let out = self.run(&list);
+        assert_success(&out, b"", &format!("{list:?}"));
+    }
+
+    /// Writes `len` bytes of input to `name`.
+    fn input(&self, name: &str, len: usize) {
+        fs::write(self.path(name), opaque(len)).expect("write the input");
+    }
+
+    /// Copies the shards and the manifest of `fixtures/<set>` to `shards`.
+    fn copy_set(&self, set: &str) {
+        let fixture = fixtures().join(set);
+        let shards = self.path("shards");
+        fs::create_dir_all(&shards).expect("create the shard directory");
+        for entry in fs::read_dir(&fixture).expect("read the fixture") {
+            let entry = entry.expect("read an entry");
+            let name = entry.file_name();
+            let name = name.to_str().expect("UTF-8");
+            if name == "manifest.age" || name.starts_with("shard-") {
+                fs::copy(entry.path(), shards.join(name)).expect("copy a fixture file");
+            }
+        }
+    }
+
+    /// Runs `split -identity <identity> -in <input> -out <out>` and asserts
+    /// the two status lines of a split of `ciphertext_len` bytes into five
+    /// shards.
+    fn split(&self, identity: &str, input: &str, out: &str, ciphertext_len: usize) {
+        let got = self.run(&["split", "-identity", identity, "-in", input, "-out", out]);
+        assert_success(
+            &got,
+            &split_status(ciphertext_len, 5, out.as_bytes()),
+            &format!("split -identity {identity} -out {out}"),
+        );
+    }
+
+    /// Runs `restore` with the identities `identities`, `-in shards` and
+    /// `-out out`.
+    fn restore(&self, identities: &[&str], shards: &str, out: &str) -> Output {
+        let mut list = vec!["restore"];
+        for identity in identities {
+            list.extend(["-identity", identity]);
+        }
+        list.extend(["-in", shards, "-out", out]);
+        self.run(&list)
+    }
+
+    /// Asserts a restore of `len` bytes to `out` with exactly the status
+    /// line on stderr.
+    fn assert_restored(&self, out: &Output, len: usize, name: &str) {
+        assert_success(
+            out,
+            format!("restored {len} bytes to {name}\n").as_bytes(),
+            name,
+        );
+        assert_eq!(mode(&self.path(name)), 0o600, "the mode of {name}");
+    }
+}
+
+// The ciphertext length of a split of 3000 bytes to two X25519 recipients.
+// The Go binary of this tree prints it.
+const TWO_RECIPIENTS_3000: usize = 3298;
+
+// The demo of the phase. The Rust binary makes two identities and a bundle
+// of both recipients, and splits to the bundle. The Rust binary restores
+// with the bundle and the paper identity, and the Go binary restores with
+// the bundle alone. Each output is the input, byte for byte.
+#[test]
+#[ignore = "P6"]
+fn test_bundles_phase_demo() {
+    let dir = BundleDir::new();
+    let main = dir.keygen("main.txt");
+    let paper = dir.keygen("paper.txt");
+    dir.bind(&[
+        "-identity",
+        "main.txt",
+        "-recipient",
+        &main,
+        "-recipient",
+        &paper,
+        "-out",
+        "bundle.txt",
+    ]);
+    assert_eq!(
+        mode(&dir.path("bundle.txt")),
+        0o600,
+        "the mode of the bundle"
+    );
+    dir.input("secret.bin", 3000);
+    dir.split("bundle.txt", "secret.bin", "shards/", TWO_RECIPIENTS_3000);
+    let shards = dir.path("shards");
+    let mut want: Vec<String> = (0..5).map(shard_name).collect();
+    want.insert(0, "manifest.age".to_owned());
+    assert_eq!(names(&shards), want, "the files of the shard set");
+    assert_eq!(mode(&shards), 0o700, "the mode of -out");
+
+    let out = dir.restore(&["bundle.txt", "paper.txt"], "shards/", "restored.bin");
+    dir.assert_restored(&out, 3000, "restored.bin");
+    assert_same_file(&dir.path("secret.bin"), &dir.path("restored.bin"));
+
+    let out = go_in(
+        dir.root(),
+        &[
+            "restore",
+            "-identity",
+            "bundle.txt",
+            "-in",
+            "shards/",
+            "-out",
+            "go.bin",
+        ],
+    );
+    dir.assert_restored(&out, 3000, "go.bin");
+    assert_same_file(&dir.path("secret.bin"), &dir.path("go.bin"));
+}
+
+// bind create: the bundle has mode 0600, the header of the Go format with
+// the recipients in the order given, and one identity line for each
+// -identity. recipient prints the recorded set. An existing -out gives the
+// Go text and keeps its bytes.
+#[test]
+#[ignore = "P6"]
+fn test_bind_create_makes_a_bundle() {
+    let dir = BundleDir::new();
+    let main = dir.keygen("main.txt");
+    let paper = dir.keygen("paper.txt");
+    dir.bind(&[
+        "-identity",
+        "main.txt",
+        "-identity",
+        "paper.txt",
+        "-recipient",
+        &paper,
+        "-recipient",
+        &main,
+        "-out",
+        "bundle.txt",
+    ]);
+    let bundle = dir.path("bundle.txt");
+    assert_eq!(mode(&bundle), 0o600, "the mode of the bundle");
+    let header = bundle_header(&bundle);
+    assert_eq!(
+        header.first().map(String::as_str),
+        Some("# envelope-bundle: v1")
+    );
+    let key_id = bundle_field(&bundle, "mac-key-id");
+    assert!(
+        matches!(key_id.as_slice(), [id] if id.len() == 32
+            && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
+        "the key id: {key_id:?}"
+    );
+    assert_eq!(
+        bundle_field(&bundle, "recipient"),
+        [paper.clone(), main.clone()]
+    );
+    assert_eq!(bundle_field(&bundle, "pin").len(), 1, "one pin line");
+    let lines: Vec<Vec<u8>> = ["main.txt", "paper.txt"]
+        .iter()
+        .flat_map(|name| identity_digests(&dir.path(name)))
+        .collect();
+    assert_eq!(identity_digests(&bundle), lines, "the identity lines");
+
+    let out = dir.run(&["recipient", "-identity", "bundle.txt"]);
+    assert_streams(
+        &out,
+        0,
+        format!("{paper}\n{main}\n").as_bytes(),
+        b"",
+        "recipient",
+    );
+
+    let before = fs::read(&bundle).expect("read the bundle");
+    let out = dir.run(&[
+        "bind",
+        "-identity",
+        "main.txt",
+        "-recipient",
+        &main,
+        "-out",
+        "bundle.txt",
+    ]);
+    assert_streams(
+        &out,
+        1,
+        b"",
+        b"identity file already exists\n",
+        "bind onto a bundle",
+    );
+    assert!(
+        fs::read(&bundle).expect("read") == before,
+        "bind changed the bundle"
+    );
+
+    let out = dir.run(&["bind", "-identity", "main.txt", "-out", "none.txt"]);
+    assert_streams(
+        &out,
+        1,
+        b"",
+        b"identity bundle requires at least one recipient: get the public recipient from the \
+          plugin's own listing\n",
+        "bind with no recipient",
+    );
+    assert!(!dir.path("none.txt").exists(), "bind made -out");
+}
+
+// bind -add-recipient keeps the key id and adds the recipient. A set that
+// was split before the update still restores with the bundle. A set that is
+// split after the update restores with the new recipient (TestBindAddRecipientOldSet).
+#[test]
+#[ignore = "P6"]
+fn test_bind_add_recipient_keeps_the_key_id() {
+    let dir = BundleDir::new();
+    let main = dir.keygen("main.txt");
+    let paper = dir.keygen("paper.txt");
+    dir.bind(&[
+        "-identity",
+        "main.txt",
+        "-recipient",
+        &main,
+        "-out",
+        "bundle.txt",
+    ]);
+    let bundle = dir.path("bundle.txt");
+    let key_id = bundle_field(&bundle, "mac-key-id");
+    dir.input("secret.bin", 3000);
+    let old = dir.run(&[
+        "split",
+        "-identity",
+        "bundle.txt",
+        "-in",
+        "secret.bin",
+        "-out",
+        "old",
+    ]);
+    assert_eq!(
+        old.status.code(),
+        Some(0),
+        "split before the update: {old:?}"
+    );
+
+    dir.bind(&["-bundle", "bundle.txt", "-add-recipient", &paper]);
+    assert_eq!(
+        bundle_field(&bundle, "mac-key-id"),
+        key_id,
+        "the key id changed"
+    );
+    assert_eq!(bundle_field(&bundle, "recipient"), [main, paper]);
+    assert_eq!(mode(&bundle), 0o600, "the mode of the bundle");
+
+    let out = dir.restore(&["bundle.txt"], "old", "old.bin");
+    dir.assert_restored(&out, 3000, "old.bin");
+    assert_same_file(&dir.path("secret.bin"), &dir.path("old.bin"));
+
+    dir.split("bundle.txt", "secret.bin", "new", TWO_RECIPIENTS_3000);
+    fs::copy(&bundle, dir.path("paper-bundle.txt")).expect("copy the bundle");
+    dir.bind(&[
+        "-bundle",
+        "paper-bundle.txt",
+        "-replace-identity",
+        "paper.txt",
+    ]);
+    let out = dir.restore(&["paper-bundle.txt"], "new", "new.bin");
+    dir.assert_restored(&out, 3000, "new.bin");
+    assert_same_file(&dir.path("secret.bin"), &dir.path("new.bin"));
+}
+
+// bind -replace-identity keeps the header byte for byte, also the pin, and
+// replaces the identity lines. A set that was split with the old bundle
+// restores with the new bundle alone (TestBindReplaceIdentityRestores).
+#[test]
+#[ignore = "P6"]
+fn test_bind_replace_identity_keeps_the_pin() {
+    let dir = BundleDir::new();
+    let main = dir.keygen("main.txt");
+    let paper = dir.keygen("paper.txt");
+    dir.bind(&[
+        "-identity",
+        "main.txt",
+        "-recipient",
+        &main,
+        "-recipient",
+        &paper,
+        "-out",
+        "bundle.txt",
+    ]);
+    let bundle = dir.path("bundle.txt");
+    let header = bundle_header(&bundle);
+    dir.input("secret.bin", 3000);
+    dir.split("bundle.txt", "secret.bin", "shards", TWO_RECIPIENTS_3000);
+
+    dir.bind(&["-bundle", "bundle.txt", "-replace-identity", "paper.txt"]);
+    assert_eq!(bundle_header(&bundle), header, "the header changed");
+    assert_eq!(
+        identity_digests(&bundle),
+        identity_digests(&dir.path("paper.txt")),
+        "the identity lines"
+    );
+    assert_eq!(mode(&bundle), 0o600, "the mode of the bundle");
+    let out = dir.restore(&["bundle.txt"], "shards", "out.bin");
+    dir.assert_restored(&out, 3000, "out.bin");
+    assert_same_file(&dir.path("secret.bin"), &dir.path("out.bin"));
+}
+
+// recipient of a bundle prints the recorded set, one line for each
+// recipient, in bundle order: the Go-written bundles of fixtures/v2-native
+// and fixtures/v2-plugin-and-native.
+#[test]
+#[ignore = "P6"]
+fn test_recipient_of_a_bundle_prints_the_recorded_set() {
+    let dir = BundleDir::new();
+    write_native_bundle(&dir.path("native.txt"));
+    fs::copy(
+        fixtures().join("v2-plugin-and-native/bundle.txt"),
+        dir.path("plugin.txt"),
+    )
+    .expect("copy the bundle");
+    for name in ["native.txt", "plugin.txt"] {
+        let recorded = bundle_field(&dir.path(name), "recipient");
+        assert_eq!(recorded.len(), 2, "{name}");
+        let out = dir.run(&["recipient", "-identity", name]);
+        let want: String = recorded.iter().map(|r| format!("{r}\n")).collect();
+        assert_streams(&out, 0, want.as_bytes(), b"", name);
+    }
+}
+
+// The Go-written set of fixtures/v2-native: restore with the bundle gives
+// the payload, verify reports a healthy set, and each identity alone in a
+// copy of the bundle restores the set (TestFixtureV2NativeEachRecipient).
+#[test]
+#[ignore = "P6"]
+fn test_restore_the_go_v2_native_set() {
+    let dir = BundleDir::new();
+    dir.copy_set("v2-native");
+    write_native_bundle(&dir.path("bundle.txt"));
+    let payload = Payload::of(&fixtures().join("v2-native"));
+
+    let out = dir.restore(&["bundle.txt"], "shards", "out.bin");
+    dir.assert_restored(&out, payload.len, "out.bin");
+    assert_eq!(Payload::of_file(&dir.path("out.bin")), payload);
+
+    let before = snapshot(dir.root());
+    let out = dir.run(&["verify", "-identity", "bundle.txt", "-in", "shards"]);
+    let report = report_text(
+        3,
+        &slot_states(5, &[], ""),
+        &format!("payload ok: {} bytes", payload.len),
+        "healthy",
+    );
+    assert_streams(&out, 0, report.as_bytes(), b"", "verify");
+    assert_eq!(snapshot(dir.root()), before, "verify changed a file");
+
+    for name in ["a", "b"] {
+        let identity = format!("{name}.identity.txt");
+        write_split_identity(
+            &format!("v2-native/{name}.identity.bech32data"),
+            &dir.path(&identity),
+        );
+        let copy = format!("{name}-bundle.txt");
+        fs::copy(dir.path("bundle.txt"), dir.path(&copy)).expect("copy the bundle");
+        dir.bind(&["-bundle", &copy, "-replace-identity", &identity]);
+        let out_name = format!("{name}.bin");
+        let out = dir.restore(&[&copy], "shards", &out_name);
+        dir.assert_restored(&out, payload.len, &out_name);
+        assert_eq!(Payload::of_file(&dir.path(&out_name)), payload, "{name}");
+    }
+}
+
+// The Go-written set of fixtures/v2-plugin-and-native, split to a plugin
+// recipient and the paper recipient: the bundle and the paper identity
+// restore it, and verify reports a healthy set. No plugin starts. The last
+// line of stderr is the status line.
+#[test]
+#[ignore = "P6"]
+fn test_restore_the_plugin_and_native_set_with_the_paper_identity() {
+    let dir = BundleDir::new();
+    dir.copy_set("v2-plugin-and-native");
+    fs::copy(
+        fixtures().join("v2-plugin-and-native/bundle.txt"),
+        dir.path("bundle.txt"),
+    )
+    .expect("copy the bundle");
+    write_split_identity(
+        "v2-plugin-and-native/paper.identity.bech32data",
+        &dir.path("paper.txt"),
+    );
+    let payload = Payload::of(&fixtures().join("v2-plugin-and-native"));
+
+    let out = dir.restore(&["bundle.txt", "paper.txt"], "shards", "out.bin");
+    assert_eq!(out.status.code(), Some(0), "restore: {out:?}");
+    assert!(out.stdout.is_empty(), "restore printed on stdout");
+    let status = format!("restored {} bytes to out.bin\n", payload.len);
+    assert!(
+        out.stderr.ends_with(status.as_bytes()),
+        "restore: stderr {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(Payload::of_file(&dir.path("out.bin")), payload);
+
+    let out = dir.run(&[
+        "verify",
+        "-identity",
+        "bundle.txt",
+        "-identity",
+        "paper.txt",
+        "-in",
+        "shards",
+    ]);
+    let report = report_text(
+        3,
+        &slot_states(5, &[], ""),
+        &format!("payload ok: {} bytes", payload.len),
+        "healthy",
+    );
+    assert_eq!(out.status.code(), Some(0), "verify: {out:?}");
+    assert!(out.stdout == report.as_bytes(), "verify: {out:?}");
+}
+
+// A bundle whose only identity is a plugin stub (FR-RS-11). restore fails
+// with the diagnosis that names envelope-legacy, and writes no file. split
+// to the recorded set, which holds a plugin recipient, fails before any
+// write and names -recipient. The Go binary uses the plugin, so its result
+// is different (known-differences.md).
+#[test]
+#[ignore = "P6"]
+fn test_bundle_with_only_a_plugin_stub() {
+    let dir = BundleDir::new();
+    dir.copy_set("v2-plugin-and-native");
+    fs::copy(
+        fixtures().join("v2-plugin-and-native/bundle.txt"),
+        dir.path("bundle.txt"),
+    )
+    .expect("copy the bundle");
+
+    let out = dir.restore(&["bundle.txt"], "shards", "out.bin");
+    assert_eq!(out.status.code(), Some(1), "restore: {out:?}");
+    assert!(out.stdout.is_empty(), "restore printed on stdout");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("envelope-legacy"),
+        "restore: stderr {stderr:?}"
+    );
+    assert!(!dir.path("out.bin").exists(), "restore wrote -out");
+    assert!(!dir.path("out.bin.partial").exists(), "a .partial is left");
+
+    dir.input("secret.bin", 3000);
+    let out = dir.run(&[
+        "split",
+        "-identity",
+        "bundle.txt",
+        "-in",
+        "secret.bin",
+        "-out",
+        "new",
+    ]);
+    assert_ne!(out.status.code(), Some(0), "split: {out:?}");
+    assert!(out.stdout.is_empty(), "split printed on stdout");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("-recipient"), "split: stderr {stderr:?}");
+    assert!(!dir.path("new").exists(), "split made -out");
+}
+
+// A plugin recipient string on split and on bind is refused with exit code
+// 2 and the reason of this build, before any file is written (FR-RS-11).
+// split prefixes the reason with -recipient:, and bind does not, as for
+// each bad recipient of the Go binary.
+#[test]
+#[ignore = "P6"]
+fn test_plugin_recipient_string_is_refused() {
+    let dir = BundleDir::new();
+    let main = dir.keygen("main.txt");
+    dir.input("secret.bin", 3000);
+    let before = snapshot(dir.root());
+
+    let out = dir.run(&[
+        "split",
+        "-identity",
+        "main.txt",
+        "-recipient",
+        PLUGIN_RECIPIENT,
+        "-in",
+        "secret.bin",
+        "-out",
+        "shards",
+    ]);
+    let want = format!("-recipient: {}\n{USAGE_SPLIT}", plugin_reason());
+    assert_streams(&out, 2, b"", want.as_bytes(), "split -recipient");
+
+    let out = dir.run(&[
+        "bind",
+        "-identity",
+        "main.txt",
+        "-recipient",
+        &main,
+        "-recipient",
+        PLUGIN_RECIPIENT,
+        "-out",
+        "bundle.txt",
+    ]);
+    let want = format!("{}\n{USAGE_BIND}", plugin_reason());
+    assert_streams(&out, 2, b"", want.as_bytes(), "bind -recipient");
+    assert_eq!(snapshot(dir.root()), before, "a file changed");
+}

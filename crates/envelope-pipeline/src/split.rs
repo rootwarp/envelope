@@ -6,7 +6,9 @@
 //! 1. Check `(k, n)`. Read the identity file one time, and build the set.
 //!    A bundle, a hybrid line and a plugin line give the text of a feature
 //!    that is not built yet.
-//! 2. Write v1: a bare file identity and no `-recipient` (I-9).
+//! 2. Write v1: a bare file identity and no `-recipient` (I-9). A
+//!    `-recipient` set is parsed here, so a bad string fails before `-out`
+//!    is touched. A valid set is the v2 path, which is not built yet.
 //! 3. Check that `-out` is absent or empty. Make it with mode 0700.
 //! 4. Seal the header. Size the ciphertext buffer one time to `k · stripe`
 //!    from the header length and the size of the input file.
@@ -30,6 +32,7 @@
 //! input is not a regular file, its size is not known: the buffer then
 //! grows as the ciphertext comes, and the split still works.
 
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -57,8 +60,8 @@ const FILE_MODE: u32 = 0o644;
 const MANIFEST: &str = "manifest.age";
 
 /// The options of [`Session::split`]. The Go source is `SplitOptions` in
-/// `internal/pipeline/split.go`, with no `Recipients` and no `Terminal`: the
-/// flag `-recipient` comes with the bundles.
+/// `internal/pipeline/split.go`, with no `Terminal`: the Rust binary starts
+/// no plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SplitOptions {
     /// The identity file of `-identity`.
@@ -67,6 +70,10 @@ pub struct SplitOptions {
     pub in_path: PathBuf,
     /// The output directory of `-out`.
     pub out_dir: PathBuf,
+    /// The recipient strings of `-recipient`, in the order given and as the
+    /// operator gave them. They are public strings, never a parsed
+    /// recipient. An empty list encrypts to the identity.
+    pub recipients: Vec<OsString>,
     /// The number of data shards: `-k`.
     pub k: usize,
     /// The number of shards in total: `-n`.
@@ -135,7 +142,7 @@ pub(crate) fn split(
     if session.cancel().is_set() {
         return Err(Error::Canceled);
     }
-    let keys = v1_keys(session, &options.identity_path)?;
+    let keys = v1_keys(session, &options.identity_path, &options.recipients)?;
 
     let out = &options.out_dir;
     refuse_occupied(out)?;
@@ -221,11 +228,20 @@ fn status_lines(ciphertext_len: u64, n: usize, out: &Path) -> Vec<u8> {
 /// A file that is not one bare X25519 identity gives the error of Go: the
 /// parse error of `Single`, else `ErrNoPin`. A bundle, a hybrid line and a
 /// plugin line give the text of a feature that is not built yet.
-fn v1_keys(session: &Session, path: &Path) -> Result<V1Keys, Error> {
+///
+/// A `-recipient` set makes the split v2 (I-9), as in Go. The strings are
+/// parsed after the set is built, so a bad string gives the error of
+/// [`envelope_key::parse_recipients`]. A valid set gives
+/// [`Feature::SplitRecipient`].
+fn v1_keys(session: &Session, path: &Path, recipients: &[OsString]) -> Result<V1Keys, Error> {
     let file = read_identity(session, path)?;
     refuse_later_features(&file, Feature::SplitBundle)?;
     let cancel = Arc::clone(session.cancel().flag());
     let set = Set::from_files(std::slice::from_ref(&file), cancel)?;
+    if !recipients.is_empty() {
+        envelope_key::parse_recipients(recipients)?;
+        return Err(Error::NotBuilt(Feature::SplitRecipient));
+    }
     let [identity] = set.identities() else {
         return Err(file
             .single()

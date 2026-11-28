@@ -4,6 +4,7 @@
 //! `internal/pipeline/split_test.go` and `split_capture_test.go`.
 
 use std::cell::{Cell, RefCell};
+use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -130,9 +131,18 @@ impl Scratch {
             identity_path: self.dir.join("identity.txt"),
             in_path: self.dir.join("in.bin"),
             out_dir: self.dir.join(out),
+            recipients: Vec::new(),
             k: 3,
             n: 5,
         }
+    }
+
+    /// The recipient string of the identity of the scratch directory.
+    fn recipient(&self) -> String {
+        Session::new(Cancel::default())
+            .recipient(&self.dir.join("identity.txt"))
+            .expect("recipient")
+            .remove(0)
     }
 
     fn input(&self, bytes: &[u8]) {
@@ -1171,4 +1181,121 @@ fn test_manifest_that_a_set_of_two_seals_opens_with_each_identity() {
     let error = envelope_manifest::open(&blob, &SealKey(mac_key), &Bridge(&keys))
         .expect_err("a third identity");
     assert!(crate::keys::is_wrong_identity(&error), "{error}");
+}
+
+/// The options of a split with the recipient strings `recipients`.
+fn with_recipients(options: SplitOptions, recipients: &[&str]) -> SplitOptions {
+    SplitOptions {
+        recipients: recipients.iter().map(OsString::from).collect(),
+        ..options
+    }
+}
+
+// TestSplitNonRecipientUsage and TestSplitPassphraseRecipientUsage: a
+// -recipient string that is not a recipient gives ErrBadRecipient with the
+// Go text, before -out is touched. The binary makes the usage error from it.
+#[test]
+fn test_split_bad_recipient_is_err_bad_recipient_before_out() {
+    let scratch = Scratch::new();
+    let valid = scratch.recipient();
+    for (recipients, want) in [
+        (
+            vec!["not-a-recipient"],
+            r#"not an age recipient: "not-a-recipient""#.to_owned(),
+        ),
+        (
+            vec!["correct horse battery staple"],
+            r#"not an age recipient: "correct horse battery staple""#.to_owned(),
+        ),
+        (
+            vec![valid.as_str(), "bogus"],
+            r#"not an age recipient: "bogus""#.to_owned(),
+        ),
+        (
+            vec!["age1envfixture1qy94xp7l"],
+            r#"not an age recipient: "age1envfixture1qy94xp7l": this build has no plugin support (use envelope-legacy)"#
+                .to_owned(),
+        ),
+    ] {
+        let options = with_recipients(scratch.options("out"), &recipients);
+        let (result, status) = scratch.split(&options, Deps::default());
+        let error = result.expect_err("a bad recipient");
+        assert!(error.is_bad_recipient(), "{recipients:?}: {error:?}");
+        assert_eq!(error.to_string(), want, "{recipients:?}");
+        assert!(status.is_empty(), "{recipients:?}: {status}");
+        assert!(!options.out_dir.exists(), "{recipients:?}: -out was made");
+    }
+}
+
+// A hybrid -recipient string gives the text of the later phase, and it is
+// not ErrBadRecipient.
+#[test]
+fn test_split_hybrid_recipient_is_not_built_yet() {
+    let scratch = Scratch::new();
+    let hybrid = fs::read_to_string(fixture("v2-hybrid/pq.recipient.txt")).expect("read");
+    let options = with_recipients(scratch.options("out"), &[hybrid.trim_end()]);
+    let (result, _) = scratch.split(&options, Deps::default());
+    let error = result.expect_err("a hybrid recipient");
+    assert!(!error.is_bad_recipient(), "{error:?}");
+    assert_eq!(error.to_string(), "hybrid keys are not built yet");
+    assert!(!options.out_dir.exists(), "-out was made");
+}
+
+// A valid -recipient set is the v2 path (I-9), which a later phase builds.
+// The split gives the text of the feature and touches no file.
+#[test]
+fn test_split_with_recipients_is_not_built_yet() {
+    let scratch = Scratch::new();
+    let valid = scratch.recipient();
+    let options = with_recipients(scratch.options("out"), &[&valid, &format!(" {valid}\n")]);
+    let (result, status) = scratch.split(&options, Deps::default());
+    let error = result.expect_err("v2 is not built");
+    assert!(
+        matches!(error, Error::NotBuilt(Feature::SplitRecipient)),
+        "{error:?}"
+    );
+    assert_eq!(error.to_string(), "split -recipient is not built yet");
+    assert!(!error.is_bad_recipient());
+    assert!(status.is_empty(), "{status}");
+    assert!(!options.out_dir.exists(), "-out was made");
+}
+
+// The identity file is read and parsed before the recipient strings, as in
+// Go: an absent identity, an empty file, an invalid line and a bundle give
+// their own texts.
+#[test]
+fn test_split_reads_the_identity_before_the_recipients() {
+    let scratch = Scratch::new();
+    let mut options = with_recipients(scratch.options("out"), &["bogus"]);
+    options.identity_path = scratch.dir.join("missing.txt");
+    let (result, _) = scratch.split(&options, Deps::default());
+    assert_eq!(
+        result.expect_err("missing").to_string(),
+        format!(
+            "open {}: no such file or directory",
+            options.identity_path.display()
+        )
+    );
+    for (content, want) in [
+        ("", "identity file must contain exactly one identity"),
+        ("garbage\n", "identity file is invalid"),
+    ] {
+        let path = scratch.dir.join("bad.txt");
+        fs::write(&path, content).expect("write");
+        options.identity_path = path;
+        let (result, _) = scratch.split(&options, Deps::default());
+        let error = result.expect_err("a bad identity file");
+        assert!(!error.is_bad_recipient(), "{content:?}: {error:?}");
+        assert_eq!(error.to_string(), want, "{content:?}");
+    }
+    let line = fs::read_to_string(scratch.dir.join("identity.txt")).expect("read");
+    let bundle = scratch.dir.join("bundle.txt");
+    fs::write(&bundle, format!("# envelope-bundle: v1\n{line}")).expect("write");
+    options.identity_path = bundle;
+    let (result, _) = scratch.split(&options, Deps::default());
+    assert_eq!(
+        result.expect_err("a bundle").to_string(),
+        "split with a bundle is not built yet"
+    );
+    assert!(!options.out_dir.exists(), "-out was made");
 }

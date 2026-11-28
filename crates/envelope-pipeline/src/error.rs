@@ -26,6 +26,11 @@ pub enum Feature {
     /// `split` with an identity bundle: manifest v2 and bundles come in a
     /// later phase.
     SplitBundle,
+    /// `split` with a valid `-recipient` set: the set makes a v2 shard set
+    /// (I-9), which comes with the bundles.
+    SplitRecipient,
+    /// The command `bind`: the identity bundles come in a later phase.
+    Bind,
 }
 
 impl Feature {
@@ -38,6 +43,8 @@ impl Feature {
             Feature::PluginIdentities => "plugin identities are not built yet",
             Feature::VerifyBundle => "verify with a bundle is not built yet",
             Feature::SplitBundle => "split with a bundle is not built yet",
+            Feature::SplitRecipient => "split -recipient is not built yet",
+            Feature::Bind => "bind is not built yet",
         }
     }
 }
@@ -195,6 +202,17 @@ pub(crate) fn manifest_text(error: &envelope_manifest::Error) -> Vec<u8> {
 }
 
 impl Error {
+    /// Tells if the error is a recipient string that this build cannot use:
+    /// [`envelope_key::Error::BadRecipient`], also as a member of a joined
+    /// error. This is Go `errors.Is(err, ErrBadRecipient)`. The binary makes
+    /// a usage error from it.
+    pub fn is_bad_recipient(&self) -> bool {
+        match self {
+            Error::Key(error) => error.any(&|e| matches!(e, envelope_key::Error::BadRecipient(_))),
+            _ => false,
+        }
+    }
+
     /// The Go text of the error, as bytes. A path can hold bytes that are not
     /// UTF-8, and the binary writes them as they are.
     pub fn render(&self) -> Vec<u8> {

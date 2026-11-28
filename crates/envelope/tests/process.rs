@@ -18,6 +18,9 @@ const USAGE_MARK: &str = "MARKERxyzzy";
 /// The usage text of the production table at this phase.
 const PRODUCTION_USAGE: &str = "\
 envelope keygen  -out identity.txt
+envelope bind    -identity stub.txt -recipient age1... -out bundle.txt
+envelope bind    -bundle bundle.txt -add-recipient age1...
+envelope bind    -bundle bundle.txt -replace-identity stub.txt
 envelope split   -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]
 envelope restore -identity identity.txt -in shards/ -out secret.bin
 envelope verify -identity identity.txt -in shards/
@@ -89,7 +92,7 @@ fn test_phase_demo() {
 
 // Ported from cmd/envelope/streams_test.go: the cases that need no command,
 // the cases "split -h" and "split missing flags", and new cases of keygen,
-// recipient, split, restore and verify.
+// bind, recipient, split, restore and verify.
 #[test]
 fn test_subprocess_streams_match_run() {
     let cases: &[(&str, &[&str])] = &[
@@ -102,6 +105,18 @@ fn test_subprocess_streams_match_run() {
         ("help unknown", &["help", USAGE_MARK]),
         ("keygen missing flags", &["keygen"]),
         ("keygen -h", &["keygen", "-h"]),
+        ("bind missing flags", &["bind"]),
+        ("bind -h", &["bind", "-h"]),
+        (
+            "bind of absent paths",
+            &[
+                "bind",
+                "-bundle",
+                "absent-bundle",
+                "-add-recipient",
+                "age1x",
+            ],
+        ),
         ("recipient missing flags", &["recipient"]),
         ("recipient -h", &["recipient", "-h"]),
         ("restore missing flags", &["restore"]),

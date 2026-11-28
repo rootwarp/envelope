@@ -768,9 +768,11 @@ The Rust binary has these commands:
 - `split -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]`
   encrypts the file to the identity and writes a v1 shard set. The files,
   the modes, the status lines and the error texts are those of
-  [Split a file](#2-split-a-file). The flag `-recipient` is not in the Rust
-  binary yet. A bad `(k, n)` gives exit code 2 before any file is read or
-  made.
+  [Split a file](#2-split-a-file). A bad `(k, n)` gives exit code 2 before
+  any file is read or made. A `-recipient` string that is not a recipient
+  gives the Go usage error with the prefix `-recipient:` and exit code 2.
+- `bind` has the three modes of the Go binary, the Go help page and the Go
+  usage errors. A conflict or a missing pair gives exit code 2.
 - `restore -identity identity.txt -in shards/ -out secret.bin` restores a v1
   shard set. The stderr lines, the error texts and the `.partial` rules are
   those of [Restore](#3-restore).
@@ -787,9 +789,6 @@ The Rust binary has these commands:
   the first usable copy of each shard. `verify` reads each copy in each
   directory and names each bad copy on stderr.
 - `help` and `-version`.
-
-The command `bind` is not in the Rust binary yet. The binary gives the
-usage text and exit code 2 for it, as for an unknown command.
 
 The Rust port reads and writes the identity bundle format v1 of the Go
 binary byte for byte, but no command of the Rust binary uses a bundle yet.
@@ -836,6 +835,8 @@ text in the table and exit code 1, and no file changes:
 | `verify` with an identity bundle | `verify with a bundle is not built yet` |
 | `recipient` with an identity bundle | `recipient with a bundle is not built yet` |
 | `split` with an identity bundle | `split with a bundle is not built yet` |
+| `split` with a valid `-recipient` set | `split -recipient is not built yet` |
+| `bind` with a valid mode | `bind is not built yet` |
 | A hybrid identity | `hybrid keys are not built yet` |
 | A plugin identity | `plugin identities are not built yet` |
 

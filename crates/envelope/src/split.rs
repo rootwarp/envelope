@@ -1,27 +1,34 @@
 //! The `split` command.
 //!
 //! The Go source is the `split` row of the command table in
-//! `cmd/envelope/app.go`. The flag `-recipient` is not in the table yet. It
-//! comes with the bundles, because a flag whose only result is an error is
-//! worse than no flag.
+//! `cmd/envelope/app.go`.
 //!
 //! The handler checks `(k, n)` before it calls the pipeline, as the Go
 //! handler does. A bad geometry is a usage error with the Go text, and no
 //! file changes. The pipeline writes a v1 shard set, and its two status
 //! lines go to stderr.
+//!
+//! The strings of `-recipient` go to the pipeline as the operator gave them.
+//! A string that the pipeline refuses is a usage error with the prefix
+//! `-recipient:`, as in Go. A valid set makes a v2 shard set, which comes
+//! with the bundles: until then the pipeline gives `split -recipient is not
+//! built yet`.
 
 use std::io::Write;
 use std::sync::Arc;
 
 use envelope_pipeline::{Cancel, Session, SplitOptions, validate_kn};
 
-use crate::app::{Action, Command, Io, integer, required_path};
+use crate::app::{Action, Command, Io, integer, required_path, strings};
 use crate::error::{Error, UsageReason, usage_fail};
 use crate::parser::{Flag, FlagKind, Invocation};
 use crate::usage::{DESCRIPTION_SPLIT, SUMMARY_SPLIT, USAGE_SPLIT};
 
 /// The flag that names the identity file.
 const IDENTITY: &str = "identity";
+
+/// The flag of the recipient strings that replace the recorded set.
+const RECIPIENT: &str = "recipient";
 
 /// The flag that names the input file.
 const IN: &str = "in";
@@ -49,6 +56,7 @@ pub(crate) const SPLIT: Command = Command {
     description: DESCRIPTION_SPLIT,
     flags: &[
         Flag::required(IDENTITY, FlagKind::Path).with_help("identity `FILE` from keygen"),
+        Flag::optional(RECIPIENT, FlagKind::StringList).with_help("public age recipient"),
         Flag::required(IN, FlagKind::Path).with_help("input `FILE`"),
         Flag::required(OUT, FlagKind::Path).with_help("output `DIR`"),
         Flag::optional(K, FlagKind::Integer { default: DEFAULT_K })
@@ -72,7 +80,9 @@ fn split(invocation: &Invocation, io: &mut Io<'_>) -> Result<(), Error> {
 /// gives a fake.
 ///
 /// A bad geometry gives the usage error of `split` with the Go text, and
-/// `run` is not called. Thus no file changes.
+/// `run` is not called. Thus no file changes. An error of `run` that
+/// [`envelope_pipeline::Error::is_bad_recipient`] finds is a usage error with
+/// the prefix `-recipient:`, as in Go.
 fn split_with(
     invocation: &Invocation,
     io: &mut Io<'_>,
@@ -89,18 +99,28 @@ fn split_with(
         identity_path: required_path(invocation, IDENTITY).to_path_buf(),
         in_path: required_path(invocation, IN).to_path_buf(),
         out_dir: required_path(invocation, OUT).to_path_buf(),
+        recipients: strings(invocation, RECIPIENT),
         k,
         n,
     };
-    run(&options, io.stderr)?;
-    Ok(())
+    match run(&options, io.stderr) {
+        Err(error) if error.is_bad_recipient() => {
+            let text = [b"-recipient: ".as_slice(), &error.render()].concat();
+            Err(usage_fail(
+                io.stderr,
+                USAGE_SPLIT,
+                Some(UsageReason::Rejected(text)),
+            ))
+        }
+        result => Ok(result?),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
     use std::ffi::OsString;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use envelope_pipeline::Feature;
@@ -156,6 +176,7 @@ mod tests {
             identity_path: PathBuf::from("id.txt"),
             in_path: PathBuf::from("secret.bin"),
             out_dir: PathBuf::from("shards/"),
+            recipients: Vec::new(),
             k,
             n,
         }
@@ -188,6 +209,70 @@ mod tests {
             );
             assert!(got.stdout.is_empty(), "split wrote on stdout");
         }
+    }
+
+    // The -recipient strings go to the pipeline in the order of the command
+    // line and as the operator gave them: the pipeline trims them.
+    #[test]
+    fn test_split_gives_the_recipient_strings_to_the_pipeline() {
+        let got = record(
+            &[
+                &PATHS[..],
+                &["-recipient", " b ", "--recipient=a", "-recipient", "b"],
+            ]
+            .concat(),
+        );
+        assert!(got.result.is_ok(), "{:?}", got.result);
+        let want = SplitOptions {
+            recipients: [" b ", "a", "b"].map(OsString::from).to_vec(),
+            ..options(3, 5)
+        };
+        assert_eq!(got.seen, Some(want));
+    }
+
+    // Go split action: an ErrBadRecipient of the pipeline is a usage error
+    // with the prefix -recipient: and the usage line of split. The handler
+    // calls the real pipeline, which parses the strings after the identity.
+    #[test]
+    fn test_split_bad_recipient_is_a_usage_error_with_the_prefix() {
+        let dir =
+            std::env::temp_dir().join(format!("envelope-split-recipient-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create the directory");
+        let path = |name: &str| dir.join(name).to_str().expect("UTF-8").to_owned();
+        Session::new(Cancel::default())
+            .keygen(&dir.join("id.txt"))
+            .expect("keygen");
+        let (identity, input, out) = (path("id.txt"), path("secret.bin"), path("shards"));
+        let args = [
+            "-identity",
+            &identity,
+            "-in",
+            &input,
+            "-out",
+            &out,
+            "-recipient",
+            "bogus",
+        ];
+        let cancel = Arc::default();
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let result = split(
+            &invocation(&args),
+            &mut Io {
+                stdout: &mut stdout,
+                stderr: &mut stderr,
+                cancel: &cancel,
+            },
+        );
+        let shards_made = Path::new(&out).exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(matches!(result, Err(Error::Usage(_))), "{result:?}");
+        assert_eq!(
+            String::from_utf8(stderr).expect("UTF-8"),
+            format!("-recipient: not an age recipient: \"bogus\"\n{USAGE_SPLIT}\n")
+        );
+        assert!(stdout.is_empty());
+        assert!(!shards_made, "split made -out");
     }
 
     // The check of (k, n) comes before the pipeline: a bad geometry does not

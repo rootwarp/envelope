@@ -39,23 +39,6 @@ The sections, the order of the sections, the indent, the columns, the text of
 each flag and the default value of an integer flag are the same as in the Go
 binary.
 
-## The flag -recipient of split
-
-The Rust binary has the command `split` with the flags `-identity`, `-in`,
-`-out`, `-k` and `-n`. The flag `-recipient` comes in a later phase of the
-port, with the bundles. Thus:
-
-- The help page of `split` has no row for `-recipient`. The Go page has the
-  row `--recipient string [ --recipient string ]  public age recipient`, so
-  the first column of each row of the Go page is wider. The description is
-  the Go text, also the sentence about `-recipient`.
-- `split -recipient age1...` gives `flag provided but not defined:
-  -recipient`, the usage line of `split` and exit code 2, and no file
-  changes. The Go binary accepts the flag.
-
-The reason: a flag whose only result is an error is worse than no flag.
-The phase that adds the bundles adds the flag and removes this section.
-
 ## The close of a file
 
 The Go binary checks the error of `close` after it syncs a new identity
@@ -87,6 +70,11 @@ builds each feature and removes its row.
 | Input | Go binary | Rust binary |
 |---|---|---|
 | `split` with an identity bundle, for example `fixtures/v2-hybrid/bundle.txt` | writes a v2 shard set to the recorded recipients, exit code 0 | `split with a bundle is not built yet`, exit code 1, no file changes |
+| `split -recipient` with a valid X25519 recipient and a file identity | `no identity bundle in this run; create one with envelope bind`, exit code 1, and an empty `-out` with mode 0700 | `split -recipient is not built yet`, exit code 1, no file changes |
+| `split -recipient` with a valid X25519 recipient and an identity bundle | encrypts to the `-recipient` set and writes a v2 shard set, exit code 0 | `split with a bundle is not built yet`, exit code 1, no file changes |
+| `split -identity bundle.txt -recipient <string>` with a string that is not a recipient | `-recipient: not an age recipient: "<string>"`, the usage line of `split`, exit code 2, no file changes | `split with a bundle is not built yet`, exit code 1, no file changes |
+| `bind` with a valid mode, for example `bind -identity id.txt -recipient age1... -out bundle.txt` | writes or updates the bundle, exit code 0 | `bind is not built yet`, exit code 1, no file changes |
+| `bind` with a valid mode and a `-recipient` or `-add-recipient` string that is not a recipient | `not an age recipient: "<string>"`, the usage lines of `bind`, exit code 2, no file changes | `bind is not built yet`, exit code 1, no file changes |
 | `split` with a hybrid identity, for example `fixtures/v2-hybrid/pq.identity.txt` | `identity is not an X25519 identity`, exit code 1, no file changes | `hybrid keys are not built yet`, exit code 1, no file changes |
 | `restore` and `split` with `fixtures/malformed/identity-plugin-malformed` (a plugin identity line with a bad checksum) | `identity file is invalid`, exit code 1, no file changes | `plugin identities are not built yet`, exit code 1, no file changes |
 | `split` with a valid plugin identity line, for example the `AGE-PLUGIN-` line of `fixtures/v2-plugin-and-native/bundle.txt` alone in a file | `identity file is invalid`, exit code 1, no file changes | `plugin identities are not built yet`, exit code 1, no file changes |
@@ -96,8 +84,9 @@ builds each feature and removes its row.
 | `verify -identity bundle.txt` of the v2 set `fixtures/v2-hybrid` | prints the report `result: healthy`, exit code 0, no file changes | `verify with a bundle is not built yet`, exit code 1, no report, no file changes |
 | `restore` or `verify` with `-identity id.txt -identity plug.txt`: the identity of the set and a valid plugin identity line (the plugin line of `fixtures/v2-plugin-and-native/bundle.txt`) | stderr `this run needs 2 plugin interactions, each of which may prompt`, exit code 0. `restore` writes `-out` and prints `restored <n> bytes to <out>`. `verify` prints the report `result: healthy` and changes no file | `plugin identities are not built yet`, exit code 1, no report, no file changes |
 | `restore` or `verify` with `-identity id.txt -identity pq.txt`: the identity of the set and a valid hybrid identity (`fixtures/v2-hybrid/pq.identity.txt`) | exit code 0. `restore` writes `-out` and prints `restored <n> bytes to <out>`. `verify` prints the report `result: healthy` and changes no file | `hybrid keys are not built yet`, exit code 1, no report, no file changes |
-| `split -recipient` with a malformed hybrid recipient: a bech32 string with a correct checksum and the human-readable part `age1pq`, for example `age1pq1kvzza2` | `not an age recipient: "<string>"`, exit code 2, no file changes | `hybrid keys are not built yet`, exit code 1, no file changes |
-| `split -recipient` with a hybrid recipient, for example the string of `fixtures/v2-hybrid/pq.recipient.txt` | encrypts to it and writes a v2 shard set, exit code 0 | `hybrid keys are not built yet`, exit code 1, no file changes |
+| `split -recipient` with a malformed hybrid recipient: a bech32 string with a correct checksum and the human-readable part `age1pq`, for example `age1pq1kvzza2` | `-recipient: not an age recipient: "<string>"`, the usage line of `split`, exit code 2, no file changes | `hybrid keys are not built yet`, exit code 1, no file changes |
+| `split -identity id.txt -recipient` with a file identity and a hybrid recipient, for example the string of `fixtures/v2-hybrid/pq.recipient.txt` | `no identity bundle in this run; create one with envelope bind`, exit code 1, and an empty `-out` with mode 0700 | `hybrid keys are not built yet`, exit code 1, no file changes |
+| `split -identity bundle.txt -recipient` with an identity bundle and a hybrid recipient, for example `fixtures/v2-hybrid/bundle.txt` and the string of `fixtures/v2-hybrid/pq.recipient.txt` | encrypts to the `-recipient` set and writes a v2 shard set, exit code 0 | `split with a bundle is not built yet`, exit code 1, no file changes |
 | `restore` or `verify` with `-identity pq.txt` only: a valid hybrid identity and a v1 set | `identity has no X25519 scalar`, exit code 1, no report, no file changes | `hybrid keys are not built yet`, exit code 1, no report, no file changes |
 
 The reason: the Rust binary checks the kind of each identity line before it

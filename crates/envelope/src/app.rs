@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use crate::bind::BIND;
 use crate::error::{Error, UsageReason, usage_fail};
 use crate::help::{self, HELP_FLAG, Parsed, parse_with_help};
 use crate::keygen::KEYGEN;
@@ -25,7 +26,7 @@ use crate::verify::VERIFY;
 /// The commands of the binary, in the order of the Go binary. The help
 /// command is not in the table, because each table has it. The root flag
 /// `-version` is in [`ROOT_FLAGS`].
-pub(crate) const COMMANDS: &[Command] = &[KEYGEN, SPLIT, RESTORE, VERIFY, RECIPIENT];
+pub(crate) const COMMANDS: &[Command] = &[KEYGEN, BIND, SPLIT, RESTORE, VERIFY, RECIPIENT];
 
 /// The flags of the root. `-version` is a branch before the dispatch. At the
 /// root it is also a flag, so `--version=true` parses and gives the usage text,
@@ -122,6 +123,21 @@ pub(crate) fn required_paths(invocation: &Invocation, name: &str) -> Vec<PathBuf
         .iter()
         .map(PathBuf::from)
         .collect()
+}
+
+/// The values of the optional path list flag `name`, in the order of the
+/// command line. The list is empty if the command line does not set the
+/// flag, or if the flag table has no list flag `name`, as the value that
+/// `c.StringSlice` gives in the Go binary.
+pub(crate) fn paths(invocation: &Invocation, name: &str) -> Vec<PathBuf> {
+    required_paths(invocation, name)
+}
+
+/// The values of the string list flag `name`, in the order of the command
+/// line and as the operator gave them. The list is empty if the command line
+/// does not set the flag, or if the flag table has no list flag `name`.
+pub(crate) fn strings(invocation: &Invocation, name: &str) -> Vec<OsString> {
+    invocation.list(name).unwrap_or_default().to_vec()
 }
 
 /// The usage text of the root: the usage line of each command, then the lines
@@ -242,6 +258,27 @@ mod tests {
         assert_eq!(integer(&invocation, "k"), 3);
         assert_eq!(integer(&invocation, "n"), -7);
         assert_eq!(integer(&invocation, "x"), 0);
+    }
+
+    #[test]
+    fn test_paths_and_strings() {
+        let flags = [
+            Flag::optional("identity", FlagKind::PathList),
+            Flag::optional("recipient", FlagKind::StringList),
+            Flag::optional("out", FlagKind::Path),
+        ];
+        let args = ["-recipient", " b ", "-identity", "x", "--recipient=a"].map(OsString::from);
+        let invocation = parse(&args, &flags, |_| false).expect("the arguments parse");
+        assert_eq!(paths(&invocation, "identity"), [PathBuf::from("x")]);
+        assert_eq!(
+            strings(&invocation, "recipient"),
+            [OsString::from(" b "), OsString::from("a")]
+        );
+        assert!(strings(&invocation, "out").is_empty());
+        assert!(strings(&invocation, "absent").is_empty());
+        let none = parse(&[], &flags, |_| false).expect("no arguments");
+        assert!(paths(&none, "identity").is_empty());
+        assert!(strings(&none, "recipient").is_empty());
     }
 
     #[test]

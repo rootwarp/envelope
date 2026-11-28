@@ -562,6 +562,7 @@ mod multi {
                     identity_path: identity.to_path_buf(),
                     in_path: input,
                     out_dir: out.clone(),
+                    recipients: Vec::new(),
                     k: 3,
                     n: 5,
                 },
