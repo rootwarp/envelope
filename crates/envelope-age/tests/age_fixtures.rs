@@ -1,8 +1,8 @@
 //! Decryption of the Go-written age files of `fixtures/`.
 //!
-//! `filippo.io/age` v1.3.1 wrote each file. Each X25519 file must decrypt to
-//! its recorded digest, and each malformed file must fail in the same class
-//! as in the Go binary.
+//! `filippo.io/age` v1.3.1 wrote each file. Each X25519 file and each hybrid
+//! file must decrypt to its recorded digest, and each malformed file must
+//! fail in the same class as in the Go binary.
 
 mod common;
 
@@ -10,9 +10,15 @@ use std::fmt;
 use std::io::{self, Read};
 use std::path::Path;
 
-use common::{Outcome, decrypt_with, fixtures, identity_file, read, read_text, sha256_hex};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use common::{
+    Outcome, decrypt_with, decrypt_with_any, fixtures, hybrid_identity_file, identity_file, read,
+    read_text, sha256_hex,
+};
 use envelope_age::x25519::Identity;
-use envelope_age::{DecryptError, HeaderError, PayloadError, decrypt};
+use envelope_age::{DecryptError, HeaderError, PayloadError, decrypt, hybrid};
+use sha2::{Digest, Sha256};
 
 /// The X25519 files of `fixtures/age`.
 const X25519_FILES: [&str; 6] = [
@@ -104,6 +110,113 @@ fn test_hybrid_fixture_is_no_match_for_each_x25519_key() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn test_hybrid_fixture_decrypts_to_its_digest() {
+    let dir = fixtures().join("age/hybrid-1");
+    assert_eq!(keys_of(&dir), ["pq"]);
+    let file = read(&dir.join("file.age"));
+    let (digest, len) = recorded_digest(&dir);
+    let id = hybrid_identity_file(&fixtures().join("age/keys/pq.identity.txt"));
+    let Outcome::Success(plaintext) = decrypt_with(&file, &[id]) else {
+        panic!("the hybrid identity does not decrypt hybrid-1");
+    };
+    assert_eq!(plaintext.len(), len);
+    assert_eq!(sha256_hex(&plaintext), digest);
+}
+
+#[test]
+fn test_hybrid_fixture_is_no_match_for_a_new_hybrid_identity() {
+    let file = read(&fixtures().join("age/hybrid-1/file.age"));
+    let other = hybrid::Identity::generate().expect("generate");
+    assert!(matches!(
+        decrypt(&file[..], &other),
+        Err(DecryptError::NoMatch)
+    ));
+}
+
+#[test]
+fn test_x25519_fixtures_are_no_match_for_the_hybrid_identity() {
+    let id = hybrid_identity_file(&fixtures().join("age/keys/pq.identity.txt"));
+    for name in X25519_FILES {
+        let file = read(&fixtures().join("age").join(name).join("file.age"));
+        assert!(
+            matches!(decrypt(&file[..], &id), Err(DecryptError::NoMatch)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn test_hybrid_fixture_keys_give_the_recorded_recipients() {
+    let id = hybrid_identity_file(&fixtures().join("age/keys/pq.identity.txt"));
+    let recipients = read_text(&fixtures().join("age/keys/recipients.txt"));
+    let want = recipients
+        .lines()
+        .find_map(|line| line.strip_prefix("pq "))
+        .expect("pq in recipients.txt");
+    assert_eq!(id.to_recipient().to_string(), want);
+
+    let dir = fixtures().join("v2-hybrid");
+    let id = hybrid_identity_file(&dir.join("pq.identity.txt"));
+    let want = read_text(&dir.join("pq.recipient.txt"));
+    assert_eq!(id.to_recipient().to_string(), want.trim_end());
+}
+
+/// The manifest of the v2 hybrid set decrypts, and its shard digests are
+/// the digests of the shard files.
+#[test]
+fn test_v2_hybrid_manifest_decrypts_to_the_shard_digests() {
+    let dir = fixtures().join("v2-hybrid");
+    let file = read(&dir.join("manifest.age"));
+    let id = hybrid_identity_file(&dir.join("pq.identity.txt"));
+    let Outcome::Success(manifest) = decrypt_with(&file, &[id]) else {
+        panic!("the hybrid identity does not decrypt manifest.age");
+    };
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest).expect("JSON");
+    assert_eq!(manifest["version"], 2);
+    let digests = manifest["digests"].as_array().expect("digests");
+    assert_eq!(digests.len(), 5);
+    for (i, digest) in digests.iter().enumerate() {
+        let shard = read(&dir.join(format!("shard-{i:02}")));
+        let want = STANDARD.encode(Sha256::digest(&shard));
+        assert_eq!(digest.as_str(), Some(want.as_str()), "shard-{i:02}");
+    }
+}
+
+/// The data shards of the v2 hybrid set, joined and cut to the ciphertext
+/// length of the manifest, are an age file. It decrypts with the hybrid
+/// identity to the recorded payload digest.
+#[test]
+fn test_v2_hybrid_payload_decrypts_to_its_digest() {
+    let dir = fixtures().join("v2-hybrid");
+    let id = hybrid_identity_file(&dir.join("pq.identity.txt"));
+    let Outcome::Success(manifest) = decrypt_with_any(&read(&dir.join("manifest.age")), &[&id])
+    else {
+        panic!("the hybrid identity does not decrypt manifest.age");
+    };
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest).expect("JSON");
+    let k = manifest["k"].as_u64().expect("k");
+    let len = manifest["ciphertext_len"].as_u64().expect("ciphertext_len");
+    assert_eq!(k, 3);
+
+    let mut ciphertext = Vec::new();
+    for i in 0..k {
+        ciphertext.extend(read(&dir.join(format!("shard-{i:02}"))));
+    }
+    let len = usize::try_from(len).expect("the length fits in usize");
+    assert!(ciphertext.len() >= len, "the data shards are too short");
+    ciphertext.truncate(len);
+
+    let Outcome::Success(payload) = decrypt_with_any(&ciphertext, &[&id]) else {
+        panic!("the hybrid identity does not decrypt the payload");
+    };
+    let record = read_text(&dir.join("payload.sha256"));
+    let (digest, want_len) = record.trim_end().split_once("  ").expect("<digest>  <len>");
+    assert_eq!(want_len, "3000");
+    assert_eq!(payload.len(), 3000);
+    assert_eq!(sha256_hex(&payload), digest);
 }
 
 #[test]

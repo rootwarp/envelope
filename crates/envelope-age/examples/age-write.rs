@@ -3,8 +3,12 @@
 //!
 //! Usage: `age-write <input> <output> <recipient>...`
 //!
-//! The program reads the input file, encrypts it to each X25519 recipient
-//! string, and makes the output file. The output file must not exist. The
+//! The program reads the input file, encrypts it to each recipient string,
+//! and makes the output file. A string that starts with `age1pq1` is a
+//! hybrid recipient, and each other string is an X25519 recipient, as in
+//! `ParseRecipients` of Go. A mix of the two types fails with the label
+//! error of `seal_header`, and the program then makes no output file. The
+//! output file must not exist. The
 //! buffer of the file is sized one time with
 //! [`SealedHeader::ciphertext_len`](envelope_age::SealedHeader::ciphertext_len).
 //! The program fails if the file has a different length or if the buffer
@@ -17,8 +21,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use envelope_age::seal_header;
-use envelope_age::x25519::Recipient;
+use envelope_age::{Recipient, hybrid, seal_header, x25519};
 
 const USAGE: &str = "usage: age-write <input> <output> <recipient>...";
 
@@ -40,6 +43,20 @@ fn main() -> ExitCode {
     }
 }
 
+/// The prefix of a hybrid recipient string.
+const HYBRID_PREFIX: &str = "age1pq1";
+
+/// Parses one recipient string of either type.
+fn parse_recipient(s: &str) -> Result<Box<dyn Recipient>, String> {
+    if s.starts_with(HYBRID_PREFIX) {
+        let recipient: hybrid::Recipient = s.parse().map_err(|e| format!("{e}"))?;
+        Ok(Box::new(recipient))
+    } else {
+        let recipient: x25519::Recipient = s.parse().map_err(|e| format!("{e}"))?;
+        Ok(Box::new(recipient))
+    }
+}
+
 /// Writes the file and gives the output path and the length.
 fn run(args: &[std::ffi::OsString]) -> Result<(String, u64), String> {
     let input = PathBuf::from(&args[0]);
@@ -47,16 +64,13 @@ fn run(args: &[std::ffi::OsString]) -> Result<(String, u64), String> {
     let recipients = args[2..]
         .iter()
         .map(|arg| {
-            arg.to_str()
-                .ok_or_else(|| "a recipient is not UTF-8".to_owned())?
-                .parse::<Recipient>()
-                .map_err(|e| e.to_string())
+            parse_recipient(
+                arg.to_str()
+                    .ok_or_else(|| "a recipient is not UTF-8".to_owned())?,
+            )
         })
-        .collect::<Result<Vec<Recipient>, String>>()?;
-    let dyns: Vec<&dyn envelope_age::Recipient> = recipients
-        .iter()
-        .map(|r| r as &dyn envelope_age::Recipient)
-        .collect();
+        .collect::<Result<Vec<Box<dyn Recipient>>, String>>()?;
+    let dyns: Vec<&dyn Recipient> = recipients.iter().map(AsRef::as_ref).collect();
 
     let data = fs::read(&input).map_err(|e| format!("read {}: {e}", input.display()))?;
     let sealed = seal_header(&dyns).map_err(|e| e.to_string())?;

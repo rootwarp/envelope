@@ -49,13 +49,6 @@
 //!   before the module wraps them.
 //! - HKDF-SHA256 of `hkdf` 0.13 drops its expander and its expand block
 //!   with no clear.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the hybrid recipient and identity use the module in a later change"
-    )
-)]
 
 use core::fmt;
 
@@ -334,8 +327,9 @@ pub(crate) fn seal(
     seal_with(public, info, plaintext, getrandom::fill)
 }
 
-/// Does [`seal`] with the randomness from `fill`.
-fn seal_with(
+/// Does [`seal`] with the randomness from `fill`. The tests of the hybrid
+/// recipient use it.
+pub(crate) fn seal_with(
     public: &PublicKey,
     info: &[u8],
     plaintext: &[u8],

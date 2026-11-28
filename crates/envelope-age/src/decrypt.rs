@@ -17,8 +17,9 @@ const SCRYPT_TAG: &str = "scrypt";
 
 /// A key that can unwrap the file key from a stanza of its type.
 ///
-/// The X25519 identity of this crate implements the trait. A test can
-/// implement it for an identity that counts its calls or that fails.
+/// The X25519 and the hybrid identities of this crate implement the trait.
+/// A test can implement it for an identity that counts its calls or that
+/// fails.
 pub trait Identity {
     /// Gives the file key of the first stanza that this identity opens.
     ///

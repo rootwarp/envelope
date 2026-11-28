@@ -19,8 +19,8 @@ use crate::stream::{CHUNK_SIZE, StreamWriter};
 
 /// A key that can wrap the file key into stanzas of its type.
 ///
-/// The X25519 recipient of this crate implements the trait. A test can
-/// implement it for a recipient that fails or that gives labels.
+/// The X25519 and the hybrid recipients of this crate implement the trait.
+/// A test can implement it for a recipient that fails or that gives labels.
 pub trait Recipient {
     /// Gives the stanzas for the header, and the labels of this recipient.
     ///

@@ -19,18 +19,26 @@ const ageInteropEnv = "ENVELOPE_AGE_INTEROP_DIR"
 // ageInteropLengths are the plaintext lengths at the chunk edges.
 var ageInteropLengths = []int{0, 1, 65535, 65536, 65537, 131072, 131073}
 
-// ageInteropCounts are the numbers of recipients of each file.
+// ageInteropCounts are the numbers of X25519 recipients of each file.
 var ageInteropCounts = []int{1, 3}
+
+// ageInteropHybridCounts are the numbers of hybrid recipients of each file.
+var ageInteropHybridCounts = []int{1, 2}
 
 const ageChunk = 64 * 1024
 
 // TestRustWrittenAgeFilesDecrypt decrypts each file that the Rust example
 // age-write made, with filippo.io/age. The directory holds:
 //
-//   - id-1.txt, id-2.txt, id-3.txt: the identities of the recipients, from
-//     the Go binary. other.txt: an identity of no recipient.
+//   - id-1.txt, id-2.txt, id-3.txt: the X25519 identities of the
+//     recipients, from the Go binary. other.txt: an identity of no recipient.
+//   - pq-1.txt, pq-2.txt: the hybrid identities of the recipients, from
+//     age-keygen -pq. pq-other.txt: a hybrid identity of no recipient.
 //   - plain-<length>.bin: the plaintext.
-//   - <length>-<count>.age: the file for the first <count> identities.
+//   - <length>-<count>.age: the file for the first <count> X25519
+//     identities.
+//   - pq-<length>-<count>.age: the file for the first <count> hybrid
+//     identities.
 //
 // The test also checks the length of the payload: the nonce, the plaintext
 // and one tag for each chunk.
@@ -44,13 +52,36 @@ func TestRustWrittenAgeFilesDecrypt(t *testing.T) {
 		ids = append(ids, interopIdentity(t, filepath.Join(dir, fmt.Sprintf("id-%d.txt", i))))
 	}
 	other := interopIdentity(t, filepath.Join(dir, "other.txt"))
+	checkInteropFiles(t, dir, "", ids, other, ageInteropCounts)
+
+	var pqs []age.Identity
+	for i := 1; i <= 2; i++ {
+		pqs = append(pqs, interopIdentity(t, filepath.Join(dir, fmt.Sprintf("pq-%d.txt", i))))
+	}
+	for i, id := range pqs {
+		if _, ok := id.(*age.HybridIdentity); !ok {
+			t.Fatalf("pq-%d.txt is not a hybrid identity", i+1)
+		}
+	}
+	pqOther := interopIdentity(t, filepath.Join(dir, "pq-other.txt"))
+	if _, ok := pqOther.(*age.HybridIdentity); !ok {
+		t.Fatal("pq-other.txt is not a hybrid identity")
+	}
+	checkInteropFiles(t, dir, "pq-", pqs, pqOther, ageInteropHybridCounts)
+}
+
+// checkInteropFiles decrypts each file <prefix><length>-<count>.age of dir
+// with each of the first <count> identities of ids, and compares the
+// plaintext. The identity other must get no match.
+func checkInteropFiles(t *testing.T, dir, prefix string, ids []age.Identity, other age.Identity, counts []int) {
+	t.Helper()
 	for _, length := range ageInteropLengths {
 		plain := readFile(t, filepath.Join(dir, fmt.Sprintf("plain-%d.bin", length)))
 		if len(plain) != length {
 			t.Fatalf("plain-%d.bin has %d bytes", length, len(plain))
 		}
-		for _, count := range ageInteropCounts {
-			name := fmt.Sprintf("%d-%d.age", length, count)
+		for _, count := range counts {
+			name := fmt.Sprintf("%s%d-%d.age", prefix, length, count)
 			t.Run(name, func(t *testing.T) {
 				file := readFile(t, filepath.Join(dir, name))
 				checkPayloadLength(t, file, length)

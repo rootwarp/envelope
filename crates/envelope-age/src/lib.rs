@@ -6,8 +6,9 @@
 //!   [`decode_hrp`] gives the human-readable part of a bech32 string, so
 //!   that a caller can find the class of a recipient string.
 //! - The header, the header MAC and the payload stream.
-//! - Hybrid `mlkem768x25519` recipients and identities (a later phase).
-//!   The private module `hpke` has their HPKE base mode for one suite.
+//! - Hybrid `mlkem768x25519` recipients and identities, and their bech32 key
+//!   strings. The private module `hpke` has their HPKE base mode for one
+//!   suite.
 //!
 //! The crate writes format code only (AD-2). Each primitive comes from a
 //! crate: `x25519-dalek` for the curve, `chacha20poly1305` for the AEAD,
@@ -30,7 +31,8 @@
 //!
 //! `seal_header` refuses a list of recipients whose sorted label sets are
 //! not all equal, with the Go error text. An X25519 recipient has no label.
-//! The stanzas are in the sequence of the recipients.
+//! A hybrid recipient has the label `postquantum`. The stanzas are in the
+//! sequence of the recipients.
 //!
 //! **The writer contract: no `finish`, no valid file.** Only
 //! [`StreamWriter::finish`] and [`StreamWriter::finish_from`] write the last
@@ -72,6 +74,7 @@
 //! - The header of the specification, with a strict parser. A stanza of a
 //!   type that the identity does not know is kept and given to the identity.
 //! - X25519 stanzas, with [`x25519::Identity`].
+//! - `mlkem768x25519` stanzas, with [`hybrid::Identity`].
 //! - The header MAC: HMAC-SHA256 with a key from HKDF-SHA256 of the file key
 //!   and the info `header`. The comparison takes the same time for each MAC.
 //! - The payload: a 16-byte nonce, then ChaCha20-Poly1305 chunks of 64 KiB
@@ -122,15 +125,39 @@
 //! an untrusted file limits the size of the file before it calls
 //! [`decrypt`], as the Go code limits a manifest to 1 MiB.
 //!
+//! # Hybrid keys
+//!
+//! The module [`hybrid`] has the hybrid keys of `filippo.io/age` v1.3.1. The
+//! KEM is MLKEM768-X25519, so a file to hybrid recipients is safe from a
+//! quantum computer. The key strings have these prefixes:
+//!
+//! - A recipient string starts with `age1pq1`. It is the lowercase bech32
+//!   string of the 1216-byte public key, and it has 1959 characters.
+//! - An identity string starts with `AGE-SECRET-KEY-PQ-1`. It is the
+//!   uppercase bech32 string of the 32-byte seed.
+//!
+//! The bech32 checksum of the key strings has no length limit, as in Go. A
+//! hybrid recipient gives the label `postquantum`, and an X25519 recipient
+//! gives no label. Thus [`seal_header`] refuses a mix of the two types with
+//! [`EncryptError::IncompatibleLabels`]. The error holds the two label sets
+//! and has the Go text. The refusal comes before
+//! [`SealedHeader::into_writer`], so no byte goes to the destination.
+//!
+//! Envelope needs a bundle to use a hybrid identity. The manifest MAC key of
+//! format v1 comes from the scalar of a bare X25519 identity file. A hybrid
+//! identity has no such scalar, so it uses manifest v2. The MAC key of
+//! manifest v2 comes from the pin of a bundle, and the bundle also holds the
+//! hybrid identity line (ADR-0013).
+//!
 //! # Test vectors
 //!
 //! The tests run each C2SP CCTV age vector of `fixtures/vectors/age` that
 //! applies to an X25519 reader. That is the list of 68 vectors in
 //! `fixtures/vectors/README.md`. Each gives the class of its `expect` key.
-//! The tests skip the other 75 vectors for these reasons:
+//! The X25519 reader skips the other 75 vectors for these reasons:
 //!
 //! - 33 vectors `armor_*`: the reader reads no ASCII armor.
-//! - 18 vectors with a hybrid identity: hybrid keys come in a later phase.
+//! - 18 vectors with a hybrid identity: the X25519 reader cannot open them.
 //!   They are `hybrid`, `hybrid_and_x25519`, `hybrid_bad_tag`,
 //!   `hybrid_currupted_enc_mlkem`, `hybrid_currupted_enc_x25519`,
 //!   `hybrid_extra_argument`, `hybrid_grease`, `hybrid_identity`,
@@ -141,6 +168,12 @@
 //! - 24 vectors `scrypt*` with a passphrase and no X25519 identity: Envelope
 //!   has no passphrase. The vector `scrypt_and_x25519` has an X25519
 //!   identity, and it runs.
+//!
+//! The tests also run the hybrid list of the README with a hybrid reader:
+//! the vector `empty` and each vector with a hybrid identity, except
+//! `hybrid_x25519_arg`. The both-types list has `hybrid_x25519_arg`, and the
+//! tests run it with the X25519 and the hybrid identity of the vector. Each
+//! vector gives the class of its `expect` key.
 //!
 //! # Secrets
 //!
@@ -172,6 +205,7 @@ mod encrypt;
 mod error;
 mod format;
 mod hpke;
+pub mod hybrid;
 mod primitives;
 mod stream;
 #[cfg(test)]

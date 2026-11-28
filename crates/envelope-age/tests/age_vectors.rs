@@ -1,19 +1,23 @@
 //! The public age vectors of C2SP CCTV in `fixtures/vectors/age`.
 //!
-//! Each vector of the X25519 list of `fixtures/vectors/README.md` must give
-//! the class of its `expect` key. Each other vector must have one of the
-//! skip reasons that the crate documentation lists. The Go test
-//! `TestFixtureVectorsApplicability` makes the README list from
-//! `filippo.io/age` v1.3.1.
+//! Each vector of the X25519 list, of the hybrid list and of the both-types
+//! list of `fixtures/vectors/README.md` must give the class of its `expect`
+//! key with the reader of that list. Each vector that the X25519 reader
+//! skips must have one of the skip reasons that the crate documentation
+//! lists. The Go test `TestFixtureVectorsApplicability` makes the README
+//! lists from `filippo.io/age` v1.3.1.
 
 mod common;
 
 use std::collections::BTreeMap;
 use std::fs;
 
-use common::{Outcome, decrypt_with, fixtures, identity, read, read_text, sha256_hex};
-use envelope_age::PayloadError;
+use common::{
+    Outcome, decrypt_with, decrypt_with_any, fixtures, hybrid_identity, identity, read, read_text,
+    sha256_hex,
+};
 use envelope_age::x25519::Identity;
+use envelope_age::{PayloadError, hybrid};
 
 /// The files of the directory that are not vectors.
 const NOT_VECTORS: [&str; 3] = ["README.md", "LICENSE", "SHA256SUMS"];
@@ -24,13 +28,14 @@ const NOT_VECTORS: [&str; 3] = ["README.md", "LICENSE", "SHA256SUMS"];
 enum Skip {
     /// The file is in ASCII armor. The reader reads the binary format only.
     Armor,
-    /// The reader needs a hybrid identity. Hybrid keys come in a later phase.
+    /// The reader needs a hybrid identity. The hybrid list runs the vector.
     Hybrid,
     /// The reader needs a passphrase. Envelope has no passphrase.
     Passphrase,
 }
 
 /// The vectors with a hybrid identity. The crate documentation lists them.
+/// The hybrid list and the both-types list run them.
 const HYBRID: [&str; 18] = [
     "hybrid",
     "hybrid_and_x25519",
@@ -125,6 +130,28 @@ impl Vector {
             None => vec![Identity::generate().expect("generate")],
         }
     }
+
+    /// The hybrid identities of the reader: each hybrid identity of the
+    /// header, or one new identity if the header has none. The identity
+    /// lines stay in memory, and no message prints them.
+    fn hybrid_identities(&self) -> Vec<hybrid::Identity> {
+        match self.keys.get("identity") {
+            Some(lines) => lines.iter().map(|l| hybrid_identity(l)).collect(),
+            None => vec![hybrid::Identity::generate().expect("generate")],
+        }
+    }
+
+    /// Tells if the vector is in the hybrid list: a binary file with only
+    /// hybrid identities, or with no key at all.
+    fn in_hybrid_list(&self) -> bool {
+        !self.has("armored") && !self.has("identity-bech32data") && !self.has("passphrase")
+    }
+
+    /// Tells if the vector is in the both-types list: a binary file with an
+    /// X25519 and a hybrid identity.
+    fn in_both_list(&self) -> bool {
+        !self.has("armored") && self.has("identity-bech32data") && self.has("identity")
+    }
 }
 
 fn vector_names() -> Vec<String> {
@@ -139,12 +166,18 @@ fn vector_names() -> Vec<String> {
 
 /// Gives the X25519 list of `fixtures/vectors/README.md`.
 fn readme_x25519_list() -> Vec<String> {
+    readme_list("apply to X25519 keys")
+}
+
+/// Gives the list of `fixtures/vectors/README.md` whose heading holds
+/// `heading`.
+fn readme_list(heading: &str) -> Vec<String> {
     let readme = read_text(&fixtures().join("vectors/README.md"));
     let mut in_list = false;
     let mut names = Vec::new();
     for line in readme.lines() {
         if line.starts_with("## ") {
-            in_list = line.contains("apply to X25519 keys");
+            in_list = line.contains(heading);
         } else if in_list
             && let Some(name) = line.strip_prefix("- `").and_then(|l| l.strip_suffix('`'))
         {
@@ -155,10 +188,14 @@ fn readme_x25519_list() -> Vec<String> {
     names
 }
 
-/// Checks one vector and gives its class.
+/// Checks one vector with its X25519 identities and gives its class.
 fn check(vector: &Vector) -> &'static str {
+    check_outcome(vector, decrypt_with(&vector.file, &vector.identities()))
+}
+
+/// Checks the outcome of one vector and gives its class.
+fn check_outcome(vector: &Vector, outcome: Outcome) -> &'static str {
     let name = &vector.name;
-    let outcome = decrypt_with(&vector.file, &vector.identities());
     let class = outcome.class();
     assert_eq!(class, vector.expect(), "{name}: {}", summary(&outcome));
     let payload = vector.value("payload");
@@ -239,6 +276,53 @@ fn test_each_x25519_vector_gives_its_expected_class() {
             (Skip::Passphrase, 24),
         ]),
         "the skipped vectors"
+    );
+}
+
+#[test]
+fn test_each_hybrid_vector_gives_its_expected_class() {
+    let mut ran = Vec::new();
+    let mut classes: BTreeMap<&str, usize> = BTreeMap::new();
+    for name in vector_names() {
+        let vector = Vector::read(&name);
+        if vector.in_hybrid_list() {
+            let outcome = decrypt_with(&vector.file, &vector.hybrid_identities());
+            *classes.entry(check_outcome(&vector, outcome)).or_default() += 1;
+            ran.push(name);
+        }
+    }
+    assert_eq!(
+        ran,
+        readme_list("apply to hybrid keys"),
+        "the README list of hybrid vectors"
+    );
+    assert_eq!(
+        classes,
+        BTreeMap::from([("success", 4), ("header failure", 9), ("no match", 5),]),
+        "the classes of the hybrid vectors"
+    );
+}
+
+#[test]
+fn test_each_both_types_vector_gives_its_expected_class() {
+    let mut ran = Vec::new();
+    for name in vector_names() {
+        let vector = Vector::read(&name);
+        if vector.in_both_list() {
+            let x25519 = vector.identities();
+            let hybrid = vector.hybrid_identities();
+            let mut identities: Vec<&dyn envelope_age::Identity> = Vec::new();
+            identities.extend(x25519.iter().map(|i| i as &dyn envelope_age::Identity));
+            identities.extend(hybrid.iter().map(|i| i as &dyn envelope_age::Identity));
+            let outcome = decrypt_with_any(&vector.file, &identities);
+            assert_eq!(check_outcome(&vector, outcome), "header failure", "{name}");
+            ran.push(name);
+        }
+    }
+    assert_eq!(
+        ran,
+        readme_list("apply to both key types"),
+        "the README list of both-types vectors"
     );
 }
 

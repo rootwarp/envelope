@@ -14,7 +14,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use envelope_age::x25519::Identity;
-use envelope_age::{DecryptError, PayloadError, decrypt};
+use envelope_age::{DecryptError, PayloadError, decrypt, hybrid};
 use sha2::{Digest, Sha256};
 
 /// The human-readable part of an identity string. The line adds the
@@ -43,6 +43,22 @@ pub fn identity(data: &str) -> Identity {
 /// Reads the identity of a `<prefix>identity.bech32data` file.
 pub fn identity_file(path: &Path) -> Identity {
     identity(&read_text(path))
+}
+
+/// Gives the hybrid identity of the first line of `text` that is not a
+/// comment and not empty, as in an identity file of `age-keygen -pq`.
+pub fn hybrid_identity(text: &str) -> hybrid::Identity {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#'))
+        .expect("an identity line")
+        .parse()
+        .unwrap_or_else(|e| panic!("hybrid identity: {e}"))
+}
+
+/// Reads the hybrid identity of an identity file of `age-keygen -pq`.
+pub fn hybrid_identity_file(path: &Path) -> hybrid::Identity {
+    hybrid_identity(&read_text(path))
 }
 
 /// Gives the lowercase hex of the SHA-256 of `bytes`.
@@ -85,8 +101,17 @@ impl Outcome {
 
 /// Decrypts `file` with each identity in sequence until one matches, as
 /// `envelope-key` does (AD-3), and reads the full payload.
-pub fn decrypt_with(file: &[u8], identities: &[Identity]) -> Outcome {
-    for identity in identities {
+pub fn decrypt_with<I: envelope_age::Identity>(file: &[u8], identities: &[I]) -> Outcome {
+    let dyns: Vec<&dyn envelope_age::Identity> = identities
+        .iter()
+        .map(|i| i as &dyn envelope_age::Identity)
+        .collect();
+    decrypt_with_any(file, &dyns)
+}
+
+/// Does [`decrypt_with`] for identities of different types.
+pub fn decrypt_with_any(file: &[u8], identities: &[&dyn envelope_age::Identity]) -> Outcome {
+    for &identity in identities {
         let mut stream = match decrypt(file, identity) {
             Ok(stream) => stream,
             Err(DecryptError::NoMatch) => continue,

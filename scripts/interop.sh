@@ -61,10 +61,14 @@
 # The stage age takes the example age-write of envelope-age, not the Rust
 # binary. It is the reverse direction of the age format:
 #   1. The Go binary makes three identities and one identity of no
-#      recipient.
+#      recipient. age-keygen -pq of filippo.io/age makes two hybrid
+#      identities and one hybrid identity of no recipient.
 #   2. age-write encrypts a plaintext of each length 0, 1, 65535, 65536,
-#      65537, 131072 and 131073 to one and to three recipients. The length
-#      on disk equals the ciphertext_len that age-write prints.
+#      65537, 131072 and 131073 to one and to three X25519 recipients, and
+#      to one and to two hybrid recipients. The length on disk equals the
+#      ciphertext_len that age-write prints. age-write refuses a mix of an
+#      X25519 and a hybrid recipient with the Go label error, exit 1 and no
+#      file.
 #   3. TestRustWrittenAgeFilesDecrypt in test/ decrypts each file with
 #      filippo.io/age and each identity of its recipients. The identity of no
 #      recipient gets no match.

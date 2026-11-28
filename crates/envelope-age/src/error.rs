@@ -15,9 +15,9 @@ use std::io;
 /// text omits each of them (I-17).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyError {
-    /// The string is not an X25519 recipient.
+    /// The string is not an X25519 or a hybrid recipient.
     MalformedRecipient(Malformed),
-    /// The string is not an X25519 identity.
+    /// The string is not an X25519 or a hybrid identity.
     MalformedSecretKey(Malformed),
     /// The random source of the system failed.
     Random(getrandom::Error),
@@ -43,8 +43,11 @@ pub enum Malformed {
     NonZeroPadding,
     /// The human-readable part is not the one of the key type.
     Type,
-    /// The key does not have 32 bytes.
+    /// The X25519 key does not have 32 bytes.
     KeyLength,
+    /// The hybrid key is not valid. A recipient does not have 1216 bytes, or
+    /// its ML-KEM key is not valid. An identity does not have 32 bytes.
+    HybridKey,
 }
 
 impl Malformed {
@@ -59,7 +62,7 @@ impl Malformed {
             Malformed::Checksum => "invalid checksum",
             Malformed::ExcessPadding => "illegal zero padding",
             Malformed::NonZeroPadding => "non-zero padding",
-            Malformed::Type | Malformed::KeyLength => return None,
+            Malformed::Type | Malformed::KeyLength | Malformed::HybridKey => return None,
         })
     }
 }
@@ -70,6 +73,7 @@ impl fmt::Display for KeyError {
             KeyError::MalformedRecipient(reason) => {
                 let text = reason.bech32_text().unwrap_or(match reason {
                     Malformed::Type => "invalid type",
+                    Malformed::HybridKey => "invalid MLKEM768-X25519 public key",
                     _ => "invalid X25519 public key",
                 });
                 write!(f, "malformed recipient: {text}")
@@ -77,6 +81,7 @@ impl fmt::Display for KeyError {
             KeyError::MalformedSecretKey(reason) => {
                 let text = reason.bech32_text().unwrap_or(match reason {
                     Malformed::Type => "unknown type",
+                    Malformed::HybridKey => "invalid MLKEM768-X25519 secret key",
                     _ => "invalid X25519 secret key",
                 });
                 write!(f, "malformed secret key: {text}")
@@ -256,6 +261,17 @@ pub enum InvalidStanza {
     LowOrderShare,
     /// The body of an X25519 stanza does not have 32 bytes.
     BodyLength,
+    /// An `mlkem768x25519` stanza does not have exactly one argument.
+    HybridArgumentCount,
+    /// The `enc` of an `mlkem768x25519` stanza is not canonical base64.
+    EncEncoding,
+    /// The body of an `mlkem768x25519` stanza does not have 32 bytes.
+    HybridBodyLength,
+    /// The `enc` of an `mlkem768x25519` stanza does not have 1120 bytes.
+    EncLength,
+    /// The X25519 share in the `enc` of an `mlkem768x25519` stanza gives the
+    /// all-zero shared secret.
+    HybridLowOrderShare,
 }
 
 impl fmt::Display for InvalidStanza {
@@ -270,6 +286,17 @@ impl fmt::Display for InvalidStanza {
                  low order point"
             }
             InvalidStanza::BodyLength => "invalid X25519 recipient block: incorrect file key size",
+            InvalidStanza::HybridArgumentCount => "invalid mlkem768x25519 recipient block",
+            InvalidStanza::EncEncoding => "failed to parse mlkem768x25519 recipient",
+            // Go gives errIncorrectCiphertextSize with no prefix.
+            InvalidStanza::HybridBodyLength => "encrypted value has unexpected length",
+            InvalidStanza::EncLength => {
+                "invalid mlkem768x25519 recipient: invalid encapsulated key size"
+            }
+            InvalidStanza::HybridLowOrderShare => {
+                "invalid mlkem768x25519 recipient: crypto/ecdh: bad X25519 remote ECDH input: \
+                 low order point"
+            }
         };
         f.write_str(text)
     }
@@ -312,12 +339,15 @@ pub enum EncryptError {
     /// The X25519 recipient is a low-order point, so the shared secret is
     /// all zero.
     LowOrderPoint,
+    /// The X25519 key of the hybrid recipient is a low-order point, so the
+    /// X25519 secret of the KEM is all zero.
+    HybridLowOrderPoint,
     /// The random source of the system failed.
     Random(getrandom::Error),
 }
 
 /// The label of a post-quantum recipient.
-const POSTQUANTUM_LABEL: &str = "postquantum";
+pub(crate) const POSTQUANTUM_LABEL: &str = "postquantum";
 
 impl fmt::Display for EncryptError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -351,6 +381,10 @@ impl fmt::Display for EncryptError {
             EncryptError::LowOrderPoint => {
                 f.write_str("crypto/ecdh: bad X25519 remote ECDH input: low order point")
             }
+            EncryptError::HybridLowOrderPoint => f.write_str(
+                "failed to set up HPKE sender: crypto/ecdh: bad X25519 remote ECDH input: \
+                 low order point",
+            ),
             EncryptError::Random(error) => write!(f, "internal error: {error}"),
         }
     }
@@ -508,6 +542,14 @@ mod tests {
                 KeyError::MalformedSecretKey(Malformed::KeyLength),
                 "malformed secret key: invalid X25519 secret key",
             ),
+            (
+                KeyError::MalformedRecipient(Malformed::HybridKey),
+                "malformed recipient: invalid MLKEM768-X25519 public key",
+            ),
+            (
+                KeyError::MalformedSecretKey(Malformed::HybridKey),
+                "malformed secret key: invalid MLKEM768-X25519 secret key",
+            ),
         ];
         for (error, want) in cases {
             assert_eq!(error.to_string(), want, "{error:?}");
@@ -569,6 +611,36 @@ mod tests {
             UnwrapError::Invalid(InvalidStanza::LowOrderShare).to_string(),
             "invalid X25519 recipient: crypto/ecdh: bad X25519 remote ECDH input: low order point"
         );
+    }
+
+    #[test]
+    fn test_invalid_stanza_display_gives_go_text() {
+        let cases = [
+            (
+                InvalidStanza::HybridArgumentCount,
+                "invalid mlkem768x25519 recipient block",
+            ),
+            (
+                InvalidStanza::EncEncoding,
+                "failed to parse mlkem768x25519 recipient",
+            ),
+            (
+                InvalidStanza::HybridBodyLength,
+                "encrypted value has unexpected length",
+            ),
+            (
+                InvalidStanza::EncLength,
+                "invalid mlkem768x25519 recipient: invalid encapsulated key size",
+            ),
+            (
+                InvalidStanza::HybridLowOrderShare,
+                "invalid mlkem768x25519 recipient: crypto/ecdh: bad X25519 remote ECDH input: \
+                 low order point",
+            ),
+        ];
+        for (reason, want) in cases {
+            assert_eq!(reason.to_string(), want, "{reason:?}");
+        }
     }
 
     #[test]
@@ -642,6 +714,12 @@ mod tests {
                     other: labels(&["a\"b\\c\n\t\u{7f}\u{1}é"]),
                 },
                 r#"incompatible recipients: [] and ["a\"b\\c\n\t\x7f\x01é"] can't be mixed"#
+                    .to_owned(),
+            ),
+            (
+                EncryptError::HybridLowOrderPoint,
+                "failed to set up HPKE sender: crypto/ecdh: bad X25519 remote ECDH input: \
+                 low order point"
                     .to_owned(),
             ),
             (
