@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::identity::Identity;
-use crate::identity_file::{BUNDLE_HEADER_PREFIX, is_bundle};
+use crate::identity_file::{BUNDLE_HEADER_PREFIX, PLUGIN_PREFIX, is_bundle};
 use crate::recipients::{new_recipient_set, parse_recipients, tests::bech32};
 
 /// The human-readable part of an X25519 identity line. The tests add the
@@ -145,7 +145,8 @@ fn set_of(identity: Identity) -> Set {
 
 /// The seed in the pin of `bundle`, for `identity`.
 fn seed_of(bundle: &Bundle, identity: &Identity) -> Zeroizing<Vec<u8>> {
-    envelope_crypt::decrypt_bytes(bundle.pin(), identity.age()).expect("the pin opens")
+    envelope_crypt::decrypt_bytes(bundle.pin(), identity.age().expect("native"))
+        .expect("the pin opens")
 }
 
 /// The name of the error class of a bundle sentinel. Each refusal must have
@@ -697,7 +698,8 @@ fn test_pin_is_wrapped_to_the_recorded_recipients() {
     let seed: &[u8; SEED_LEN] = seed_a.as_slice().try_into().expect("32 bytes");
     assert_eq!(&derive_pin_mac_key_id(seed), bundle.mac_key_id());
     let (other, _) = new_identity();
-    let error = envelope_crypt::decrypt_bytes(bundle.pin(), other.age()).expect_err("other");
+    let error = envelope_crypt::decrypt_bytes(bundle.pin(), other.age().expect("native"))
+        .expect_err("other");
     assert!(
         matches!(error, envelope_crypt::Error::WrongIdentity),
         "{error:?}"

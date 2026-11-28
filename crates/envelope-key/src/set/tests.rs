@@ -1,6 +1,7 @@
 //! The ported cases of `set_test.go`, `decrypt_test.go` and `set_mac_test.go`
 //! that need no plugin and no bundle, and the v1 manifests of the Go-written
-//! fixtures, opened through `envelope_manifest::open`.
+//! fixtures, opened through `envelope_manifest::open`. The module `pin` has
+//! the cases of the bundles and the plugin identities.
 
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -14,6 +15,8 @@ use envelope_crypt::Error as Crypt;
 use envelope_manifest::{MacKeySource, Opener};
 
 use super::*;
+
+mod pin;
 
 /// The opener and the key source of `envelope_manifest::open` for one view.
 /// The pipeline has the same adapter, because D8 does not let this crate
@@ -742,7 +745,8 @@ fn test_load_with_no_identity_is_not_single_identity() {
 }
 
 // TestLoadSetMalformedNoQuotedLine, and the lines that this stage does not
-// load: each fails closed, with no part of the line in the error.
+// load: each fails closed, with no part of the line in the error. The module
+// `pin` has the cases of a bundle and of a plugin line.
 #[test]
 fn test_load_refuses_a_line_that_is_not_an_x25519_identity() {
     let dir = TempDir::new();
@@ -754,7 +758,6 @@ fn test_load_refuses_a_line_that_is_not_an_x25519_identity() {
         " ".to_owned() + &a,
         "AGE-PLUGIN-ENVTEST-1QQ\n".to_owned(),
         "AGE-SECRET-KEY-PQ-1QQ\n".to_owned(),
-        format!("# envelope-bundle: v1\n{a}\n"),
         format!("{IDENTITY_HRP}1\u{ff}\n"),
     ];
     for body in cases {
@@ -858,7 +861,7 @@ fn test_a_move_of_an_identity_does_not_move_the_scalar() {
     let after: Vec<usize> = grown.iter().map(Identity::key_address).collect();
     assert_eq!(after, before, "a Vec growth moved the scalar");
 
-    let set = Set::new(grown, 1, no_cancel()).expect("set");
+    let set = Set::new(grown, 1, no_cancel());
     let in_set: Vec<usize> = set.identities().iter().map(Identity::key_address).collect();
     assert_eq!(in_set, before, "the set moved the scalar");
 }

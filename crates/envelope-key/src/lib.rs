@@ -1,8 +1,8 @@
 //! Identities, recipients, bundles, the identity set and the MAC keys of Envelope.
 //!
 //! The Go source is `internal/key`. At this stage the crate has the file
-//! identity of Phase 1 of the Go history, the native identity set that opens
-//! a v1 manifest, and the identity bundle format v1.
+//! identity of Phase 1 of the Go history, the identity bundle format v1, and
+//! the identity set that opens a v1 manifest and a v2 manifest.
 //!
 //! - [`create`] makes a new identity file with the durability sequence of the
 //!   Go binary: `O_EXCL` with mode 0600, write, sync, close, chmod 0600 and a
@@ -29,14 +29,22 @@
 //!   the same seed to a larger set, and [`Bundle::replace_identities`] keeps
 //!   the pin byte for byte. [`Bundle::write_new`] and [`Bundle::replace`]
 //!   write a bundle. [`is_bundle`] finds the header.
-//! - [`Set::load`] reads the X25519 identities of each `-identity` path, in
-//!   path order. [`Set::decrypt_bytes`] and [`Set::decrypt_to`] call
-//!   `envelope_age::decrypt` one time for each identity (AD-3, ADR-0015),
-//!   and join the errors, so one identity cannot hide the diagnosis of
-//!   another (AD-7). The set reads the cancel token before each attempt.
+//! - [`Set::load`] reads the identities of each `-identity` path: the
+//!   native identities first, then the plugin identities, each group in
+//!   path order. A bundle gives its identity lines and its pin. A line with
+//!   the prefix `AGE-PLUGIN-` gives a [`Kind::Plugin`] identity that holds
+//!   the plugin name only. [`Set::decrypt_bytes`] and [`Set::decrypt_to`]
+//!   call `envelope_age::decrypt` one time for each native identity (AD-3,
+//!   ADR-0015), and join the errors, so one identity cannot hide the
+//!   diagnosis of another (AD-7). The attempt of a plugin identity fails
+//!   with [`Error::NoPluginSupport`], and no process starts (I-13). The set
+//!   reads the cancel token before each attempt.
 //! - [`ManifestKeys`] is the view of a set for one manifest. Its MAC key for
 //!   version 1 is the key of the identity that opened the manifest (I-10).
-//!   [`ManifestKeys::key_id_for`] decrypts nothing (I-11).
+//!   Its MAC key for version 2 is the key of the pin.
+//!   [`ManifestKeys::key_id_for`] reads the recorded key id and decrypts
+//!   nothing. The pin is unwrapped at the first [`Set::key_for`] of the pin
+//!   source only, and the key is kept for the set (I-11).
 //!
 //! # MAC keys
 //!
@@ -68,7 +76,7 @@ mod set;
 
 pub use bundle::{Bundle, new_bundle};
 pub use error::{BadRecipient, Error};
-pub use identity::{Identity, create, load};
+pub use identity::{Identity, Kind, create, load};
 pub use identity_file::{IDENTITY_FILE_MAX_BYTES, IdentityFile, LineKind, is_bundle};
 pub use mac::{MAC_KEY_ID_LEN, MAC_KEY_LEN, MacKey};
 pub use recipients::{RecipientSet, new_recipient_set, parse_recipients};

@@ -43,9 +43,21 @@ pub enum Error {
     /// The manifest needs the pin of an identity bundle, and the run has no
     /// bundle. Go `ErrNoPin`.
     NoPin,
+    /// Two identity bundles of the run record different MAC key ids. Go
+    /// `ErrAmbiguousPin`. The set gives it at the point of need, never at
+    /// the load.
+    AmbiguousPin,
     /// A native identity that is not X25519 has no recipient string. Go
     /// `errNoNativeRecipient`.
     NoNativeRecipient,
+    /// A plugin identity has no recipient string that Envelope can compute.
+    /// Go `ErrNoLocalRecipient`.
+    NoLocalRecipient,
+    /// A plugin identity cannot decrypt, because this build has no plugin
+    /// support (FR-RS-11). The text names the Go binary `envelope-legacy`.
+    /// It holds no part of the identity line, also not the plugin name
+    /// (I-17). No process starts (I-13). This error is not a Go error.
+    NoPluginSupport,
     /// A recipient string is not a recipient that this build can use. This
     /// is the sentinel Go `ErrBadRecipient`. The text starts with `not an age
     /// recipient`.
@@ -125,6 +137,11 @@ impl BadRecipient {
 /// the Go binary uses the plugin.
 const PLUGIN_REASON: &str = ": this build has no plugin support (use envelope-legacy)";
 
+/// The text of [`Error::NoPluginSupport`]. The text is not a Go text: the Go
+/// binary starts the plugin.
+const NO_PLUGIN_SUPPORT: &str =
+    "plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy)";
+
 /// The text in place of a string that holds an identity line. The text is not
 /// a Go text: the Go binary quotes the string.
 const IDENTITY_LINE_REASON: &str = "the value is an identity line, which is secret";
@@ -146,7 +163,12 @@ impl Error {
             Error::NoPin => {
                 b"no identity bundle in this run; create one with envelope bind".to_vec()
             }
+            Error::AmbiguousPin => {
+                b"two bundles in one run record different MAC keys; pass one".to_vec()
+            }
             Error::NoNativeRecipient => b"native identity has no local recipient string".to_vec(),
+            Error::NoLocalRecipient => b"plugin identity has no local recipient string".to_vec(),
+            Error::NoPluginSupport => NO_PLUGIN_SUPPORT.as_bytes().to_vec(),
             Error::BadRecipient(error) => error.render(),
             Error::HybridKeys => b"hybrid keys are not built yet".to_vec(),
             Error::BundleVersion => b"identity bundle version is not supported".to_vec(),
@@ -275,6 +297,19 @@ mod tests {
             (
                 Error::NoNativeRecipient,
                 "native identity has no local recipient string",
+            ),
+            (
+                Error::AmbiguousPin,
+                "two bundles in one run record different MAC keys; pass one",
+            ),
+            (
+                Error::NoLocalRecipient,
+                "plugin identity has no local recipient string",
+            ),
+            (
+                Error::NoPluginSupport,
+                "plugin identity cannot decrypt: this build has no plugin support \
+                 (use envelope-legacy)",
             ),
             (Error::HybridKeys, "hybrid keys are not built yet"),
             (

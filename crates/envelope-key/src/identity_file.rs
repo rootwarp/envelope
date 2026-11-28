@@ -14,7 +14,8 @@ use envelope_filetxn::OsError;
 use zeroize::Zeroizing;
 
 use crate::error::Error;
-use crate::identity::Identity;
+use crate::identity::{Identity, Kind};
+use crate::recipients::valid_plugin_name;
 
 /// The largest identity file that [`IdentityFile::read`] reads: 16 MiB. This
 /// is the read limit of `ParseIdentities` of the Go library. A smaller limit
@@ -211,6 +212,98 @@ impl IdentityFile {
         }
         Ok(identities)
     }
+}
+
+/// The identities of one file, for an identity set, each group in file order.
+pub(crate) struct FileIdentities {
+    /// The native identities.
+    pub(crate) natives: Vec<Identity>,
+    /// The plugin identities.
+    pub(crate) plugins: Vec<Identity>,
+}
+
+impl FileIdentities {
+    /// Parses each identity line of `lines` with [`identity_of_line`] and
+    /// puts it in its group. Each identity records `path`. An empty line and
+    /// a line that starts with `#` are skipped, and the trailing `\r` bytes
+    /// of a line are removed.
+    pub(crate) fn parse<'a>(
+        lines: impl IntoIterator<Item = &'a [u8]>,
+        path: &Path,
+    ) -> Result<FileIdentities, Error> {
+        let mut out = FileIdentities {
+            natives: Vec::new(),
+            plugins: Vec::new(),
+        };
+        for line in lines {
+            let line = trim_end_cr(line);
+            if line.is_empty() || line[0] == b'#' {
+                continue;
+            }
+            let identity = identity_of_line(line)?.with_source(path);
+            match identity.kind() {
+                Kind::Native => out.natives.push(identity),
+                Kind::Plugin => out.plugins.push(identity),
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl IdentityFile {
+    /// Parses each identity of a file that is not a bundle, for an identity
+    /// set. This is Go `parseIdentityData`: a line with the prefix
+    /// `AGE-PLUGIN-` is a plugin identity, and each other line goes to the
+    /// X25519 parser. No process starts.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::LineTooLong`] for a line of 64 KiB or more, in each place
+    ///   of the file.
+    /// - [`Error::InvalidIdentity`] for a line that is not a plugin identity
+    ///   and not an X25519 identity. The error holds no part of the line.
+    pub(crate) fn file_identities(&self) -> Result<FileIdentities, Error> {
+        if Lines::new(&self.data).any(|line| line.is_none()) {
+            return Err(Error::LineTooLong);
+        }
+        FileIdentities::parse(Lines::new(&self.data).flatten(), &self.path)
+    }
+}
+
+/// Parses one identity line that is not empty and not a comment: a plugin
+/// identity for the prefix `AGE-PLUGIN-`, else an X25519 identity. Each
+/// failure is [`Error::InvalidIdentity`], with no part of the line.
+pub(crate) fn identity_of_line(line: &[u8]) -> Result<Identity, Error> {
+    if line.starts_with(PLUGIN_PREFIX.as_bytes()) {
+        let line = std::str::from_utf8(line).map_err(|_| Error::InvalidIdentity)?;
+        return Ok(Identity::plugin(plugin_name(line)?));
+    }
+    Ok(Identity::from_x25519(parse_line(line)?))
+}
+
+/// Gives the plugin name of a plugin identity line, as Go
+/// `plugin.ParseIdentity` does: the bech32 human-readable part is
+/// `AGE-PLUGIN-<name>-`, and the name is valid. The name is in lower case.
+/// The check reads the human-readable part only, and starts no process.
+///
+/// [`envelope_age::decode_hrp`] refuses a human-readable part of more than
+/// 83 characters. Thus this check refuses a plugin name of more than 71
+/// characters, which Go accepts. The refusal fails closed.
+/// `known-differences.md` lists the difference.
+///
+/// # Errors
+///
+/// [`Error::InvalidIdentity`], with no part of the line.
+pub(crate) fn plugin_name(line: &str) -> Result<String, Error> {
+    let hrp = envelope_age::decode_hrp(line).map_err(|_| Error::InvalidIdentity)?;
+    let name = hrp
+        .strip_prefix(PLUGIN_PREFIX)
+        .and_then(|rest| rest.strip_suffix('-'))
+        .ok_or(Error::InvalidIdentity)?;
+    if !valid_plugin_name(name) {
+        return Err(Error::InvalidIdentity);
+    }
+    Ok(name.to_ascii_lowercase())
 }
 
 /// Tells if `data` starts with the header of an identity bundle, as Go

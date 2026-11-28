@@ -19,10 +19,20 @@ use crate::mac::{self, MacKey};
 /// The mode of a new identity file.
 pub(crate) const IDENTITY_MODE: u32 = 0o600;
 
-/// One native identity. The identity is a secret: it has no `Clone`, its
-/// `Debug` output shows no key byte, and its scalar is cleared on drop.
-///
-/// At this stage each identity that a file gives is an X25519 identity.
+/// The kind of an identity. Go `Kind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A native identity: X25519. It decrypts with no process.
+    Native,
+    /// A plugin identity, from a line with the prefix `AGE-PLUGIN-`. This
+    /// build has no plugin support, so the identity cannot decrypt
+    /// (FR-RS-11).
+    Plugin,
+}
+
+/// One identity of a file: a native X25519 identity or a plugin identity.
+/// The identity is a secret: it has no `Clone`, its `Debug` output shows no
+/// key byte and no part of the line, and its scalar is cleared on drop.
 ///
 /// ```compile_fail
 /// fn needs_clone<T: Clone>() {}
@@ -42,6 +52,12 @@ pub struct Identity {
 /// leaves no copy of the scalar in freed memory.
 enum Key {
     X25519(Box<x25519::Identity>),
+    /// A plugin identity. It holds the plugin name only: the data part of
+    /// the line is not kept, because no plugin starts.
+    Plugin {
+        /// The plugin name in lower case, as Go `plugin.ParseIdentity` gives.
+        name: String,
+    },
     /// A native identity with no X25519 scalar: a test double of
     /// [`envelope_age::Identity`].
     #[cfg(test)]
@@ -58,6 +74,14 @@ impl Identity {
     pub(crate) fn from_x25519(x25519: Box<x25519::Identity>) -> Identity {
         Identity {
             key: Key::X25519(x25519),
+            source: None,
+        }
+    }
+
+    /// Makes a plugin identity of the plugin `name`.
+    pub(crate) fn plugin(name: String) -> Identity {
+        Identity {
+            key: Key::Plugin { name },
             source: None,
         }
     }
@@ -84,11 +108,34 @@ impl Identity {
         self.source.as_deref()
     }
 
+    /// The kind of the identity. Go `Kind`.
+    pub fn kind(&self) -> Kind {
+        match &self.key {
+            Key::Plugin { .. } => Kind::Plugin,
+            Key::X25519(_) => Kind::Native,
+            #[cfg(test)]
+            Key::Double(_) => Kind::Native,
+        }
+    }
+
+    /// The plugin name of a plugin identity, in lower case, or `None` for a
+    /// native identity. Go `PluginName`. Do not put the name in an error
+    /// text: it is a part of the identity line (I-17).
+    pub fn plugin_name(&self) -> Option<&str> {
+        match &self.key {
+            Key::Plugin { name } => Some(name),
+            Key::X25519(_) => None,
+            #[cfg(test)]
+            Key::Double(_) => None,
+        }
+    }
+
     /// Tells if the identity has an X25519 scalar, and thus a v1 manifest MAC
     /// key. Go `HasScalar`.
     pub fn has_scalar(&self) -> bool {
         match &self.key {
             Key::X25519(_) => true,
+            Key::Plugin { .. } => false,
             #[cfg(test)]
             Key::Double(_) => false,
         }
@@ -104,17 +151,20 @@ impl Identity {
     pub fn manifest_mac_key(&self) -> Result<MacKey, Error> {
         match &self.key {
             Key::X25519(x25519) => Ok(mac::derive_scalar_mac_key(x25519.scalar())),
+            Key::Plugin { .. } => Err(Error::NoScalar),
             #[cfg(test)]
             Key::Double(_) => Err(Error::NoScalar),
         }
     }
 
-    /// The identity for one call of `envelope_age::decrypt`.
-    pub(crate) fn age(&self) -> &dyn envelope_age::Identity {
+    /// The identity for one call of `envelope_age::decrypt`, or `None` for a
+    /// plugin identity, which cannot decrypt in this build.
+    pub(crate) fn age(&self) -> Option<&dyn envelope_age::Identity> {
         match &self.key {
-            Key::X25519(x25519) => x25519.as_ref(),
+            Key::X25519(x25519) => Some(x25519.as_ref()),
+            Key::Plugin { .. } => None,
             #[cfg(test)]
-            Key::Double(double) => double.as_ref(),
+            Key::Double(double) => Some(double.as_ref()),
         }
     }
 
@@ -124,6 +174,7 @@ impl Identity {
     pub(crate) fn key_address(&self) -> usize {
         match &self.key {
             Key::X25519(x25519) => std::ptr::from_ref::<x25519::Identity>(x25519.as_ref()).addr(),
+            Key::Plugin { name } => name.as_ptr().addr(),
             Key::Double(double) => std::ptr::from_ref(double.as_ref()).cast::<u8>().addr(),
         }
     }
@@ -143,8 +194,9 @@ impl Identity {
     /// # Errors
     ///
     /// An X25519 identity always has a recipient. Gives
+    /// [`Error::NoLocalRecipient`] for a plugin identity, as in Go, and
     /// [`Error::NoNativeRecipient`] for a native identity with no recipient
-    /// string. A later phase adds the plugin case, as in Go.
+    /// string.
     pub fn recipient_string(&self) -> Result<String, Error> {
         Ok(self.x25519_recipient()?.to_string())
     }
@@ -153,6 +205,7 @@ impl Identity {
     pub(crate) fn x25519_recipient(&self) -> Result<x25519::Recipient, Error> {
         match &self.key {
             Key::X25519(x25519) => Ok(x25519.to_recipient()),
+            Key::Plugin { .. } => Err(Error::NoLocalRecipient),
             #[cfg(test)]
             Key::Double(_) => Err(Error::NoNativeRecipient),
         }

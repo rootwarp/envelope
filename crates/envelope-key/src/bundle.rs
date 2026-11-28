@@ -41,10 +41,10 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 use crate::error::Error;
 use crate::identity::{self, IDENTITY_MODE, Seams};
 use crate::identity_file::{
-    HYBRID_HRP, IdentityFile, LineKind, Lines, PLUGIN_PREFIX, line_kind, parse_line, trim_end_cr,
+    HYBRID_HRP, IdentityFile, LineKind, Lines, line_kind, parse_line, plugin_name, trim_end_cr,
 };
 use crate::mac::{MAC_KEY_ID_LEN, SEED_LEN, derive_pin_mac_key_id};
-use crate::recipients::{RecipientSet, parse_recipients, valid_plugin_name};
+use crate::recipients::{RecipientSet, parse_recipients};
 use crate::set::Set;
 
 /// The largest bundle: 64 KiB for the full file. Go `bundleMaxBytes`.
@@ -584,7 +584,22 @@ pub(crate) fn unwrap_pin(
     let (plaintext, _) = set
         .decrypt_bytes(pin)
         .map_err(|e| Error::PinCorrupt(Some(Box::new(e))))?;
-    let seed = Seed::from_plaintext(&plaintext).ok_or(Error::PinCorrupt(None))?;
+    checked_seed(&plaintext, want_id)
+}
+
+/// Copies the plaintext of a pin into a seed and checks that the seed
+/// derives `want_id`, with a constant-time compare. The second half of Go
+/// `unwrapPin` and of Go `unwrapPinMACKey`.
+///
+/// # Errors
+///
+/// [`Error::PinCorrupt`] with no cause for a plaintext that is not 32 bytes
+/// or a seed of another key id.
+pub(crate) fn checked_seed(
+    plaintext: &[u8],
+    want_id: &[u8; MAC_KEY_ID_LEN],
+) -> Result<Seed, Error> {
+    let seed = Seed::from_plaintext(plaintext).ok_or(Error::PinCorrupt(None))?;
     if !constant_time_eq(&derive_pin_mac_key_id(seed.as_bytes()), want_id) {
         return Err(Error::PinCorrupt(None));
     }
@@ -593,7 +608,7 @@ pub(crate) fn unwrap_pin(
 
 /// Compares two key ids in a time that does not depend on their bytes, as Go
 /// `hmac.Equal` does. A key id is public, but the compare is the Go compare.
-fn constant_time_eq(a: &[u8; MAC_KEY_ID_LEN], b: &[u8; MAC_KEY_ID_LEN]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8; MAC_KEY_ID_LEN], b: &[u8; MAC_KEY_ID_LEN]) -> bool {
     let diff = a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y));
     std::hint::black_box(diff) == 0
 }
@@ -682,23 +697,10 @@ fn validate_identity_line(line: &str) -> Result<(), Error> {
     }
 }
 
-/// Checks a plugin identity line as Go `plugin.ParseIdentity` does. The check
-/// reads the human-readable part only, and starts no process.
-///
-/// [`envelope_age::decode_hrp`] refuses a human-readable part of more than
-/// 83 characters. Thus this check refuses a plugin name of more than 71
-/// characters, which Go accepts. The refusal fails closed.
-/// `known-differences.md` lists the difference.
+/// Checks a plugin identity line as Go `plugin.ParseIdentity` does. See
+/// [`plugin_name`].
 fn validate_plugin_line(line: &str) -> Result<(), Error> {
-    let hrp = envelope_age::decode_hrp(line).map_err(|_| Error::InvalidIdentity)?;
-    let name = hrp
-        .strip_prefix(PLUGIN_PREFIX)
-        .and_then(|rest| rest.strip_suffix('-'))
-        .ok_or(Error::InvalidIdentity)?;
-    if !valid_plugin_name(name) {
-        return Err(Error::InvalidIdentity);
-    }
-    Ok(())
+    plugin_name(line).map(drop)
 }
 
 /// The length of one field line with its newline.

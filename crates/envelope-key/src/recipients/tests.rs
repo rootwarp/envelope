@@ -16,7 +16,7 @@ use crate::identity::Identity;
 
 fn decrypt(file: &[u8], identity: &Identity) -> Vec<u8> {
     let mut out = Vec::new();
-    envelope_crypt::open(file, identity.age())
+    envelope_crypt::open(file, identity.age().expect("native"))
         .expect("the header")
         .read_to_end(&mut out)
         .expect("the payload");
@@ -201,7 +201,7 @@ fn test_seal_encrypts_to_the_identity() {
     assert_eq!(buf.capacity() as u64, len, "the buffer grew");
     assert_eq!(decrypt(&buf, &identity), b"hello");
     let other = Identity::generate().expect("generate");
-    assert!(envelope_crypt::open(buf.as_slice(), other.age()).is_err());
+    assert!(envelope_crypt::open(buf.as_slice(), other.age().expect("native")).is_err());
 }
 
 // TestParseNativeRecipientsTwoEitherDecrypts: a duplicate is removed, the
@@ -225,7 +225,7 @@ fn test_parse_recipients_two_either_decrypts() {
     assert_eq!(decrypt(&file, &b), b"two-native");
     let other = Identity::generate().expect("generate");
     assert!(matches!(
-        envelope_crypt::open(file.as_slice(), other.age()),
+        envelope_crypt::open(file.as_slice(), other.age().expect("native")),
         Err(envelope_crypt::Error::WrongIdentity)
     ));
 }

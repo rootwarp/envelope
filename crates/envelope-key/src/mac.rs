@@ -68,6 +68,15 @@ impl MacKey {
     }
 }
 
+impl MacKey {
+    /// Gives a new key with the same bytes, for the key that a set keeps for
+    /// the run. The type has no `Clone`, so that each copy of a key is
+    /// explicit.
+    pub(crate) fn copy(&self) -> MacKey {
+        MacKey(Zeroizing::new(*self.0))
+    }
+}
+
 impl fmt::Debug for MacKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MacKey").finish_non_exhaustive()
@@ -92,10 +101,6 @@ pub(crate) fn derive_scalar_mac_key(scalar: &[u8; 32]) -> MacKey {
 /// Derives the v2 manifest MAC key from the seed of a pin: HKDF-SHA256 with
 /// the salt `envelope` and the info `envelope v2 manifest mac`. Go
 /// `derivePinMACKey`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the set loader of the pin is a later change")
-)]
 pub(crate) fn derive_pin_mac_key(seed: &[u8; SEED_LEN]) -> MacKey {
     let mut key = Zeroizing::new([0u8; MAC_KEY_LEN]);
     Hkdf::<Sha256>::new(Some(MAC_SALT), seed)

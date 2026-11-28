@@ -1,32 +1,44 @@
 //! The identity set of one run, and the view of one manifest.
 //!
-//! The Go sources are the native parts of `internal/key/set.go` and
-//! `internal/key/decrypt.go`. The rule is ADR-0015: one call of
-//! `envelope_age::decrypt` for each identity, and the errors joined.
+//! The Go sources are `internal/key/set.go` and `internal/key/decrypt.go`,
+//! with no plugin process. The rule is ADR-0015: one call of
+//! `envelope_age::decrypt` for each native identity, and the errors joined.
+//! A plugin identity loads, but its attempt fails with
+//! [`Error::NoPluginSupport`] and calls nothing (FR-RS-11, I-13).
+//!
+//! A bundle gives the set its pin: the public MAC key id, the recorded
+//! recipients and the age ciphertext of the seed (ADR-0013). The load
+//! unwraps nothing. [`Set::key_id_for`] reads the recorded id and decrypts
+//! nothing. Only [`Set::key_for`] for the pin source unwraps the pin, one
+//! time for the set (I-11).
 
 use std::cell::Cell;
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use zeroize::Zeroizing;
 
+use crate::bundle::{Bundle, checked_seed, constant_time_eq};
 use crate::error::Error;
 use crate::identity::Identity;
-use crate::identity_file::IdentityFile;
-use crate::mac::{MAC_SOURCE_PIN, MAC_SOURCE_SCALAR, MacKey, VERSION_PIN, VERSION_SCALAR};
+use crate::identity_file::{FileIdentities, IdentityFile};
+use crate::mac::{
+    MAC_KEY_ID_LEN, MAC_SOURCE_PIN, MAC_SOURCE_SCALAR, MacKey, VERSION_PIN, VERSION_SCALAR,
+    derive_pin_mac_key,
+};
 
-/// The ordered identities of one run.
+/// The ordered identities of one run, and the pin of its bundles.
 ///
-/// The order is the decrypt order: the identities of each `-identity` path,
-/// in path order and in file order. A later phase adds plugin identities
-/// after the native identities.
+/// The order is the decrypt order: the native identities first, then the
+/// plugin identities. Each group is in `-identity` order and in file order.
 ///
-/// The set holds no secret other than its identities, and each identity
-/// clears its scalar on drop. Thus the set clears on drop. It has no
-/// `Clone`, and its `Debug` output shows no key byte.
+/// The secrets of the set are its identities and the cached MAC key of the
+/// pin. Each clears on drop, so the set clears on drop. The set holds no
+/// seed. It has no `Clone`, and its `Debug` output shows no key byte and no
+/// part of an identity line.
 ///
 /// ```compile_fail
 /// fn needs_clone<T: Clone>() {}
@@ -36,6 +48,15 @@ pub struct Set {
     identities: Vec<Identity>,
     /// The number of `-identity` paths.
     paths: usize,
+    /// Tells if a path of the run is a bundle.
+    bundle: bool,
+    /// The pin of the first bundle of the run, or `None`.
+    pin: Option<PinSource>,
+    /// Tells if a later bundle records another key id than the first.
+    pin_ambiguous: bool,
+    /// The MAC key of the pin, after the first unwrap that succeeded. A
+    /// failure is not kept.
+    pin_mac_key: Mutex<Option<MacKey>>,
     /// The cancel token of the run. The set reads it immediately before each
     /// attempt.
     cancel: Arc<AtomicBool>,
@@ -54,6 +75,84 @@ impl fmt::Debug for Set {
     }
 }
 
+/// The pin of one bundle, with no card and no seed: the public key id, the
+/// recorded recipients and the age ciphertext of the seed. Go `pinSource`.
+struct PinSource {
+    mac_key_id: [u8; MAC_KEY_ID_LEN],
+    recipients: Vec<String>,
+    pin: Vec<u8>,
+}
+
+/// The identities and the pins of the files of one run, before the set is
+/// made.
+#[derive(Default)]
+struct Loader {
+    natives: Vec<Identity>,
+    plugins: Vec<Identity>,
+    bundle: bool,
+    pin: Option<PinSource>,
+    pin_ambiguous: bool,
+}
+
+impl Loader {
+    /// Parses one file. A bundle gives its pin and its identity lines. Each
+    /// other file gives its identity lines. Go `loadFile`.
+    fn take(&mut self, file: &IdentityFile) -> Result<(), Error> {
+        let identities = if file.is_bundle() {
+            self.bundle = true;
+            let bundle = file.bundle()?;
+            self.record_pin(&bundle);
+            FileIdentities::parse(bundle.identity_lines().map(str::as_bytes), file.path())?
+        } else {
+            file.file_identities()?
+        };
+        self.natives.extend(identities.natives);
+        self.plugins.extend(identities.plugins);
+        Ok(())
+    }
+
+    /// Records the pin of `bundle`. The first pin of the run is kept. A later
+    /// bundle with the same key id is the same pin. A later bundle with
+    /// another key id makes the pin ambiguous, and the set refuses it at the
+    /// point of need, not here. Go `recordPin`.
+    fn record_pin(&mut self, bundle: &Bundle) {
+        match &self.pin {
+            None => {
+                self.pin = Some(PinSource {
+                    mac_key_id: *bundle.mac_key_id(),
+                    recipients: bundle.recipients().to_vec(),
+                    pin: bundle.pin().to_vec(),
+                });
+            }
+            Some(first) => {
+                if !constant_time_eq(&first.mac_key_id, bundle.mac_key_id()) {
+                    self.pin_ambiguous = true;
+                }
+            }
+        }
+    }
+
+    /// Makes the set: the natives, then the plugins. Go `finish`.
+    fn finish(self, paths: usize, cancel: Arc<AtomicBool>) -> Result<Set, Error> {
+        let Loader {
+            mut natives,
+            plugins,
+            bundle,
+            pin,
+            pin_ambiguous,
+        } = self;
+        natives.extend(plugins);
+        if natives.is_empty() {
+            return Err(Error::NotSingleIdentity);
+        }
+        let mut set = Set::new(natives, paths, cancel);
+        set.bundle = bundle;
+        set.pin = pin;
+        set.pin_ambiguous = pin_ambiguous;
+        Ok(set)
+    }
+}
+
 impl Set {
     /// Reads each identity file of `paths` and makes the set. Go `LoadSet`.
     ///
@@ -61,56 +160,57 @@ impl Set {
     /// path is opened, so a later open failure cannot replace an earlier
     /// parse failure. `cancel` is the token of the run.
     ///
+    /// A bundle gives its identity lines and its pin. The load unwraps
+    /// nothing. A line with the prefix `AGE-PLUGIN-` gives a plugin identity
+    /// that holds the plugin name only, and no process starts.
+    ///
     /// # Errors
     ///
-    /// - The errors of [`IdentityFile::read`] and [`IdentityFile::natives`].
-    ///   No error holds a part of an identity line.
+    /// - The errors of [`IdentityFile::read`] and [`Bundle::parse`], and
+    ///   [`Error::LineTooLong`] and [`Error::InvalidIdentity`] for the lines
+    ///   of a file that is not a bundle. No error holds a part of an identity
+    ///   line.
     /// - [`Error::NotSingleIdentity`] if the files hold no identity.
     pub fn load(paths: &[PathBuf], cancel: Arc<AtomicBool>) -> Result<Set, Error> {
-        let mut identities = Vec::new();
+        let mut loader = Loader::default();
         for path in paths {
-            let file = IdentityFile::read(path)?;
-            identities.extend(file.natives()?);
+            loader.take(&IdentityFile::read(path)?)?;
         }
-        Set::new(identities, paths.len(), cancel)
+        loader.finish(paths.len(), cancel)
     }
 
     /// Makes the set of files that the command already read. Go `LoadFiles`.
     ///
     /// # Errors
     ///
-    /// The errors of [`IdentityFile::natives`], and
-    /// [`Error::NotSingleIdentity`] if the files hold no identity.
+    /// The errors of [`Set::load`] after the read.
     pub fn from_files(files: &[IdentityFile], cancel: Arc<AtomicBool>) -> Result<Set, Error> {
-        let mut identities = Vec::new();
+        let mut loader = Loader::default();
         for file in files {
-            identities.extend(file.natives()?);
+            loader.take(file)?;
         }
-        Set::new(identities, files.len(), cancel)
+        loader.finish(files.len(), cancel)
     }
 
-    fn new(identities: Vec<Identity>, paths: usize, cancel: Arc<AtomicBool>) -> Result<Set, Error> {
-        if identities.is_empty() {
-            return Err(Error::NotSingleIdentity);
-        }
-        Ok(Set {
+    /// Makes a set of `identities` with no bundle.
+    fn new(identities: Vec<Identity>, paths: usize, cancel: Arc<AtomicBool>) -> Set {
+        Set {
             identities,
             paths,
+            bundle: false,
+            pin: None,
+            pin_ambiguous: false,
+            pin_mac_key: Mutex::new(None),
             cancel,
             #[cfg(test)]
             entries: Cell::new(0),
-        })
+        }
     }
 
     /// Makes a set of `identities` with no path, for a test.
     #[cfg(test)]
     pub(crate) fn of(identities: Vec<Identity>, cancel: Arc<AtomicBool>) -> Set {
-        Set {
-            identities,
-            paths: 0,
-            cancel,
-            entries: Cell::new(0),
-        }
+        Set::new(identities, 0, cancel)
     }
 
     /// The number of entries to the decrypt loop, for a test in another
@@ -125,11 +225,27 @@ impl Set {
         &self.identities
     }
 
-    /// Tells if the run has exactly one `-identity` path, and the path holds
-    /// exactly one native X25519 identity. The caller also checks that there
-    /// is no `-recipient`. Go `BareFileIdentity`.
+    /// Tells if the run has exactly one `-identity` path, the path is not a
+    /// bundle, and it holds exactly one native X25519 identity. The caller
+    /// also checks that there is no `-recipient`. Go `BareFileIdentity`.
     pub fn bare_file_identity(&self) -> bool {
-        self.paths == 1 && matches!(self.identities.as_slice(), [one] if one.has_scalar())
+        self.paths == 1
+            && !self.bundle
+            && matches!(self.identities.as_slice(), [one] if one.has_scalar())
+    }
+
+    /// Tells if a bundle of the run gave a pin. Go `HasPin`.
+    pub fn has_pin(&self) -> bool {
+        self.pin.is_some()
+    }
+
+    /// The recorded recipients of the pin of the run, in bundle order, or an
+    /// empty list with no pin. Go `RecordedRecipients`. A split encrypts to
+    /// these strings when there is no `-recipient`.
+    pub fn recorded_recipients(&self) -> &[String] {
+        self.pin
+            .as_ref()
+            .map_or(&[], |pin| pin.recipients.as_slice())
     }
 
     /// Decrypts `blob` with each identity in its own call, in decrypt order,
@@ -157,7 +273,7 @@ impl Set {
             return Err(envelope_crypt::Error::BlobTooLarge.into());
         }
         self.each_identity(|identity| {
-            envelope_crypt::decrypt_bytes(blob, identity.age()).map_err(Error::Crypt)
+            envelope_crypt::decrypt_bytes(blob, identity).map_err(Error::Crypt)
         })
     }
 
@@ -185,16 +301,18 @@ impl Set {
         mut open: impl FnMut() -> R,
     ) -> Result<u64, Error> {
         let (mut payload, _) = self.each_identity(|identity| {
-            envelope_crypt::open(open(), identity.age()).map_err(Error::Crypt)
+            envelope_crypt::open(open(), identity).map_err(Error::Crypt)
         })?;
         envelope_crypt::copy(&mut payload, dst).map_err(Error::Io)
     }
 
     /// Runs `attempt` for each identity in decrypt order until one succeeds,
-    /// and gives its value and the index of the identity.
+    /// and gives its value and the index of the identity. A plugin identity
+    /// gets no attempt: its member of the joined error is
+    /// [`Error::NoPluginSupport`], and the loop goes on.
     fn each_identity<T>(
         &self,
-        mut attempt: impl FnMut(&Identity) -> Result<T, Error>,
+        mut attempt: impl FnMut(&dyn envelope_age::Identity) -> Result<T, Error>,
     ) -> Result<(T, usize), Error> {
         #[cfg(test)]
         self.entries.set(self.entries.get() + 1);
@@ -209,7 +327,11 @@ impl Set {
                 errors.push(envelope_crypt::Error::Canceled.into());
                 return Err(Error::Joined(errors));
             }
-            match attempt(identity) {
+            let Some(age) = identity.age() else {
+                errors.push(Error::NoPluginSupport);
+                continue;
+            };
+            match attempt(age) {
                 Ok(value) => return Ok((value, at)),
                 Err(error) => errors.push(error),
             }
@@ -218,16 +340,18 @@ impl Set {
     }
 
     /// Gives the MAC key id that a manifest of `version` and `mac_source`
-    /// must name: empty for version 1. Go `KeyIDFor`.
+    /// must name: empty for version 1, and the recorded id of the pin for
+    /// version 2. Go `KeyIDFor`.
     ///
-    /// The function decrypts nothing (I-11). The key id check can only refuse
-    /// a manifest, never accept one, because only the MAC decides.
+    /// The function reads the recorded id and decrypts nothing (I-11). The
+    /// key id check can only refuse a manifest, never accept one, because
+    /// only the MAC decides.
     ///
     /// # Errors
     ///
     /// - [`Error::NotSingleIdentity`] for a set with no identity.
-    /// - [`Error::NoPin`] for version 2 with the pin source. At this stage
-    ///   no run has a bundle.
+    /// - [`Error::AmbiguousPin`] or [`Error::NoPin`] for version 2 with the
+    ///   pin source. See [`Set::key_for`].
     /// - [`Error::MacSourceUnsupported`] for each other pair.
     pub fn key_id_for(&self, version: u32, mac_source: u32) -> Result<Vec<u8>, Error> {
         if self.identities.is_empty() {
@@ -235,9 +359,54 @@ impl Set {
         }
         match (version, mac_source) {
             (VERSION_SCALAR, MAC_SOURCE_SCALAR) => Ok(Vec::new()),
-            (VERSION_PIN, MAC_SOURCE_PIN) => Err(Error::NoPin),
+            (VERSION_PIN, MAC_SOURCE_PIN) => Ok(self.pin_choice()?.mac_key_id.to_vec()),
             _ => Err(Error::MacSourceUnsupported),
         }
+    }
+
+    /// Gives the one pin of the run. At most one distinct pin is allowed for
+    /// each run. The refusal is at the point of need, never at the load, so
+    /// that a v1 manifest in a run with two bundles still opens. Go
+    /// `pinChoice`.
+    fn pin_choice(&self) -> Result<&PinSource, Error> {
+        if self.pin_ambiguous {
+            return Err(Error::AmbiguousPin);
+        }
+        self.pin.as_ref().ok_or(Error::NoPin)
+    }
+
+    /// Gives the MAC key of the pin. The first call unwraps the pin through
+    /// the set and keeps the key for the set. A failure is not kept, so a
+    /// later call unwraps again. Go `pinMACKey`.
+    fn pin_mac_key(&self) -> Result<MacKey, Error> {
+        let pin = self.pin_choice()?;
+        // The lock is held during the unwrap, so two calls unwrap one time.
+        let mut cached = self
+            .pin_mac_key
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(key) = cached.as_ref() {
+            return Ok(key.copy());
+        }
+        let key = self.unwrap_pin_mac_key(pin)?;
+        let copy = key.copy();
+        *cached = Some(key);
+        Ok(copy)
+    }
+
+    /// Unwraps the pin with the identities of the set, derives the MAC key,
+    /// and checks the derived key id against the recorded id. The seed is
+    /// cleared before the function returns. Go `unwrapPinMACKey`.
+    ///
+    /// # Errors
+    ///
+    /// - The error of the decrypt, unchanged, as in Go.
+    /// - [`Error::PinCorrupt`] for a plaintext that is not 32 bytes or a seed
+    ///   of another key id.
+    fn unwrap_pin_mac_key(&self, pin: &PinSource) -> Result<MacKey, Error> {
+        let (plaintext, _) = self.decrypt_bytes_at(&pin.pin)?;
+        let seed = checked_seed(&plaintext, &pin.mac_key_id)?;
+        Ok(derive_pin_mac_key(seed.as_bytes()))
     }
 
     /// Gives the MAC key of the set for `version` and `mac_source`. Go
@@ -248,11 +417,20 @@ impl Set {
     /// closed before a manifest is read. It is not the key that a manifest
     /// is verified under: use [`Set::manifest_keys`] for that.
     ///
+    /// For version 2 with the pin source, the key is HKDF-SHA256 of the seed
+    /// in the pin. The pin is unwrapped at the first call only, and the key
+    /// is kept for the set (I-11). The derived key id must be the recorded
+    /// id.
+    ///
     /// # Errors
     ///
     /// - [`Error::NotSingleIdentity`] for a set with no identity.
     /// - [`Error::NoScalar`] for version 1 if no identity has a scalar.
-    /// - [`Error::NoPin`] for version 2 with the pin source.
+    /// - For version 2 with the pin source: [`Error::AmbiguousPin`] if two
+    ///   bundles record different key ids, [`Error::NoPin`] with no bundle,
+    ///   the error of the decrypt of the pin, unchanged, and
+    ///   [`Error::PinCorrupt`] for a seed that is not 32 bytes or that
+    ///   derives another key id.
     /// - [`Error::MacSourceUnsupported`] for each other pair.
     pub fn key_for(&self, version: u32, mac_source: u32) -> Result<MacKey, Error> {
         if self.identities.is_empty() {
@@ -265,7 +443,7 @@ impl Set {
                 .find(|identity| identity.has_scalar())
                 .ok_or(Error::NoScalar)?
                 .manifest_mac_key(),
-            (VERSION_PIN, MAC_SOURCE_PIN) => Err(Error::NoPin),
+            (VERSION_PIN, MAC_SOURCE_PIN) => self.pin_mac_key(),
             _ => Err(Error::MacSourceUnsupported),
         }
     }
@@ -341,6 +519,9 @@ impl ManifestKeys<'_> {
     /// Gives the MAC key of this manifest. For version 1 with the scalar
     /// source, the key is the key of the recorded opener. Each other pair
     /// goes to the set.
+    ///
+    /// The pin unwrap for version 2 decrypts through the set. It does not
+    /// change the recorded opener of this view.
     ///
     /// # Errors
     ///

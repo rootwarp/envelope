@@ -85,7 +85,10 @@ pub(crate) fn probe_v1_key(set: &Set) -> Result<(), Error> {
 
 /// The opener and the MAC key source of one manifest: one view of the set.
 /// The MAC key of a v1 manifest is then the key of the identity that
-/// decrypted the blob (I-10).
+/// decrypted the blob (I-10). For a v2 manifest, the view gives the recorded
+/// key id of the pin with no decrypt, and the MAC key of the pin, which the
+/// set unwraps one time (I-11). The bridge passes each version and source
+/// through unchanged.
 pub(crate) struct Bridge<'a, 'b>(pub(crate) &'a ManifestKeys<'b>);
 
 impl Opener for Bridge<'_, '_> {

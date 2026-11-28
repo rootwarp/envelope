@@ -206,3 +206,88 @@ fn test_bridge_opens_the_golden_manifest() {
         .expect_err("not age");
     assert_eq!(error.to_string(), "malformed age file");
 }
+
+/// The bundle of `fixtures/v2-native`, assembled from its split form, in
+/// `dir`.
+fn v2_native_bundle(dir: &TempDir) -> PathBuf {
+    let fixture = fixture("v2-native");
+    let mut data = fs::read(fixture.join("bundle.head")).expect("read");
+    let names = fs::read_to_string(fixture.join("bundle.identities")).expect("read");
+    let prefix = format!("{}{}", "AGE-SECRET-KEY-", 1);
+    for name in names.lines() {
+        let part = fs::read_to_string(fixture.join(name)).expect("read");
+        data.extend_from_slice(format!("{prefix}{}\n", part.trim_end()).as_bytes());
+    }
+    file(dir, "bundle.txt", &data)
+}
+
+/// Opens the manifest of the fixture `set` through the bridge, with the set
+/// of `paths`. The key layer loads the bundle: the pipeline still refuses a
+/// bundle until the commands support it.
+fn open_v2(
+    paths: &[PathBuf],
+    set: &str,
+) -> Result<envelope_manifest::Manifest, envelope_manifest::Error> {
+    let keys = Set::load(paths, std::sync::Arc::clone(no_cancel().flag())).expect("load");
+    let blob = fs::read(fixture(set).join("manifest.age")).expect("read");
+    let view = keys.manifest_keys();
+    let bridge = Bridge(&view);
+    envelope_manifest::open(&blob, &bridge, &bridge)
+}
+
+// The bridge gives the recorded key id and the pin key of a v2 manifest to
+// envelope-manifest: both Go-written v2 manifests open with their
+// identities.
+#[test]
+fn test_bridge_opens_the_v2_fixture_manifests() {
+    let dir = TempDir::new();
+    let manifest = open_v2(&[v2_native_bundle(&dir)], "v2-native").expect("v2-native");
+    assert_eq!(manifest.fields().version, 2);
+
+    let paper = dir.join("paper.txt");
+    let part = fs::read_to_string(fixture("v2-plugin-and-native/paper.identity.bech32data"))
+        .expect("read");
+    fs::write(
+        &paper,
+        format!("{}{}{}\n", "AGE-SECRET-KEY-", 1, part.trim_end()),
+    )
+    .expect("write");
+    let bundle = fixture("v2-plugin-and-native/bundle.txt");
+    let manifest = open_v2(&[bundle.clone(), paper], "v2-plugin-and-native").expect("paper");
+    assert_eq!(manifest.fields().version, 2);
+
+    // The plugin stub alone cannot decrypt the manifest.
+    let error = open_v2(&[bundle], "v2-plugin-and-native").expect_err("plugin only");
+    assert!(error.to_string().contains("envelope-legacy"), "{error}");
+    assert!(!is_wrong_identity(&error));
+}
+
+// A bundle of another key id: the bridge gives that key id, and the
+// manifest refuses it before the MAC.
+#[test]
+fn test_bridge_key_id_of_another_pin_is_a_mismatch() {
+    let dir = TempDir::new();
+    let bundle = v2_native_bundle(&dir);
+    let text = fs::read_to_string(&bundle).expect("read");
+    let id_line = text
+        .lines()
+        .find(|line| line.starts_with("# envelope-mac-key-id: "))
+        .expect("the key id line");
+    let changed = format!("# envelope-mac-key-id: {}", "0".repeat(32));
+    let changed = file(
+        &dir,
+        "changed.txt",
+        text.replace(id_line, &changed).as_bytes(),
+    );
+    let error = open_v2(std::slice::from_ref(&changed), "v2-native").expect_err("another id");
+    assert!(
+        matches!(error, envelope_manifest::Error::MacKeyIdMismatch),
+        "{error:?}"
+    );
+    // With the bundle of the set first, the pin is ambiguous.
+    let error = open_v2(&[bundle, changed], "v2-native").expect_err("ambiguous");
+    assert_eq!(
+        error.to_string(),
+        "two bundles in one run record different MAC keys; pass one"
+    );
+}

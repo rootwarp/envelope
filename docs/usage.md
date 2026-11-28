@@ -801,6 +801,32 @@ pin. `split` to the recorded recipients does not work. `split -recipient`
 with native recipients works, and the warning for a set that shares no
 recipient with the bundle applies.
 
+### Hardware identities and the Rust binary
+
+The Rust binary has no plugin support. It never starts an `age-plugin-*`
+process. For a hardware identity such as a YubiKey, use the Go binary. Today
+`make build` writes the Go binary to `bin/envelope`. After the cutover, the
+Go binary is `legacy/bin/envelope-legacy`.
+
+The Rust identity set reads a line `AGE-PLUGIN-<NAME>-1…` as a plugin
+identity. The set keeps only the plugin name, and the load starts no
+process. When the set tries the identity, the attempt fails with this
+diagnosis:
+
+```
+plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy)
+```
+
+The diagnosis holds no part of the identity line, and not the plugin name.
+The set tries the native identities first, and then the plugin identities.
+A plugin identity does not stop the other identities. Thus a native identity
+of the run, for example a paper identity, can decrypt the file and unwrap
+the pin of a bundle. If no identity decrypts, the error has one line for
+each identity that the set tried.
+
+Until the commands support bundles and plugin identities, the binary gives
+the texts in the table below for them.
+
 These features of a built command are not built yet. Each one gives the
 text in the table and exit code 1, and no file changes:
 
