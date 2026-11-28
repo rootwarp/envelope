@@ -1,8 +1,10 @@
 //! The manifest read and the selection pass of one directory, and the
 //! module `multi` with the cases of many directories.
 
+use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::rc::Rc;
 
 use super::*;
 use crate::tests::kit::{Copied, TempDir};
@@ -2132,4 +2134,146 @@ mod multi {
             Err(envelope_manifest::Error::MacMismatch)
         ));
     }
+}
+
+/// The results of a restore and of a verify of `dir` with `identity`, and
+/// the number of shard loads of each run.
+struct Runs {
+    restore: Error,
+    restore_status: String,
+    restore_loads: usize,
+    verify: Error,
+    verify_status: Vec<u8>,
+    verify_loads: usize,
+}
+
+/// A session with a hook that counts each shard load, and the counter.
+fn counting() -> (Session, Rc<Cell<usize>>) {
+    let loads = Rc::new(Cell::new(0));
+    let counter = Rc::clone(&loads);
+    let deps = Deps {
+        at_load_shard: Some(Box::new(move |_| counter.set(counter.get() + 1))),
+        ..Deps::default()
+    };
+    (Session::with_deps(Cancel::default(), deps), loads)
+}
+
+/// Runs a restore and a verify of `dir` with `identity`. Each run must fail.
+/// A hook counts each shard load of each run.
+fn restore_and_verify(identity: &Path, dir: &Path, out: &Path) -> Runs {
+    let (session, restore_loads) = counting();
+    let options = crate::RestoreOptions {
+        identity_paths: vec![identity.to_path_buf()],
+        in_dirs: vec![dir.to_path_buf()],
+        out_path: out.to_path_buf(),
+    };
+    let mut status = Vec::new();
+    let restore = session.restore(&options, &mut status).expect_err("restore");
+    let restore_status = String::from_utf8(status).expect("UTF-8");
+
+    let (session, verify_loads) = counting();
+    let options = crate::VerifyOptions {
+        identity_paths: vec![identity.to_path_buf()],
+        in_dirs: vec![dir.to_path_buf()],
+    };
+    let mut verify_status = Vec::new();
+    let verify = session
+        .verify(&options, &mut verify_status)
+        .expect_err("verify");
+    Runs {
+        restore,
+        restore_status,
+        restore_loads: restore_loads.get(),
+        verify,
+        verify_status,
+        verify_loads: verify_loads.get(),
+    }
+}
+
+/// Asserts that the restore and the verify of `runs` gave `want`, loaded no
+/// shard, wrote no status and wrote no output file.
+#[track_caller]
+fn assert_refused_before_the_shards(runs: &Runs, want: &str, out: &Path) {
+    assert_eq!(runs.restore.to_string(), want);
+    assert_eq!(runs.verify.to_string(), want);
+    assert!(
+        matches!(runs.restore, Error::Manifest { .. }),
+        "{:?}",
+        runs.restore
+    );
+    assert_eq!(runs.restore_loads, 0, "restore loaded a shard");
+    assert_eq!(runs.verify_loads, 0, "verify loaded a shard");
+    assert_eq!(runs.restore_status, "");
+    assert!(runs.verify_status.is_empty());
+    assert!(!out.exists());
+    let mut partial = out.as_os_str().to_owned();
+    partial.push(".partial");
+    assert!(!Path::new(&partial).exists());
+}
+
+// The Go-written v2 set with one bare identity of its recipients and no
+// bundle: Go KeyIDFor gives ErrNoPin. The text names the manifest. No shard
+// is loaded and no file is written.
+#[test]
+fn test_v2_manifest_with_a_bare_identity_gives_the_go_no_pin_text() {
+    let fixture = crate::tests::kit::fixture("v2-native");
+    let dir = TempDir::new();
+    let data = fs::read_to_string(fixture.join("a.identity.bech32data")).expect("read");
+    let identity = dir.join("a.txt");
+    let prefix = format!("{}{}", "AGE-SECRET-KEY-", 1);
+    fs::write(&identity, format!("{prefix}{}\n", data.trim_end())).expect("write");
+    let out = dir.join("out.bin");
+
+    let runs = restore_and_verify(&identity, &fixture, &out);
+    let want = format!(
+        "no identity bundle in this run; create one with envelope bind: {}",
+        envelope_filetxn::join(&fixture, MANIFEST_NAME).display()
+    );
+    assert_refused_before_the_shards(&runs, &want, &out);
+}
+
+// A v2 body with the scalar source passes the check of the known source.
+// Then Go KeyIDFor(2, 0) gives errMACSourceUnsupported. No shard is loaded
+// and no file is written.
+#[test]
+fn test_v2_manifest_with_the_scalar_source_gives_the_go_text() {
+    let set = Copied::new("geometry/3-5");
+    let keys = crate::keys::load_set(
+        &[set.identity()],
+        &Cancel::default(),
+        Feature::RestoreBundle,
+    )
+    .expect("load");
+    let recipients = envelope_key::new_recipient_set(&keys.identities()[0]).expect("recipients");
+    let digest = format!("\"{}\"", "A".repeat(43) + "=");
+    let body = format!(
+        concat!(
+            r#"{{"version":2,"mac_source":0,"mac_key_id":"IiIiIiIiIiIiIiIiIiIiIg==","#,
+            r#""k":3,"n":5,"ciphertext_len":3,"stripe_len":1,"digests":[{d},{d},{d},{d},{d}],"#,
+            r#""mac":"{m}"}}"#
+        ),
+        d = digest,
+        m = "A".repeat(43) + "="
+    );
+    // The hook counts the loads of a restore of the v1 set.
+    let (session, loads) = counting();
+    let mut status = Vec::new();
+    let mut options = set.options();
+    options.out_path = set.dir.join("v1.bin");
+    session.restore(&options, &mut status).expect("restore v1");
+    assert!(loads.get() >= 3, "loads {}", loads.get());
+
+    let manifest = set.shards().join(MANIFEST_NAME);
+    fs::write(
+        &manifest,
+        recipients.encrypt_bytes(body.as_bytes()).expect("encrypt"),
+    )
+    .expect("write the manifest");
+
+    let runs = restore_and_verify(&set.identity(), &set.shards(), &set.out());
+    let want = format!(
+        "manifest MAC source is not supported: {}",
+        manifest.display()
+    );
+    assert_refused_before_the_shards(&runs, &want, &set.out());
 }

@@ -20,11 +20,28 @@
 //! Each integer is big-endian. A human-readable alias for `mac_source` may
 //! live in the JSON. It must never enter `macInput`.
 //!
-//! # This build
+//! # Version 2
 //!
-//! This build reads and writes version 1. [`open`] refuses a v2 manifest
-//! with [`Error::UnsupportedVersion`], before it calls the key source, and
-//! [`seal`] refuses v2 fields. The types already have the v2 fields.
+//! A v2 manifest has two more fields that the MAC covers: the fixed-width
+//! `mac_source` ([`MAC_SOURCE_PIN`]) and the `mac_key_id` of exactly
+//! [`MAC_KEY_ID_LEN`] bytes. Thus a changed source or key id fails the MAC,
+//! not a shape check. A v1 manifest with either field is malformed.
+//!
+//! [`seal`] writes version 2 only with [`MAC_SOURCE_PIN`] and a 16-byte key
+//! id. [`open`] does its steps in this order:
+//!
+//! 1. Decrypt, read the JSON, and check the version.
+//! 2. Check the shape. A v2 key id of another length is malformed.
+//! 3. Check that the MAC source of a v2 manifest is a known source.
+//! 4. Compare the key id of [`MacKeySource::key_id_for`] with the key id of
+//!    the manifest, in constant time.
+//! 5. Get the key from [`MacKeySource::key_for`], and compare the MAC.
+//! 6. Check the stripe length.
+//!
+//! The key id check is a usability aid and never a security boundary. The
+//! writer of the manifest chooses the key id, so the check can only refuse
+//! a manifest. Only the MAC can accept a manifest. The check comes before
+//! [`MacKeySource::key_for`], so a manifest of another pin needs no device.
 //!
 //! # JSON
 //!

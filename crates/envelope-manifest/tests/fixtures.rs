@@ -1,13 +1,18 @@
 //! The Go-written fixtures: the frozen JSON bodies of `seal-plaintext` and
 //! the manifest of the v1 golden shard set.
+//!
+//! The v1 and the v2 bodies of `seal-plaintext` hold the MAC of the golden
+//! fields under the golden key. Thus a byte-for-byte match also checks the
+//! `macInput` of each version.
 
 mod common;
 
 use common::{
-    GOLDEN_MAC_KEY, MAC_MISMATCH, PassThrough, RecordingSealer, RecordingSource, assert_error,
-    fixtures, golden35, hex, key32, read,
+    GOLDEN_MAC_KEY, MAC_KEY_ID_MISMATCH, MAC_MISMATCH, PassThrough, RecordingSealer,
+    RecordingSource, assert_error, fixtures, golden_v2, golden_v2_key_id, golden35, hex, key32,
+    read,
 };
-use envelope_manifest::{MacKey, open, seal, stripe_len};
+use envelope_manifest::{MAC_SOURCE_PIN, MacKey, VERSION_PIN, open, seal, stripe_len};
 use sha2::{Digest, Sha256};
 
 /// The plaintext of `fixtures/v1-shardset/manifest.age`.
@@ -59,6 +64,42 @@ fn test_seal_plaintext_v1_reseal_of_the_opened_manifest_is_the_same_body() {
     let source = RecordingSource::new(GOLDEN_MAC_KEY);
     let m = open(&want, &source, &PassThrough).expect("open the golden");
     assert_eq!(seal_plaintext(m.fields(), &GOLDEN_MAC_KEY), want);
+}
+
+#[test]
+fn test_seal_plaintext_v2_equals_the_go_golden_byte_for_byte() {
+    let want = read(&fixtures().join("seal-plaintext/v2.json"));
+    let got = seal_plaintext(&golden_v2(&golden_v2_key_id()), &GOLDEN_MAC_KEY);
+    assert_eq!(
+        String::from_utf8(got.clone()).expect("UTF-8"),
+        String::from_utf8(want.clone()).expect("UTF-8")
+    );
+    assert_eq!(got, want);
+}
+
+#[test]
+fn test_seal_plaintext_v2_opens_and_reseals_to_the_same_body() {
+    let want = read(&fixtures().join("seal-plaintext/v2.json"));
+    let source = RecordingSource::pin(&golden_v2_key_id(), GOLDEN_MAC_KEY);
+    let m = open(&want, &source, &PassThrough).expect("open the golden");
+    let f = m.fields();
+    assert_eq!((f.version, f.mac_source), (VERSION_PIN, MAC_SOURCE_PIN));
+    assert_eq!(f.mac_key_id, golden_v2_key_id());
+    assert_eq!(source.names(), ["key_id_for", "key_for"]);
+    assert_eq!(seal_plaintext(m.fields(), &GOLDEN_MAC_KEY), want);
+}
+
+#[test]
+fn test_seal_plaintext_v2_with_one_bit_of_the_key_changed_fails_the_mac() {
+    let want = read(&fixtures().join("seal-plaintext/v2.json"));
+    let mut key = GOLDEN_MAC_KEY;
+    key[0] ^= 0x01;
+    let source = RecordingSource::pin(&golden_v2_key_id(), key);
+    assert_error(open(&want, &source, &PassThrough), MAC_MISMATCH);
+    // A source with another pin refuses at the key id, with no key call.
+    let source = RecordingSource::pin(&[0; 16], GOLDEN_MAC_KEY);
+    assert_error(open(&want, &source, &PassThrough), MAC_KEY_ID_MISMATCH);
+    assert_eq!(source.names(), ["key_id_for"]);
 }
 
 #[test]

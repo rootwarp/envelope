@@ -221,3 +221,119 @@ fn test_manifest_debug_shows_the_fields_and_the_mac() {
         )
     );
 }
+
+/// The key id of the v2 golden vector: the bytes `0xa0` to `0xaf`.
+fn golden_v2_key_id() -> Vec<u8> {
+    (0xa0..0xb0).collect()
+}
+
+/// The `(3, 5)` golden manifest as version 2 with the pin source and
+/// `key_id`.
+fn golden_v2(key_id: Vec<u8>) -> Manifest {
+    let mut m = golden35();
+    m.fields.version = VERSION_PIN;
+    m.fields.mac_source = MAC_SOURCE_PIN;
+    m.fields.mac_key_id = key_id;
+    m
+}
+
+#[test]
+fn test_v2_mac_input_golden_vector() {
+    // The committed v2 macInput vector of the Go tests: the frozen wire
+    // format of version 2.
+    let want = hex(concat!(
+        "0000000200000001a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "000000030000000500000000001000000000000000055556",
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+        "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+        "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",
+        "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+    ));
+    assert_eq!(want.len(), 208);
+    let want_mac = hex("03e77824f1552e14c793750dab3d3694d49e572e023fca81375e5ad4c4040c48");
+
+    let got = golden_v2(golden_v2_key_id())
+        .mac_input()
+        .expect("mac input");
+    assert_eq!(got.len(), 208);
+    assert_eq!(got, want);
+    let key = MacKey::new(&GOLDEN_MAC_KEY);
+    assert_eq!(hmac_sha256(&key, &got).to_vec(), want_mac);
+    assert_eq!(reference_hmac(&GOLDEN_MAC_KEY, &got), want_mac);
+}
+
+#[test]
+fn test_v2_mac_input_field_offsets() {
+    let key_id: Vec<u8> = (0xb0..0xc0).collect();
+    let mut m = golden_v2(key_id.clone());
+    m.fields.ciphertext_len = 0x1112_1314_1516_1718;
+    m.fields.stripe_len = 0x2122_2324_2526_2728;
+    m.fields.digests = (0..5u8).map(|i| vec![0xa0 + i; DIGEST_LEN]).collect();
+
+    let input = m.mac_input().expect("mac input");
+    assert_eq!(input.len(), 48 + 32 * 5);
+    assert_eq!(input[0..4], VERSION_PIN.to_be_bytes());
+    assert_eq!(input[4..8], MAC_SOURCE_PIN.to_be_bytes());
+    assert_eq!(input[8..8 + MAC_KEY_ID_LEN], key_id[..]);
+    assert_eq!(input[24..28], 3u32.to_be_bytes());
+    assert_eq!(input[28..32], 5u32.to_be_bytes());
+    assert_eq!(input[32..40], 0x1112_1314_1516_1718u64.to_be_bytes());
+    assert_eq!(input[40..48], 0x2122_2324_2526_2728u64.to_be_bytes());
+    for (i, digest) in m.fields.digests.iter().enumerate() {
+        let offset = 48 + 32 * i;
+        assert_eq!(
+            &input[offset..offset + DIGEST_LEN],
+            &digest[..],
+            "digest {i}"
+        );
+    }
+}
+
+#[test]
+fn test_v2_mac_input_holds_the_mac_source() {
+    // The source is in the v2 input, so a changed source changes the MAC.
+    let mut m = golden_v2(golden_v2_key_id());
+    let pin = m.mac_input().expect("mac input");
+    m.fields.mac_source = MAC_SOURCE_SCALAR;
+    let scalar = m.mac_input().expect("mac input");
+    assert_ne!(pin, scalar);
+    assert_eq!(scalar[4..8], MAC_SOURCE_SCALAR.to_be_bytes());
+}
+
+#[test]
+fn test_validate_shape_v2_mac_key_id_length() {
+    for len in [0, 1, 15, 17, 32] {
+        let mut m = golden_v2(vec![0; len]);
+        if len == 17 {
+            m.fields.mac_key_id[16] = 0x01;
+        }
+        assert!(
+            matches!(m.validate_shape(), Err(Error::Malformed)),
+            "validate_shape: {len}-byte key id"
+        );
+        assert!(
+            matches!(m.mac_input(), Err(Error::Malformed)),
+            "mac_input: {len}-byte key id"
+        );
+    }
+}
+
+#[test]
+fn test_validate_shape_v2_accepts_a_16_byte_key_id_of_each_source() {
+    // The check of the known source is a step of open, after the shape
+    // check. The shape check looks at the key id only.
+    for source in [MAC_SOURCE_SCALAR, MAC_SOURCE_PIN, 99] {
+        let mut m = golden_v2(golden_v2_key_id());
+        m.fields.mac_source = source;
+        assert!(m.validate_shape().is_ok(), "source {source}");
+    }
+}
+
+#[test]
+fn test_v1_mac_does_not_validate_the_v2_input() {
+    let key = MacKey::new(&[0x5a; MAC_LEN]);
+    let v1 = golden35().mac_input().expect("v1 input");
+    let v2 = golden_v2(golden_v2_key_id()).mac_input().expect("v2 input");
+    assert_ne!(hmac_sha256(&key, &v1), hmac_sha256(&key, &v2));
+}

@@ -105,20 +105,6 @@ parses the line. `verify` uses the same checks as `restore`. Thus an input of a
 later feature never gets a text that hides the feature, for example
 `identity file is invalid` for a valid plugin line.
 
-## A v2 manifest with a bare X25519 identity
-
-The Rust binary does not open manifest v2 yet. A v2 `manifest.age` that a
-bare X25519 identity decrypts gives the text of an unknown version. The Go
-binary gives the text of a missing identity bundle. The exit code and the
-file effect are the same. With many `-in` directories, the text is also the
-line of the failed copy on stderr when another copy authenticates. The
-phase that adds manifest v2 gives the Go text and removes this section.
-
-| Input | Go binary | Rust binary |
-|---|---|---|
-| `restore` or `verify` of the v2 set `fixtures/v2-native` with `-identity id.txt`, where `id.txt` holds the bare X25519 identity of `a.identity.bech32data`, for example `-in v`, `-in e -in v` or `-in v -in e` (`e` is an empty directory) | `no identity bundle in this run; create one with envelope bind: v/manifest.age`, exit code 1, no report, no file changes | `unsupported manifest version: v/manifest.age`, exit code 1, no report, no file changes |
-| The same v2 `manifest.age` in `v`, and a v1 set of the same identity in `s`, with `-in s -in v` or `-in v -in s` | the line `no identity bundle in this run; create one with envelope bind: v/manifest.age` on stderr, then the output of the v1 set, exit code 0 | the line `unsupported manifest version: v/manifest.age` on stderr, then the same output of the v1 set, exit code 0 |
-
 ## Recipient strings
 
 The Rust binary finds the class of a recipient string from its bech32

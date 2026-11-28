@@ -104,20 +104,6 @@ fn test_seal_refuses_version_pin_with_mac_source_scalar() {
 }
 
 #[test]
-fn test_seal_version_pin_is_not_supported_yet() {
-    // This build writes version 1 only. A v2 body with a v1 MAC input would
-    // never open, so seal refuses it before it computes a MAC.
-    let mut fields = golden35();
-    fields.version = VERSION_PIN;
-    fields.mac_source = MAC_SOURCE_PIN;
-    fields.mac_key_id = vec![0x22; 16];
-    let sealer = RecordingSealer::new();
-    let error = seal(&fields, &MacKey::new(&[0x11; MAC_LEN]), &sealer).unwrap_err();
-    assert_eq!(error.to_string(), UNSUPPORTED_VERSION);
-    assert!(sealer.body.borrow().is_none());
-}
-
-#[test]
 fn test_open_rejects_reordered_digests() {
     let body = rewrite(&seal_body(&golden35(), &GOLDEN_MAC_KEY), |m| {
         let digests = m["digests"].as_array_mut().expect("digests");
@@ -227,7 +213,8 @@ fn test_open_stripe_len_equal_to_the_ceiling_is_consistent() {
 #[test]
 fn test_open_rejects_version_bump_before_any_key_call() {
     let sealed = seal_body(&golden35(), &GOLDEN_MAC_KEY);
-    for version in [0, 2, 3, u32::MAX] {
+    // Version 2 on this v1 body is malformed: see open_seal_v2.rs.
+    for version in [0, 3, u32::MAX] {
         let body = rewrite(&sealed, |m| {
             m.insert("version".to_owned(), json!(version));
         });
@@ -437,7 +424,9 @@ fn test_open_key_with_a_different_case_is_the_field() {
         (r#""K":"x""#, MALFORMED),
         (r#""MAC_SOURCE":1"#, MALFORMED),
         (r#""Ciphertext_Len":-1"#, MALFORMED),
-        (r#""Version":2"#, UNSUPPORTED_VERSION),
+        (r#""Version":3"#, UNSUPPORTED_VERSION),
+        // A v1 body has no key id, and version 2 needs 16 bytes.
+        (r#""Version":2"#, MALFORMED),
         (r#""Digests":[]"#, MALFORMED),
         (r#""\u017ftripe_len":7"#, MAC_MISMATCH),
         (other_mac, MAC_MISMATCH),

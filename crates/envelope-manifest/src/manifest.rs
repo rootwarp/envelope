@@ -46,6 +46,10 @@ const MAX_SHARDS: i64 = 256;
 /// The length of the v1 `macInput` before the digests.
 const V1_HEADER_LEN: usize = 28;
 
+/// The length of the v2 `macInput` before the digests: the v1 header, the
+/// MAC source and the MAC key id.
+const V2_HEADER_LEN: usize = V1_HEADER_LEN + 4 + MAC_KEY_ID_LEN;
+
 /// The write input of [`seal`]. It has no MAC, so no caller can supply,
 /// pre-fill or forget a MAC.
 ///
@@ -113,19 +117,30 @@ impl Fields {
                 return Err(Error::Malformed);
             }
         }
-        // Version 2 has its own rule for the key id here. This build has no
-        // v2 path: seal and open refuse version 2 before this check.
+        if self.version == VERSION_PIN {
+            // The encoding is injective ONLY because every MAC key id is
+            // exactly 16 bytes. A 15-byte id would shift every subsequent
+            // byte and let two distinct manifests share a macInput. This
+            // check is what makes the format unambiguous. It is not
+            // defensive tidiness. Do not delete it.
+            if self.mac_key_id.len() != MAC_KEY_ID_LEN {
+                return Err(Error::Malformed);
+            }
+            return Ok(());
+        }
         if self.mac_source != MAC_SOURCE_SCALAR || !self.mac_key_id.is_empty() {
             return Err(Error::Malformed);
         }
         Ok(())
     }
 
-    /// The Go `encodeMACInput`: the v1 `macInput`, written by hand.
+    /// The Go `encodeMACInput`: the `macInput` of the version, written by
+    /// hand. [`VERSION_PIN`] has the v2 layout. Each other version has the
+    /// v1 layout.
     ///
     /// A serializer must never define this layout (I-6). The caller ran
-    /// [`Fields::validate`] first, so the conversions cannot wrap and each
-    /// digest has 32 bytes.
+    /// [`Fields::validate`] first, so the conversions cannot wrap, each
+    /// digest has 32 bytes, and a v2 key id has 16 bytes.
     fn encode_mac_input(&self) -> Vec<u8> {
         let k = u32::try_from(self.k).expect("validate keeps k in 1..=255");
         let n = u32::try_from(self.n).expect("validate keeps n in 2..=256");
@@ -133,8 +148,15 @@ impl Fields {
             u64::try_from(self.ciphertext_len).expect("validate refuses a negative length");
         let stripe_len =
             u64::try_from(self.stripe_len).expect("validate refuses a negative length");
-        let mut input = Vec::with_capacity(V1_HEADER_LEN + DIGEST_LEN * self.digests.len());
+        let pin = self.version == VERSION_PIN;
+        let header_len = if pin { V2_HEADER_LEN } else { V1_HEADER_LEN };
+        let mut input = Vec::with_capacity(header_len + DIGEST_LEN * self.digests.len());
         input.extend_from_slice(&self.version.to_be_bytes());
+        if pin {
+            input.extend_from_slice(&self.mac_source.to_be_bytes());
+            // validate keeps the key id of version 2 at 16 bytes.
+            input.extend_from_slice(&self.mac_key_id);
+        }
         input.extend_from_slice(&k.to_be_bytes());
         input.extend_from_slice(&n.to_be_bytes());
         input.extend_from_slice(&ciphertext_len.to_be_bytes());
@@ -295,24 +317,18 @@ pub fn stripe_len(ciphertext_len: i64, k: i64) -> i64 {
 ///
 /// The order is the Go order: the check of the pin version, the field
 /// checks, the HMAC, the JSON and the sealer. The JSON body is byte for byte
-/// the Go body.
+/// the Go body. [`VERSION_PIN`] is written only with [`MAC_SOURCE_PIN`] and
+/// a 16-byte key id.
 ///
 /// # Errors
 ///
 /// - [`Error::UnknownMacSource`] for [`VERSION_PIN`] with a source that is
 ///   not [`MAC_SOURCE_PIN`].
-/// - [`Error::UnsupportedVersion`] for other [`VERSION_PIN`] fields. This
-///   build writes version 1 only.
 /// - [`Error::Malformed`] if a field check fails.
 /// - The error of the sealer, unchanged.
 pub fn seal(fields: &Fields, mac_key: &MacKey, sealer: &dyn Sealer) -> Result<Vec<u8>, Error> {
     if fields.version == VERSION_PIN && fields.mac_source != MAC_SOURCE_PIN {
         return Err(Error::UnknownMacSource);
-    }
-    if fields.version == VERSION_PIN {
-        // The v2 macInput is not in this build. A v2 body with the v1 layout
-        // would never open.
-        return Err(Error::UnsupportedVersion);
     }
     fields.validate()?;
     let mac = hmac_sha256(mac_key, &fields.encode_mac_input());
@@ -320,22 +336,24 @@ pub fn seal(fields: &Fields, mac_key: &MacKey, sealer: &dyn Sealer) -> Result<Ve
     sealer.encrypt_bytes(&body)
 }
 
-/// Decrypts the blob, then checks the version, the shape, the key id, the
-/// MAC and the internal consistency, in that order.
+/// Decrypts the blob, then checks the version, the shape, the MAC source,
+/// the key id, the MAC and the internal consistency, in that order.
 ///
 /// Each step runs only if each step before it passed. The function gives a
 /// [`Manifest`] only when each check passed. The key source is called only
-/// after the shape check, and [`MacKeySource::key_for`] only after the key
-/// id matched.
+/// after the shape check and the check of the MAC source, and
+/// [`MacKeySource::key_for`] only after the key id matched.
 ///
 /// # Errors
 ///
 /// - The error of the opener, unchanged.
 /// - [`Error::Syntax`], [`Error::Base64`] or [`Error::Malformed`] if the
 ///   body is not a JSON manifest.
-/// - [`Error::UnsupportedVersion`] for a version that is not
-///   [`VERSION`].
+/// - [`Error::UnsupportedVersion`] for a version that is not [`VERSION`]
+///   or [`VERSION_PIN`].
 /// - [`Error::Malformed`] if the shape check fails.
+/// - [`Error::UnknownMacSource`] for [`VERSION_PIN`] with a source that is
+///   not [`MAC_SOURCE_SCALAR`] or [`MAC_SOURCE_PIN`].
 /// - The error of the key source, unchanged.
 /// - [`Error::MacKeyIdMismatch`], [`Error::MacMismatch`] or
 ///   [`Error::Inconsistent`].
@@ -348,16 +366,17 @@ pub fn open(
     // Unknown keys must be inert: extra JSON keys are dropped, not refused.
     let manifest = json::read(&body)?;
     let (version, mac_source) = (manifest.fields.version, manifest.fields.mac_source);
-    // Version 2 is not in this build, so it fails here as an unknown
-    // version. The check of the known MAC source of v2 comes after the
-    // shape check.
-    if version != VERSION {
+    if version != VERSION && version != VERSION_PIN {
         return Err(Error::UnsupportedVersion);
     }
     manifest.validate_shape()?;
+    if version == VERSION_PIN && !known_mac_source(mac_source) {
+        return Err(Error::UnknownMacSource);
+    }
     let want_id = source.key_id_for(version, mac_source)?;
     // A usability aid, never a security boundary: the field is chosen by
-    // the writer of the manifest, and this path can only refuse.
+    // the writer of the manifest, and this path can only refuse. The
+    // compare is constant time, as Go `hmac.Equal` is.
     if !bool::from(want_id.as_slice().ct_eq(&manifest.fields.mac_key_id)) {
         return Err(Error::MacKeyIdMismatch);
     }
@@ -373,6 +392,15 @@ pub fn open(
         return Err(Error::Inconsistent);
     }
     Ok(manifest)
+}
+
+/// Tells if `source` is a MAC source that this format knows. Go
+/// `knownMACSource`.
+///
+/// The scalar source is known, so a v2 manifest with the scalar source goes
+/// to the key source, and the MAC refuses it.
+fn known_mac_source(source: u32) -> bool {
+    source == MAC_SOURCE_SCALAR || source == MAC_SOURCE_PIN
 }
 
 /// The HMAC-SHA256 of `input` under `key`.

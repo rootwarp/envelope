@@ -14,8 +14,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use envelope_manifest::{
-    DIGEST_LEN, Error, Fields, MAC_LEN, MAC_SOURCE_SCALAR, MacKey, MacKeySource, Manifest, Opener,
-    Sealer, VERSION, open, seal,
+    DIGEST_LEN, Error, Fields, MAC_KEY_ID_LEN, MAC_LEN, MAC_SOURCE_PIN, MAC_SOURCE_SCALAR, MacKey,
+    MacKeySource, Manifest, Opener, Sealer, VERSION, VERSION_PIN, open, seal,
 };
 use serde_json::Value;
 
@@ -62,6 +62,27 @@ pub fn golden35() -> Fields {
             .collect(),
     }
 }
+
+/// The key id of the v2 golden vector: the bytes `0xa0` to `0xaf`.
+pub fn golden_v2_key_id() -> Vec<u8> {
+    (0xa0..0xb0).collect()
+}
+
+/// The `(3, 5)` golden fields as version 2 with the pin source and `key_id`.
+pub fn golden_v2(key_id: &[u8]) -> Fields {
+    Fields {
+        version: VERSION_PIN,
+        mac_source: MAC_SOURCE_PIN,
+        mac_key_id: key_id.to_vec(),
+        ..golden35()
+    }
+}
+
+/// The key id of a v2 test that needs no golden: 16 bytes of `0x22`.
+pub const V2_KEY_ID: [u8; MAC_KEY_ID_LEN] = [0x22; MAC_KEY_ID_LEN];
+
+/// The MAC key of a v2 test that needs no golden: 32 bytes of `0x11`.
+pub const V2_MAC_KEY: [u8; MAC_LEN] = [0x11; MAC_LEN];
 
 /// v1 fields of `(k, n)` with zero digests.
 pub fn shaped(k: i64, n: i64) -> Fields {
@@ -184,8 +205,26 @@ impl RecordingSource {
         }
     }
 
+    /// A source for a v2 manifest: the key id `key_id` and the key `key`.
+    pub fn pin(key_id: &[u8], key: [u8; MAC_LEN]) -> RecordingSource {
+        RecordingSource {
+            key_id: key_id.to_vec(),
+            ..RecordingSource::new(key)
+        }
+    }
+
     pub fn names(&self) -> Vec<&'static str> {
         self.calls.borrow().iter().map(|call| call.0).collect()
+    }
+
+    /// The number of calls of `key_for` for version 2: the calls that can
+    /// need a device. Go `recSource.n`.
+    pub fn interactions(&self) -> usize {
+        self.calls
+            .borrow()
+            .iter()
+            .filter(|call| call.0 == "key_for" && call.1 == VERSION_PIN)
+            .count()
     }
 }
 
