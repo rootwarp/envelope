@@ -266,7 +266,8 @@ impl fmt::Display for InvalidStanza {
             }
             InvalidStanza::ShareEncoding => "failed to parse X25519 recipient",
             InvalidStanza::LowOrderShare => {
-                "invalid X25519 recipient: bad input point: low order point"
+                "invalid X25519 recipient: crypto/ecdh: bad X25519 remote ECDH input: \
+                 low order point"
             }
             InvalidStanza::BodyLength => "invalid X25519 recipient block: incorrect file key size",
         };
@@ -275,6 +276,127 @@ impl fmt::Display for InvalidStanza {
 }
 
 impl std::error::Error for InvalidStanza {}
+
+/// An error of [`seal_header`](crate::seal_header) or of
+/// [`Recipient::wrap`](crate::Recipient::wrap).
+///
+/// The text is the Go text of `filippo.io/age` v1.3.1. The texts hold no
+/// key byte. A label is not a secret, so the text of
+/// [`EncryptError::IncompatibleLabels`] quotes the labels, as Go does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EncryptError {
+    /// The list of recipients is empty.
+    NoRecipients,
+    /// The recipient at `index` of the list did not wrap the file key.
+    Wrap {
+        /// The position of the recipient in the list, from 0.
+        index: usize,
+        /// The error of the recipient.
+        reason: Box<EncryptError>,
+    },
+    /// The sorted label set of a recipient is not equal to the label set of
+    /// the first recipient.
+    IncompatibleLabels {
+        /// The sorted labels of the first recipient.
+        first: Vec<String>,
+        /// The sorted labels of the recipient that is different.
+        other: Vec<String>,
+    },
+    /// The recipients gave no stanza in total, so the header cannot be
+    /// read. Go has no such check.
+    NoStanza,
+    /// A recipient gave a stanza with a type or an argument that is empty or
+    /// has a byte outside the range 33 to 126. The reader refuses such a
+    /// header. Go has no such check.
+    MalformedStanza,
+    /// The X25519 recipient is a low-order point, so the shared secret is
+    /// all zero.
+    LowOrderPoint,
+    /// The random source of the system failed.
+    Random(getrandom::Error),
+}
+
+/// The label of a post-quantum recipient.
+const POSTQUANTUM_LABEL: &str = "postquantum";
+
+impl fmt::Display for EncryptError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EncryptError::NoRecipients => f.write_str("no recipients specified"),
+            EncryptError::Wrap { index, reason } => {
+                write!(f, "failed to wrap key for recipient #{index}: {reason}")
+            }
+            EncryptError::IncompatibleLabels { first, other } => {
+                let pq = |labels: &[String]| labels.iter().any(|l| l == POSTQUANTUM_LABEL);
+                if pq(first) != pq(other) {
+                    return f.write_str(
+                        "incompatible recipients: can't mix post-quantum and classic \
+                         recipients, or the file would be vulnerable to quantum computers",
+                    );
+                }
+                f.write_str("incompatible recipients: ")?;
+                write_go_quoted_list(f, first)?;
+                f.write_str(" and ")?;
+                write_go_quoted_list(f, other)?;
+                f.write_str(" can't be mixed")
+            }
+            EncryptError::NoStanza => {
+                f.write_str("no stanza: the recipients gave no stanza for the header")
+            }
+            EncryptError::MalformedStanza => f.write_str(
+                "malformed stanza: a type or an argument is empty or has a byte outside 33 to 126",
+            ),
+            // Go 1.26 with golang.org/x/crypto v0.45.0: curve25519.X25519
+            // goes through crypto/ecdh.
+            EncryptError::LowOrderPoint => {
+                f.write_str("crypto/ecdh: bad X25519 remote ECDH input: low order point")
+            }
+            EncryptError::Random(error) => write!(f, "internal error: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for EncryptError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            EncryptError::Wrap { reason, .. } => Some(reason.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+/// Writes a list of strings as the Go verb `%q` writes a `[]string`: the
+/// quoted strings between brackets, with one space between them.
+///
+/// Each ASCII byte gets the escape of `strconv.Quote`. A character that is
+/// not ASCII is written as it is. Go escapes a character that is not
+/// printable, but no label of this crate has one.
+fn write_go_quoted_list(f: &mut fmt::Formatter<'_>, items: &[String]) -> fmt::Result {
+    f.write_str("[")?;
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            f.write_str(" ")?;
+        }
+        f.write_str("\"")?;
+        for c in item.chars() {
+            match c {
+                '"' => f.write_str("\\\"")?,
+                '\\' => f.write_str("\\\\")?,
+                '\x07' => f.write_str("\\a")?,
+                '\x08' => f.write_str("\\b")?,
+                '\x0c' => f.write_str("\\f")?,
+                '\n' => f.write_str("\\n")?,
+                '\r' => f.write_str("\\r")?,
+                '\t' => f.write_str("\\t")?,
+                '\x0b' => f.write_str("\\v")?,
+                c if c.is_ascii_control() => write!(f, "\\x{:02x}", u32::from(c))?,
+                c => write!(f, "{c}")?,
+            }
+        }
+        f.write_str("\"")?;
+    }
+    f.write_str("]")
+}
 
 /// The reason that the [`StreamReader`](crate::StreamReader) refused the
 /// payload. The reader gives it inside an [`io::Error`]. Use
@@ -445,7 +567,7 @@ mod tests {
         );
         assert_eq!(
             UnwrapError::Invalid(InvalidStanza::LowOrderShare).to_string(),
-            "invalid X25519 recipient: bad input point: low order point"
+            "invalid X25519 recipient: crypto/ecdh: bad X25519 remote ECDH input: low order point"
         );
     }
 
@@ -470,6 +592,80 @@ mod tests {
         }
         assert_eq!(PayloadError::of(&io::Error::other("disk")), None);
         assert_eq!(PayloadError::of(&io::ErrorKind::Other.into()), None);
+    }
+
+    #[test]
+    fn test_encrypt_error_display_gives_go_text() {
+        let labels = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let cases = [
+            (EncryptError::NoRecipients, "no recipients specified".to_owned()),
+            (
+                EncryptError::LowOrderPoint,
+                "crypto/ecdh: bad X25519 remote ECDH input: low order point".to_owned(),
+            ),
+            (
+                EncryptError::Wrap {
+                    index: 2,
+                    reason: Box::new(EncryptError::LowOrderPoint),
+                },
+                "failed to wrap key for recipient #2: crypto/ecdh: bad X25519 remote ECDH input: low order point".to_owned(),
+            ),
+            (
+                EncryptError::IncompatibleLabels {
+                    first: labels(&["postquantum"]),
+                    other: Vec::new(),
+                },
+                "incompatible recipients: can't mix post-quantum and classic recipients, \
+                 or the file would be vulnerable to quantum computers"
+                    .to_owned(),
+            ),
+            (
+                EncryptError::IncompatibleLabels {
+                    first: Vec::new(),
+                    other: labels(&["foo", "postquantum"]),
+                },
+                "incompatible recipients: can't mix post-quantum and classic recipients, \
+                 or the file would be vulnerable to quantum computers"
+                    .to_owned(),
+            ),
+            (
+                EncryptError::IncompatibleLabels {
+                    first: labels(&["foo", "postquantum"]),
+                    other: labels(&["postquantum"]),
+                },
+                r#"incompatible recipients: ["foo" "postquantum"] and ["postquantum"] can't be mixed"#
+                    .to_owned(),
+            ),
+            (
+                EncryptError::IncompatibleLabels {
+                    first: Vec::new(),
+                    other: labels(&["a\"b\\c\n\t\u{7f}\u{1}é"]),
+                },
+                r#"incompatible recipients: [] and ["a\"b\\c\n\t\x7f\x01é"] can't be mixed"#
+                    .to_owned(),
+            ),
+            (
+                EncryptError::Random(getrandom::Error::UNSUPPORTED),
+                format!("internal error: {}", getrandom::Error::UNSUPPORTED),
+            ),
+        ];
+        for (error, want) in cases {
+            assert_eq!(error.to_string(), want, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn test_encrypt_error_source_is_the_wrap_reason() {
+        use std::error::Error as _;
+        let error = EncryptError::Wrap {
+            index: 0,
+            reason: Box::new(EncryptError::LowOrderPoint),
+        };
+        assert_eq!(
+            error.source().map(ToString::to_string).as_deref(),
+            Some("crypto/ecdh: bad X25519 remote ECDH input: low order point")
+        );
+        assert!(EncryptError::NoRecipients.source().is_none());
     }
 
     #[test]

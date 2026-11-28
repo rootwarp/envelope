@@ -79,13 +79,16 @@ rust-deny:
 # binaries give the same stderr for each restore case. The memory test of
 # restore and verify measures the release binary. The demo of phase P3: the
 # Rust binary verifies, and both binaries give the same report for each v1
-# fixture set.
+# fixture set. The stage age: the example age-write of envelope-age writes
+# age files, and filippo.io/age decrypts them.
 rust-interop:
 	cargo build -p envelope --locked
 	scripts/interop.sh identity target/debug/envelope
 	cargo build -p envelope --release --locked
 	scripts/interop.sh restore target/release/envelope
 	scripts/interop.sh verify target/release/envelope
+	cargo build -p envelope-age --example age-write --locked
+	scripts/interop.sh age target/debug/examples/age-write
 
 fmt:
 	gofmt -w .

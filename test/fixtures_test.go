@@ -320,6 +320,7 @@ var ageCases = []struct {
 	{"empty", 0, []string{"a"}},
 	{"65536", 65536, []string{"a"}},
 	{"65537", 65537, []string{"a"}},
+	{"x25519-known", 70000, []string{"a"}},
 }
 
 func TestFixtureAgeFilesDecrypt(t *testing.T) {

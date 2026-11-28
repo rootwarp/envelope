@@ -5,6 +5,7 @@
 #        scripts/interop.sh identity path/to/rust/envelope
 #        scripts/interop.sh restore path/to/rust/envelope
 #        scripts/interop.sh verify path/to/rust/envelope
+#        scripts/interop.sh age path/to/age-write
 #
 # The script builds the Go binary from this tree as envelope-go and prints
 # its version. The optional argument is the Rust binary. Without a stage,
@@ -51,6 +52,17 @@
 #      makes the set in a new copy), no matching
 #      shard, a wrong identity, two identities, no manifest, no directory,
 #      a read-only -in and paths with ./.
+#
+# The stage age takes the example age-write of envelope-age, not the Rust
+# binary. It is the reverse direction of the age format:
+#   1. The Go binary makes three identities and one identity of no
+#      recipient.
+#   2. age-write encrypts a plaintext of each length 0, 1, 65535, 65536,
+#      65537, 131072 and 131073 to one and to three recipients. The length
+#      on disk equals the ciphertext_len that age-write prints.
+#   3. TestRustWrittenAgeFilesDecrypt in test/ decrypts each file with
+#      filippo.io/age and each identity of its recipients. The identity of no
+#      recipient gets no match.
 # The script prints recipients and error texts, never an identity line.
 # Each binary runs with stdin from /dev/null, so no run waits for input.
 #
@@ -74,7 +86,7 @@ absolute() {
 
 stage=
 case "${1:-}" in
-identity | restore | verify)
+identity | restore | verify | age)
 	stage=$1
 	shift
 	[ "$#" -eq 1 ] || usage "interop: the stage $stage needs the Rust binary"
@@ -123,6 +135,7 @@ fail() {
 repo=$PWD
 stage_restore=$repo/scripts/interop-restore.sh
 stage_verify=$repo/scripts/interop-verify.sh
+stage_age=$repo/scripts/interop-age.sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/envelope-interop.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 chmod 700 "$work"
@@ -152,6 +165,11 @@ fi
 if [ "$stage" = verify ]; then
 	# shellcheck source=scripts/interop-verify.sh
 	. "$stage_verify"
+	exit 0
+fi
+if [ "$stage" = age ]; then
+	# shellcheck source=scripts/interop-age.sh
+	. "$stage_age"
 	exit 0
 fi
 

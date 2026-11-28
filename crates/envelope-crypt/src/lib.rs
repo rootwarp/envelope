@@ -1,9 +1,12 @@
 //! The wrappers of Envelope around `envelope-age`: the byte count, the size cap and the sentinel errors.
 //!
-//! The Go source is `internal/crypt`. At this stage the crate has the
-//! decrypt half. The encrypt half, with the count of the ciphertext bytes
-//! after `finish`, comes with `split`.
+//! The Go source is `internal/crypt`.
 //!
+//! - [`encrypt`] writes the age file of a source to a writer, and gives the
+//!   count of the ciphertext bytes that the writer took. The count is read
+//!   after the last chunk is written, so it includes the last tag.
+//! - [`encrypt_bytes`] encrypts a small blob, for example a manifest, into
+//!   one buffer of the exact ciphertext length.
 //! - [`open`] reads the header with one identity and gives a reader of the
 //!   plaintext.
 //! - [`decrypt`] writes the plaintext of a source to a writer.
@@ -27,12 +30,26 @@
 //!
 //! The text of a header error of `envelope-age` never goes into an error of
 //! this crate, because the Go library quotes the input in that text.
+//!
+//! An encrypt gives the error of `envelope-age` unchanged, as in Go:
+//! [`Error::Encrypt`] for a recipient list that cannot be sealed, and
+//! [`Error::Io`] for a failed write of the header or a failed copy. A failed
+//! write of the last chunk gives [`Error::Close`], with the Go text
+//! `age close:`.
+//!
+//! # The last chunk
+//!
+//! An age file is valid only after its last chunk is written. If the read of
+//! the source fails, [`encrypt`] does not write the last chunk, so the
+//! destination holds no valid file. Go writes the last chunk also after a
+//! failed copy, so a Go destination then holds a valid file of the first
+//! part of the plaintext.
 #![forbid(unsafe_code)]
 
 use std::fmt;
 use std::io::{self, Read, Write};
 
-use envelope_age::{DecryptError, Identity, StreamReader};
+use envelope_age::{DecryptError, EncryptError, Identity, Recipient, StreamReader};
 use zeroize::Zeroizing;
 
 /// The cap of [`decrypt_bytes`]: 1 MiB, for the blob and for the plaintext.
@@ -42,9 +59,15 @@ pub const MAX_BYTES: usize = 1 << 20;
 /// The size of the buffer of [`copy`]: one payload chunk.
 const COPY_BUFFER: usize = 64 * 1024;
 
-/// An error of a decrypt. The texts are the Go texts.
+/// An error of an encrypt or of a decrypt. The texts are the Go texts.
 #[derive(Debug)]
 pub enum Error {
+    /// The header cannot be sealed for the recipients. The value is the
+    /// error of `envelope-age`, unchanged.
+    Encrypt(EncryptError),
+    /// The write of the last chunk failed. The text starts with
+    /// `age close:`, as in Go.
+    Close(io::Error),
     /// The identity matches no stanza of the file. Go `ErrWrongIdentity`.
     WrongIdentity,
     /// The header is not a valid age header, a stanza for the identity is not
@@ -63,6 +86,8 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Error::Encrypt(error) => error.fmt(f),
+            Error::Close(error) => write!(f, "age close: {error}"),
             Error::WrongIdentity => f.write_str("no identity matched the file"),
             Error::MalformedAge => f.write_str("malformed age file"),
             Error::BlobTooLarge => f.write_str("age blob exceeds size limit"),
@@ -75,7 +100,8 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Error::Io(error) => Some(error),
+            Error::Encrypt(error) => Some(error),
+            Error::Close(error) | Error::Io(error) => Some(error),
             _ => None,
         }
     }
@@ -123,6 +149,76 @@ fn map_decrypt_error(error: DecryptError) -> Error {
         | DecryptError::Mac
         | DecryptError::Read(_) => Error::MalformedAge,
     }
+}
+
+/// A writer that counts the bytes that its inner writer takes. Go
+/// `countingWriter`.
+struct CountingWriter<'a, W: ?Sized> {
+    inner: &'a mut W,
+    count: u64,
+}
+
+impl<W: Write + ?Sized> Write for CountingWriter<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.count += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Writes the age file of the plaintext of `src` to `dst`, encrypted to each
+/// recipient, and gives the count of the ciphertext bytes that `dst` took.
+///
+/// The stanzas are in the sequence of `recipients`. A recipient can give
+/// more than one stanza. The count is read after the last chunk is written,
+/// because the last chunk holds the last tag of 16 bytes.
+///
+/// # Errors
+///
+/// - [`Error::Encrypt`] if the header cannot be sealed. `dst` gets no byte.
+/// - [`Error::Io`] for a failed write of the header, or a failed read or
+///   write of the copy. The last chunk is not written, so `dst` holds no
+///   valid file.
+/// - [`Error::Close`] for a failed write of the last chunk.
+pub fn encrypt<R: Read, W: Write + ?Sized>(
+    dst: &mut W,
+    mut src: R,
+    recipients: &[&dyn Recipient],
+) -> Result<u64, Error> {
+    let sealed = envelope_age::seal_header(recipients).map_err(Error::Encrypt)?;
+    let mut counting = CountingWriter {
+        inner: dst,
+        count: 0,
+    };
+    let mut writer = sealed.into_writer(&mut counting).map_err(Error::Io)?;
+    copy(&mut src, &mut writer).map_err(Error::Io)?;
+    writer.finish().map_err(Error::Close)?;
+    Ok(counting.count)
+}
+
+/// Encrypts `plaintext` in memory to each recipient, for a caller that holds
+/// a small blob, for example a manifest.
+///
+/// The buffer is sized one time, to the exact ciphertext length, and each
+/// chunk is sealed in place in it.
+///
+/// # Errors
+///
+/// [`Error::Encrypt`] if the header cannot be sealed.
+pub fn encrypt_bytes(plaintext: &[u8], recipients: &[&dyn Recipient]) -> Result<Vec<u8>, Error> {
+    let sealed = envelope_age::seal_header(recipients).map_err(Error::Encrypt)?;
+    let len = sealed.ciphertext_len(plaintext.len() as u64);
+    // A length that does not fit in usize cannot be allocated. The vector
+    // then grows as the chunks come.
+    let capacity = usize::try_from(len).unwrap_or(0);
+    let writer = sealed
+        .into_writer(Vec::with_capacity(capacity))
+        .map_err(Error::Io)?;
+    writer.finish_from(plaintext).map_err(Error::Close)
 }
 
 /// Gives a reader of the plaintext of `src`, decrypted with `identity`.

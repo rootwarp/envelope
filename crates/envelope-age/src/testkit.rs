@@ -1,6 +1,6 @@
-//! Test helpers that write the parts of an age file. The writer of the crate
-//! comes later. These helpers write exactly what the tests need, also forms
-//! that the reader must refuse.
+//! Test helpers that write the parts of an age file. They do not use the
+//! writer of the crate, so they are an independent judge of it. They write
+//! exactly what the tests need, also forms that the reader must refuse.
 
 use chacha20poly1305::AeadInOut;
 use chacha20poly1305::Nonce;

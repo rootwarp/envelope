@@ -1,8 +1,9 @@
 //! The ported cases of `crypt_test.go`, the decrypt half, and the sentinel
-//! mapping of each class of `envelope-age`.
+//! mapping of each class of `envelope-age`. The module `encrypt` has the
+//! encrypt half.
 //!
-//! No encrypt is in this build, so the ciphertexts are the Go-written files
-//! of `fixtures/age` and `fixtures/malformed`. The identities are in split
+//! The ciphertexts of the decrypt half are the Go-written files of
+//! `fixtures/age` and `fixtures/malformed`. The identities are in split
 //! form. The tests assemble each identity line at run time, so that no
 //! tracked file holds one.
 
@@ -17,6 +18,8 @@ use envelope_age::{
 use sha2::{Digest, Sha256};
 
 use super::*;
+
+mod encrypt;
 
 /// The human-readable part of an identity line. The tests add the separator
 /// at run time.

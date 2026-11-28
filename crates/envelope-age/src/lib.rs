@@ -1,6 +1,6 @@
 //! The age v1 format of Envelope: X25519, hybrid keys and one HPKE suite.
 //!
-//! The crate reads and will write the age v1 format that Envelope uses:
+//! The crate reads and writes the age v1 format that Envelope uses:
 //!
 //! - X25519 recipients and identities, and their bech32 key strings.
 //! - The header, the header MAC and the payload stream.
@@ -13,6 +13,51 @@
 //! `base64` for the header encoding, `bech32` for the checksum of the key
 //! strings, and `getrandom` for each random byte (AD-15). Only this crate of
 //! the workspace depends on a cipher, a curve or a KEM crate.
+//!
+//! # Encryption
+//!
+//! Encryption has two steps. [`seal_header`] makes a new file key, wraps it
+//! for each [`Recipient`] and seals the header with the header MAC. Then
+//! the caller knows the length of the file before the payload starts:
+//! [`SealedHeader::len`] is the length of the header, and
+//! [`SealedHeader::ciphertext_len`] is the length of the full file for a
+//! plaintext length. [`SealedHeader::into_writer`] writes the header and the
+//! payload nonce, and gives the [`StreamWriter`] of the payload.
+//!
+//! `seal_header` refuses a list of recipients whose sorted label sets are
+//! not all equal, with the Go error text. An X25519 recipient has no label.
+//! The stanzas are in the sequence of the recipients.
+//!
+//! **The writer contract: no `finish`, no valid file.** Only
+//! [`StreamWriter::finish`] and [`StreamWriter::finish_from`] write the last
+//! chunk. A writer that is dropped with no call to them leaves a payload
+//! with no last chunk, and that payload fails to decrypt. This is the
+//! contract of `Close` of the Go writer.
+//!
+//! With a `Vec<u8>` destination, [`StreamWriter::finish_from`] reads the
+//! plaintext into the spare capacity of the vector and seals each chunk in
+//! place. If the capacity is the ciphertext length, the vector does not
+//! reallocate:
+//!
+//! ```
+//! use std::io::Read;
+//!
+//! use envelope_age::{decrypt, seal_header, x25519};
+//!
+//! let identity = x25519::Identity::generate()?;
+//! let recipient = identity.to_recipient();
+//! let plaintext = b"the payload";
+//! let sealed = seal_header(&[&recipient])?;
+//! let len = sealed.ciphertext_len(plaintext.len() as u64);
+//! let buffer = Vec::with_capacity(len.try_into()?);
+//! let file = sealed.into_writer(buffer)?.finish_from(&plaintext[..])?;
+//! assert_eq!(file.len() as u64, len);
+//!
+//! let mut out = Vec::new();
+//! decrypt(&file[..], &identity)?.read_to_end(&mut out)?;
+//! assert_eq!(out, plaintext);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 //!
 //! # Decryption
 //!
@@ -97,14 +142,29 @@
 //!
 //! A type that holds a secret has no `Clone`, and its `Debug` output shows
 //! no content. Its memory is cleared when it is dropped (AD-6). This applies
-//! to [`FileKey`], to the identities, and to the key and the plaintext
-//! buffer of the [`StreamReader`]. No error text holds a part of an input
+//! to [`FileKey`], to the identities, to the key and the plaintext buffer
+//! of the [`StreamReader`], and to the payload key of the [`SealedHeader`]
+//! and the [`StreamWriter`]. The file key of [`seal_header`] is cleared when
+//! the function returns. [`StreamWriter::finish_from`] clears the plaintext
+//! in the vector after an error or a panic of the source, and each old
+//! buffer when the vector grows.
+//!
+//! The primitive crates of AD-2 leave copies of secrets that this crate
+//! cannot clear. `StaticSecret::from` and the curve multiplication of
+//! `x25519-dalek` take a scalar by value, also the ephemeral scalar of a
+//! wrap. HKDF-SHA256 of `hkdf` 0.13 drops its pseudorandom key and its
+//! expand block with no clear, so the wrap key, the header MAC key and the
+//! payload key can stay in released memory. The safe API of these crates
+//! has no other way.
+//!
+//! No error text holds a part of an input
 //! string or a line of a header, because an identity string is a secret
 //! (I-17).
 #![forbid(unsafe_code)]
 
 mod bech;
 mod decrypt;
+mod encrypt;
 mod error;
 mod format;
 mod primitives;
@@ -114,9 +174,11 @@ mod testkit;
 pub mod x25519;
 
 pub use decrypt::{Identity, decrypt};
+pub use encrypt::{Recipient, SealedHeader, seal_header};
 pub use error::{
-    DecryptError, HeaderError, InvalidStanza, KeyError, Malformed, PayloadError, UnwrapError,
+    DecryptError, EncryptError, HeaderError, InvalidStanza, KeyError, Malformed, PayloadError,
+    UnwrapError,
 };
 pub use format::Stanza;
 pub use primitives::FileKey;
-pub use stream::StreamReader;
+pub use stream::{StreamReader, StreamWriter, VecDestination};

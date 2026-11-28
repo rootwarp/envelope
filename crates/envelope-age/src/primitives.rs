@@ -2,8 +2,8 @@
 //!
 //! The Go source is `primitives.go` of `filippo.io/age` v1.3.1. Each
 //! primitive comes from a crate (AD-2): `hkdf` and `sha2` derive the keys,
-//! `hmac` computes the header MAC, and `chacha20poly1305` opens a wrapped
-//! file key and the payload chunks.
+//! `hmac` computes the header MAC, and `chacha20poly1305` seals and opens a
+//! wrapped file key and the payload chunks.
 
 use core::fmt;
 
@@ -15,7 +15,7 @@ use sha2::Sha256;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::error::{DecryptError, InvalidStanza, UnwrapError};
-use crate::format::Header;
+use crate::format::{Header, MAC_SIZE};
 
 /// The length of the file key.
 pub(crate) const FILE_KEY_SIZE: usize = 16;
@@ -75,13 +75,35 @@ impl fmt::Debug for FileKey {
     }
 }
 
-/// Derives 32 bytes with HKDF-SHA256.
+/// Derives 32 bytes with HKDF-SHA256. The output is cleared on drop.
+///
+/// The `hkdf` crate 0.13 keeps the pseudorandom key and the expand block in
+/// its own types, and it drops them with no clear. Thus a copy of each
+/// derived key (the wrap key, the header MAC key and the payload key) and
+/// of its pseudorandom key can stay in released memory. AD-2 requires this
+/// crate, and its safe API has no other way.
 pub(crate) fn hkdf_sha256(salt: Option<&[u8]>, ikm: &[u8], info: &[u8]) -> Zeroizing<[u8; 32]> {
     let mut okm = Zeroizing::new([0u8; KEY_SIZE]);
     Hkdf::<Sha256>::new(salt, ikm)
         .expand(info, okm.as_mut_slice())
         .expect("HKDF-SHA256 gives up to 8160 bytes, and this is 32");
     okm
+}
+
+/// Gives the HMAC-SHA256 of the encoded `header` up to and including `---`,
+/// under the MAC key of `file_key`. The MAC clears its key on drop.
+fn header_hmac(file_key: &FileKey, header: &Header) -> Hmac<Sha256> {
+    let key = hkdf_sha256(None, file_key.as_bytes(), HEADER_INFO);
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key.as_slice())
+        .expect("HMAC takes a key of each length");
+    header.marshal_without_mac(|bytes| mac.update(bytes));
+    mac
+}
+
+/// Computes the MAC of `header` under the MAC key of `file_key`, as
+/// `headerMAC` of Go does.
+pub(crate) fn header_mac(file_key: &FileKey, header: &Header) -> [u8; MAC_SIZE] {
+    header_hmac(file_key, header).finalize().into_bytes().into()
 }
 
 /// Checks the MAC of `header` under the MAC key of `file_key`. The
@@ -91,11 +113,9 @@ pub(crate) fn hkdf_sha256(salt: Option<&[u8]>, ikm: &[u8], info: &[u8]) -> Zeroi
 ///
 /// Gives [`DecryptError::Mac`] if the MAC is not correct.
 pub(crate) fn verify_header_mac(file_key: &FileKey, header: &Header) -> Result<(), DecryptError> {
-    let key = hkdf_sha256(None, file_key.as_bytes(), HEADER_INFO);
-    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key.as_slice())
-        .expect("HMAC takes a key of each length");
-    header.marshal_without_mac(|bytes| mac.update(bytes));
-    mac.verify_slice(&header.mac).map_err(|_| DecryptError::Mac)
+    header_hmac(file_key, header)
+        .verify_slice(&header.mac)
+        .map_err(|_| DecryptError::Mac)
 }
 
 /// Derives the payload key from the file key and the payload nonce.
@@ -109,6 +129,30 @@ pub(crate) fn payload_key(
 /// Makes the AEAD of `key`. The AEAD clears its key on drop.
 pub(crate) fn aead(key: &[u8; KEY_SIZE]) -> ChaCha20Poly1305 {
     ChaCha20Poly1305::new(key.into())
+}
+
+/// Encrypts `buf` in place under `nonce` and gives the tag.
+pub(crate) fn seal_in_place(
+    aead: &ChaCha20Poly1305,
+    nonce: &[u8; 12],
+    buf: &mut [u8],
+) -> [u8; TAG_SIZE] {
+    aead.encrypt_inout_detached(&Nonce::from(*nonce), &[], buf.into())
+        .expect("ChaCha20-Poly1305 seals each buffer of less than 256 GiB")
+        .into()
+}
+
+/// Seals `file_key` with `key` and the zero nonce, as `aeadEncrypt` of Go
+/// does for a stanza body. Gives the 32-byte body.
+///
+/// The zero nonce is safe because each wrap key comes from a new ephemeral
+/// key, so no key seals two messages.
+pub(crate) fn seal_file_key(key: &[u8; KEY_SIZE], file_key: &FileKey) -> Vec<u8> {
+    let mut body = Vec::with_capacity(FILE_KEY_SIZE + TAG_SIZE);
+    body.extend_from_slice(file_key.as_bytes());
+    let tag = seal_in_place(&aead(key), &[0; 12], &mut body);
+    body.extend_from_slice(&tag);
+    body
 }
 
 /// Opens `sealed`, the ciphertext and its tag, into `out` under `nonce`.
@@ -226,6 +270,43 @@ mod tests {
         assert_eq!(&out, b"plain");
         assert_eq!(open(&aead(&key), &[2; 12], &sealed[..15], &mut []), Err(()));
         assert_eq!(open(&aead(&key), &[2; 12], &sealed, &mut [0; 4]), Err(()));
+    }
+
+    #[test]
+    fn test_seal_file_key_opens_with_the_key() {
+        let key = [3; KEY_SIZE];
+        let body = seal_file_key(&key, &FileKey::new(&[5; FILE_KEY_SIZE]));
+        assert_eq!(body, seal(&key, &[0; 12], &[5; FILE_KEY_SIZE]));
+        let opened = open_file_key(&key, &body).expect("open");
+        assert!(*opened.as_bytes() == [5; FILE_KEY_SIZE]);
+    }
+
+    #[test]
+    fn test_seal_in_place_matches_the_crate() {
+        let key = [8; KEY_SIZE];
+        let mut buf = b"chunk".to_vec();
+        let tag = seal_in_place(&aead(&key), &[4; 12], &mut buf);
+        buf.extend_from_slice(&tag);
+        assert_eq!(buf, seal(&key, &[4; 12], b"chunk"));
+    }
+
+    #[test]
+    fn test_header_mac_verifies() {
+        let file_key = FileKey::new(&[6; FILE_KEY_SIZE]);
+        let mut header = Header {
+            stanzas: vec![crate::testkit::other_stanza()],
+            mac: [0; MAC_SIZE],
+        };
+        header.mac = header_mac(&file_key, &header);
+        assert_eq!(
+            verify_header_mac(&file_key, &header).map_err(|e| e.to_string()),
+            Ok(())
+        );
+        let other = FileKey::new(&[7; FILE_KEY_SIZE]);
+        assert!(matches!(
+            verify_header_mac(&other, &header),
+            Err(DecryptError::Mac)
+        ));
     }
 
     #[test]

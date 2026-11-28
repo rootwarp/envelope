@@ -15,7 +15,14 @@ use envelope_age::x25519::Identity;
 use envelope_age::{DecryptError, HeaderError, PayloadError, decrypt};
 
 /// The X25519 files of `fixtures/age`.
-const X25519_FILES: [&str; 5] = ["x25519-1", "x25519-3", "empty", "65536", "65537"];
+const X25519_FILES: [&str; 6] = [
+    "x25519-1",
+    "x25519-3",
+    "empty",
+    "65536",
+    "65537",
+    "x25519-known",
+];
 
 /// The X25519 keys of `fixtures/age/keys`.
 const KEYS: [&str; 3] = ["a", "b", "c"];

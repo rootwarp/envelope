@@ -69,6 +69,7 @@ files and bundles with hybrid lines are committed as written.
 | `v2-hybrid/` | v2 set of a bundle with one hybrid recipient |
 | `v2-plugin-and-native/` | v2 set of a bundle with a fake-plugin recipient and an X25519 recipient |
 | `age/` | Age files from `filippo.io/age` v1.3.1, and their keys |
+| `age/x25519-known/` | A known answer of `filippo.io/age` v1.3.1 with a fixed file key, ephemeral scalar and nonce. `TestGenerateAgeKnownAnswer` in `test/fixturegen_known_test.go` made it after the baseline. Its README gives the commands |
 | `malformed/` | Inputs that the Go binary refuses, with the exit code and the stderr |
 | `vectors/` | Public age and HPKE test vectors, with their licences (OQ-4) |
 

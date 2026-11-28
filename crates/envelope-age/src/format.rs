@@ -66,8 +66,16 @@ pub struct Stanza {
 }
 
 impl Stanza {
+    /// Tells if the parser accepts the stanza line: the type and each
+    /// argument are not empty and have only the bytes 33 to 126.
+    pub(crate) fn has_valid_line(&self) -> bool {
+        iter::once(&self.tag)
+            .chain(&self.args)
+            .all(|token| is_valid_arg(token.as_bytes()))
+    }
+
     /// Gives the encoded stanza to `put`, as `Stanza.Marshal` of Go writes it.
-    fn marshal(&self, put: &mut impl FnMut(&[u8])) {
+    pub(crate) fn marshal(&self, put: &mut impl FnMut(&[u8])) {
         put(STANZA_PREFIX);
         for arg in iter::once(&self.tag).chain(&self.args) {
             put(b" ");
@@ -126,6 +134,17 @@ impl Header {
             return Err(HeaderError::NoStanza.into());
         }
         Ok((Header { stanzas, mac }, lines.into_rest()))
+    }
+
+    /// Gives the encoded header with its MAC line, as `Header.Marshal` of Go
+    /// writes it.
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.marshal_without_mac(|bytes| out.extend_from_slice(bytes));
+        out.push(b' ');
+        out.extend_from_slice(encode(&self.mac).as_bytes());
+        out.push(b'\n');
+        out
     }
 
     /// Gives the encoded header up to and including `---` to `put`. The
@@ -395,7 +414,13 @@ mod tests {
     fn test_go_written_headers_round_trip() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/age");
         for name in [
-            "x25519-1", "x25519-3", "empty", "65536", "65537", "hybrid-1",
+            "x25519-1",
+            "x25519-3",
+            "empty",
+            "65536",
+            "65537",
+            "hybrid-1",
+            "x25519-known",
         ] {
             let file = std::fs::read(dir.join(name).join("file.age")).expect("read");
             let (header, rest) = parse(&file).expect(name);
@@ -406,6 +431,12 @@ mod tests {
             out.extend_from_slice(&rest);
             assert!(file.starts_with(&out), "{name}: the encoding differs");
             assert!(out.len() > 100, "{name}");
+            // The encoder of the writer gives the same header bytes.
+            let encoded = header.encode();
+            assert!(
+                encoded == out[..out.len() - rest.len()],
+                "{name}: the header encoding differs"
+            );
         }
     }
 

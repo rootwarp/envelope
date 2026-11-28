@@ -118,6 +118,13 @@ jobs:
       - name: Interop (verify demo and reports of P3)
         run: scripts/interop.sh verify target/${{ matrix.target }}/release/envelope
 
+      # The reverse direction of the age format: filippo.io/age decrypts the
+      # files of the example age-write.
+      - name: Interop (age files of the Rust writer)
+        run: |
+          cargo build -p envelope-age --example age-write --locked --target ${{ matrix.target }}
+          scripts/interop.sh age target/${{ matrix.target }}/examples/age-write
+
       - name: cargo deny
         if: runner.os == 'Linux'
         run: |

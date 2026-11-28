@@ -1,18 +1,20 @@
 //! The X25519 keys of age: the recipient and the identity, and their strings.
 //!
-//! The Go source is `x25519.go` of `filippo.io/age` v1.3.1, the key parts
-//! only. A recipient string is the lowercase bech32 string of the 32-byte
-//! public key with the human-readable part `age`. An identity string is the
-//! uppercase bech32 string of the 32-byte scalar with the human-readable part
+//! The Go source is `x25519.go` of `filippo.io/age` v1.3.1. A recipient
+//! string is the lowercase bech32 string of the 32-byte public key with the
+//! human-readable part `age`. An identity string is the uppercase bech32
+//! string of the 32-byte scalar with the human-readable part
 //! `AGE-SECRET-KEY-`. Each parser compares the human-readable part with its
 //! case, as the Go parsers do. Thus a lowercase identity string and an
 //! uppercase recipient string are refused.
 //!
-//! The identity unwraps the file key from an `X25519` stanza. The stanza has
-//! one argument, the ephemeral share, and a 32-byte body. The wrap key is
+//! The recipient wraps the file key into an `X25519` stanza, and the
+//! identity unwraps the file key from it. The stanza has one argument, the
+//! share of a new ephemeral scalar, and a 32-byte body. The wrap key is
 //! HKDF-SHA256 of the shared secret with the salt `share ‖ recipient` and the
 //! info `age-encryption.org/v1/X25519`. The body is the file key, sealed
-//! with ChaCha20-Poly1305 and the zero nonce.
+//! with ChaCha20-Poly1305 and the zero nonce. A wrap to a low-order point,
+//! which gives the all-zero shared secret, is refused.
 
 use core::fmt;
 use core::str::FromStr;
@@ -22,7 +24,7 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::bech;
-use crate::error::{InvalidStanza, KeyError, UnwrapError};
+use crate::error::{EncryptError, InvalidStanza, KeyError, UnwrapError};
 use crate::format::{self, Stanza};
 use crate::primitives::{self, FileKey};
 
@@ -86,6 +88,57 @@ impl FromStr for Recipient {
         Ok(Recipient {
             public: PublicKey::from(public),
         })
+    }
+}
+
+impl Recipient {
+    /// Wraps `file_key` with an ephemeral scalar from `fill`, as
+    /// `X25519Recipient.Wrap` of Go does.
+    ///
+    /// The scalar, the shared secret and the wrap key are cleared on drop.
+    /// The crates of AD-2 leave copies that nothing clears:
+    /// `StaticSecret::from` and the curve multiplication take the scalar by
+    /// value, and HKDF-SHA256 of `hkdf` 0.13 drops its pseudorandom key and
+    /// its expand block with no clear. The safe API of these crates has no
+    /// other way.
+    pub(crate) fn wrap_with(
+        &self,
+        file_key: &FileKey,
+        fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
+    ) -> Result<Stanza, EncryptError> {
+        let mut scalar = Zeroizing::new([0u8; KEY_LEN]);
+        fill(scalar.as_mut_slice()).map_err(EncryptError::Random)?;
+        let ephemeral = StaticSecret::from(*scalar);
+        let share = PublicKey::from(&ephemeral);
+        let shared = ephemeral.diffie_hellman(&self.public);
+        // A low-order point gives the all-zero shared secret. Go refuses it
+        // in curve25519.X25519.
+        if !shared.was_contributory() {
+            return Err(EncryptError::LowOrderPoint);
+        }
+        let mut salt = [0u8; 2 * KEY_LEN];
+        salt[..KEY_LEN].copy_from_slice(share.as_bytes());
+        salt[KEY_LEN..].copy_from_slice(self.public.as_bytes());
+        let key = primitives::hkdf_sha256(Some(&salt), shared.as_bytes(), WRAP_INFO);
+        Ok(Stanza {
+            tag: STANZA_TAG.to_owned(),
+            args: vec![format::encode(share.as_bytes())],
+            body: primitives::seal_file_key(&key, file_key),
+        })
+    }
+}
+
+impl crate::Recipient for Recipient {
+    /// Gives one `X25519` stanza and no label. The ephemeral scalar comes
+    /// from the random source of the system (AD-15).
+    ///
+    /// # Errors
+    ///
+    /// Gives [`EncryptError::LowOrderPoint`] for a low-order recipient, and
+    /// [`EncryptError::Random`] if the random source fails.
+    fn wrap(&self, file_key: &FileKey) -> Result<(Vec<Stanza>, Vec<String>), EncryptError> {
+        let stanza = self.wrap_with(file_key, getrandom::fill)?;
+        Ok((vec![stanza], Vec::new()))
     }
 }
 
@@ -736,6 +789,132 @@ mod tests {
         let mut stanza = stanza_for(&identity);
         stanza.body[0] ^= 1;
         assert_eq!(unwrap(&identity, &[stanza]), Err(UnwrapError::NoMatch));
+    }
+
+    /// The directory of the Go-made known answer of a wrap and of a file.
+    fn known_answer(name: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/age/x25519-known")
+            .join(name)
+    }
+
+    /// The bytes of a hex file of the known answer.
+    fn known_hex(name: &str) -> Vec<u8> {
+        let text = std::fs::read_to_string(known_answer(name)).expect("read the hex file");
+        crate::testkit::hex(text.trim_end())
+    }
+
+    /// The recipient of the key `name` of `fixtures/age/keys`.
+    fn fixture_recipient(name: &str) -> Recipient {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/age/keys/recipients.txt");
+        let text = std::fs::read_to_string(path).expect("read recipients.txt");
+        text.lines()
+            .find_map(|line| line.strip_prefix(&format!("{name} ")))
+            .expect("the key is in recipients.txt")
+            .parse()
+            .expect("the recipient parses")
+    }
+
+    /// A random source that gives `bytes` and fails if the length differs.
+    fn fixed(bytes: &[u8]) -> impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error> + '_ {
+        move |buf| {
+            assert_eq!(buf.len(), bytes.len(), "the length of the random bytes");
+            buf.copy_from_slice(bytes);
+            Ok(())
+        }
+    }
+
+    fn marshal(stanza: &Stanza) -> Vec<u8> {
+        let mut out = Vec::new();
+        stanza.marshal(&mut |b| out.extend_from_slice(b));
+        out
+    }
+
+    #[test]
+    fn test_wrap_fixed_ephemeral_gives_the_go_stanza() {
+        let file_key = <[u8; 16]>::try_from(known_hex("file-key.hex")).expect("16 bytes");
+        let ephemeral = known_hex("ephemeral.hex");
+        let stanza = fixture_recipient("a")
+            .wrap_with(&FileKey::new(&file_key), fixed(&ephemeral))
+            .expect("wrap");
+        let want = std::fs::read(known_answer("stanza.txt")).expect("read stanza.txt");
+        assert_eq!(
+            String::from_utf8(marshal(&stanza)).expect("ASCII"),
+            String::from_utf8(want).expect("ASCII")
+        );
+    }
+
+    // TestX25519RoundTrip in recipients_test.go, the wrap part.
+    #[test]
+    fn test_wrap_round_trips_through_the_identity() {
+        use crate::Recipient as _;
+        let identity = Identity::generate().expect("generate");
+        let file_key = [0x3c; 16];
+        let (stanzas, labels) = identity
+            .to_recipient()
+            .wrap(&FileKey::new(&file_key))
+            .expect("wrap");
+        assert!(labels.is_empty(), "an X25519 recipient has no label");
+        assert_eq!(stanzas.len(), 1);
+        assert_eq!(stanzas[0].tag, STANZA_TAG);
+        assert_eq!(stanzas[0].body.len(), 32);
+        assert_eq!(unwrap(&identity, &stanzas), Ok(file_key));
+        assert_eq!(
+            unwrap(&other_identity(), &stanzas),
+            Err(UnwrapError::NoMatch)
+        );
+    }
+
+    #[test]
+    fn test_wrap_gives_a_new_share_each_time() {
+        use crate::Recipient as _;
+        let recipient = test_identity().to_recipient();
+        let key = FileKey::new(&[1; 16]);
+        let (a, _) = recipient.wrap(&key).expect("wrap");
+        let (b, _) = recipient.wrap(&key).expect("wrap");
+        assert_ne!(a[0].args, b[0].args);
+        assert_ne!(a[0].body, b[0].body);
+    }
+
+    #[test]
+    fn test_wrap_matches_the_independent_wrap() {
+        let identity = test_identity();
+        let ephemeral = [0x77; KEY_LEN];
+        let got = identity
+            .to_recipient()
+            .wrap_with(&FileKey::new(&FILE_KEY), fixed(&ephemeral))
+            .expect("wrap");
+        assert_eq!(got, stanza_for(&identity));
+    }
+
+    #[test]
+    fn test_wrap_low_order_recipient_is_refused() {
+        // The zero point and the point 1 give the all-zero shared secret.
+        let mut one = [0u8; KEY_LEN];
+        one[0] = 1;
+        for point in [[0u8; KEY_LEN], one] {
+            let recipient = Recipient {
+                public: PublicKey::from(point),
+            };
+            assert_eq!(
+                recipient.wrap_with(&FileKey::new(&FILE_KEY), fixed(&[0x77; KEY_LEN])),
+                Err(EncryptError::LowOrderPoint)
+            );
+        }
+    }
+
+    #[test]
+    fn test_wrap_random_failure_is_random_error() {
+        let result = test_identity()
+            .to_recipient()
+            .wrap_with(&FileKey::new(&FILE_KEY), |_| {
+                Err(getrandom::Error::UNSUPPORTED)
+            });
+        assert_eq!(
+            result,
+            Err(EncryptError::Random(getrandom::Error::UNSUPPORTED))
+        );
     }
 
     #[test]
