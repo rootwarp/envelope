@@ -7,22 +7,6 @@ use std::path::{Path, PathBuf};
 
 use envelope_filetxn::OsError;
 
-/// A feature that a later phase adds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Feature {
-    /// Hybrid `mlkem768x25519` keys.
-    HybridKeys,
-}
-
-impl Feature {
-    /// The text of the error: `<feature> is not built yet`.
-    fn text(self) -> &'static str {
-        match self {
-            Feature::HybridKeys => "hybrid keys are not built yet",
-        }
-    }
-}
-
 /// The error of a command.
 ///
 /// Each variant that names a path holds the path as the operator gave it, or
@@ -32,9 +16,6 @@ impl Feature {
 pub enum Error {
     /// An identity operation failed. The text is the Go text.
     Key(envelope_key::Error),
-    /// The input needs a feature that is not built yet. The command changed
-    /// no file. The exit code is 1.
-    NotBuilt(Feature),
     /// The command has no `-in` directory. The parser of the binary refuses
     /// this case first.
     NoInDirectory,
@@ -206,7 +187,6 @@ impl Error {
     pub fn render(&self) -> Vec<u8> {
         match self {
             Error::Key(error) => error.render(),
-            Error::NotBuilt(feature) => feature.text().as_bytes().to_vec(),
             Error::Pin(error) => [b"identity bundle pin: ".as_slice(), &error.render()].concat(),
             Error::RecordedPluginRecipient(error) => [
                 b"the identity bundle records a recipient that this build cannot encrypt to; \
@@ -324,8 +304,7 @@ impl std::error::Error for Error {
             }
             Error::Encrypt(error) => Some(error),
             Error::Seal(error) => Some(error),
-            Error::NotBuilt(_)
-            | Error::NoLocalRecipient
+            Error::NoLocalRecipient
             | Error::NoInDirectory
             | Error::PartialExists(_)
             | Error::InDirNotDirectory(_)

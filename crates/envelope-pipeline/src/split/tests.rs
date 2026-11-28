@@ -1245,20 +1245,6 @@ fn test_split_bad_recipient_is_err_bad_recipient_before_out() {
     }
 }
 
-// A hybrid -recipient string gives the text of the later phase, and it is
-// not ErrBadRecipient.
-#[test]
-fn test_split_hybrid_recipient_is_not_built_yet() {
-    let scratch = Scratch::new();
-    let hybrid = fs::read_to_string(fixture("v2-hybrid/pq.recipient.txt")).expect("read");
-    let options = with_recipients(scratch.options("out"), &[hybrid.trim_end()]);
-    let (result, _) = scratch.split(&options, Deps::default());
-    let error = result.expect_err("a hybrid recipient");
-    assert!(!error.is_bad_recipient(), "{error:?}");
-    assert_eq!(error.to_string(), "hybrid keys are not built yet");
-    assert!(!options.out_dir.exists(), "-out was made");
-}
-
 /// The text of the label error of age v1.3.1 for a mixed recipient set.
 const MIXED: &str = "incompatible recipients: can't mix post-quantum and classic recipients, \
                      or the file would be vulnerable to quantum computers";
@@ -1421,9 +1407,8 @@ fn test_split_mixed_set_with_an_identity_that_go_does_not_load() {
 
 // The Go-written hybrid bundle loads in Go, so Go writes the disjoint
 // warning before it refuses a mixed set, and refuses a bad string with the
-// usage error. A set of hybrid recipients is the crypto path of a later
-// phase: Go writes the warning and splits, and the port writes the warning
-// and gives the hybrid text.
+// usage error. With a set of hybrid recipients, Go writes the warning and
+// splits, and so does the port.
 #[test]
 fn test_split_hybrid_bundle_with_recipients() {
     let scratch = Scratch::new();
@@ -1442,12 +1427,16 @@ fn test_split_hybrid_bundle_with_recipients() {
 
     options.recipients = vec![OsString::from(&other)];
     let (result, status) = scratch.split(&options, Deps::default());
-    assert_eq!(
-        result.expect_err("hybrid").to_string(),
-        "hybrid keys are not built yet"
+    assert!(result.is_ok(), "{result:?}");
+    assert!(
+        status.starts_with(std::str::from_utf8(DISJOINT_WARNING).expect("UTF-8")),
+        "{status}"
     );
-    assert_eq!(status.as_bytes(), DISJOINT_WARNING);
-    assert!(!options.out_dir.exists(), "-out was made");
+    assert_eq!(
+        names(&options.out_dir).len(),
+        6,
+        "five shards and the manifest"
+    );
 }
 
 /// The recipient string in the `# public key:` comment of a hybrid identity
@@ -1492,76 +1481,102 @@ fn test_split_mixed_set_with_a_bundle_writes_the_disjoint_warning() {
     assert!(!options.out_dir.exists(), "-out was made");
 }
 
-// A bare hybrid identity with a valid -recipient set is the v2 path, as in
-// Go: the payload is encrypted, -out is made, and the pin is needed. The
-// file has no pin, so the split gives the Go ErrNoPin text, and -out stays
-// empty with mode 0700. A file of an X25519 line and a hybrid line is the
-// same. A hybrid -recipient is the crypto path of a later phase: it gives
-// the hybrid text before -out is touched. A bad string gives the usage
-// error.
+// A bare file identity with a -recipient set is the v2 path, as in Go: the
+// payload is encrypted, -out is made, and the pin is needed. The file has
+// no pin, so the split gives the Go ErrNoPin text, and -out stays empty
+// with mode 0700. The identity is an X25519 identity, a bare hybrid
+// identity, or a file of an X25519 line and a hybrid line, and the set is
+// an X25519 or a hybrid recipient. A bad string gives the usage error.
 #[test]
-fn test_split_bare_hybrid_identity_with_recipients() {
+fn test_split_bare_file_identity_with_recipients_needs_a_pin() {
     let scratch = Scratch::new();
     let x25519 = scratch.recipient();
+    let hybrid = hybrid_recipient();
     let line = fs::read_to_string(scratch.dir.join("identity.txt")).expect("read");
     let hybrid_line = fs::read_to_string(fixture("v2-hybrid/pq.identity.txt")).expect("read");
     let both = scratch.dir.join("both.txt");
     fs::write(&both, format!("{line}{hybrid_line}")).expect("write");
-    for (n, identity) in [fixture("v2-hybrid/pq.identity.txt"), both]
-        .into_iter()
-        .enumerate()
-    {
-        let mut options = with_recipients(scratch.options(&format!("out-{n}")), &[&x25519]);
-        options.identity_path = identity;
-        let encrypted = Rc::new(Cell::new(false));
-        let seen = Rc::clone(&encrypted);
-        let deps = Deps {
-            at_ciphertext: Some(Box::new(move |_| seen.set(true))),
-            ..Deps::default()
-        };
-        let (result, status) = scratch.split(&options, deps);
-        let error = result.expect_err("no pin");
-        assert!(
-            matches!(error, Error::Key(envelope_key::Error::NoPin)),
-            "{n}: {error:?}"
-        );
-        assert!(
-            encrypted.get(),
-            "{n}: the pin was needed before the encrypt"
-        );
-        assert!(status.is_empty(), "{n}: {status}");
-        assert!(names(&options.out_dir).is_empty(), "{n}: a file was made");
-        assert_eq!(mode(&options.out_dir), 0o700, "{n}");
+    let identities = [
+        scratch.dir.join("identity.txt"),
+        fixture("v2-hybrid/pq.identity.txt"),
+        both,
+    ];
+    let mut n = 0;
+    for identity in &identities {
+        for recipient in [&x25519, &hybrid] {
+            n += 1;
+            let mut options = with_recipients(scratch.options(&format!("out-{n}")), &[recipient]);
+            options.identity_path.clone_from(identity);
+            let encrypted = Rc::new(Cell::new(false));
+            let seen = Rc::clone(&encrypted);
+            let deps = Deps {
+                at_ciphertext: Some(Box::new(move |_| seen.set(true))),
+                ..Deps::default()
+            };
+            let (result, status) = scratch.split(&options, deps);
+            let error = result.expect_err("no pin");
+            assert!(
+                matches!(error, Error::Key(envelope_key::Error::NoPin)),
+                "{n}: {error:?}"
+            );
+            assert!(
+                encrypted.get(),
+                "{n}: the pin was needed before the encrypt"
+            );
+            assert!(status.is_empty(), "{n}: {status}");
+            assert!(names(&options.out_dir).is_empty(), "{n}: a file was made");
+            assert_eq!(mode(&options.out_dir), 0o700, "{n}");
+        }
     }
 
-    let mut options = with_recipients(scratch.options("pq"), &[&hybrid_recipient()]);
+    let mut options = with_recipients(scratch.options("bogus"), &["bogus"]);
     options.identity_path = fixture("v2-hybrid/pq.identity.txt");
-    let (result, _) = scratch.split(&options, Deps::default());
-    let error = result.expect_err("a hybrid recipient");
-    assert!(!error.is_bad_recipient(), "{error:?}");
-    assert_eq!(error.to_string(), "hybrid keys are not built yet");
-    assert!(!options.out_dir.exists(), "-out was made");
-
-    options.recipients = vec![OsString::from("bogus")];
     let (result, _) = scratch.split(&options, Deps::default());
     assert!(result.expect_err("bogus").is_bad_recipient());
     assert!(!options.out_dir.exists(), "-out was made");
 }
 
-// The Go-written hybrid bundle with an X25519 -recipient set: the bundle
-// holds a hybrid line, so the split gives the hybrid text before -out is
-// touched.
+/// Restores `out` with `identities` and gives the plaintext.
+fn restored(scratch: &Scratch, identities: &[PathBuf], out: &Path) -> Vec<u8> {
+    let restore = RestoreOptions {
+        identity_paths: identities.to_vec(),
+        in_dirs: vec![out.to_path_buf()],
+        out_path: out.with_extension("bin"),
+    };
+    scratch
+        .session(Deps::default())
+        .restore(&restore, &mut Vec::new())
+        .expect("restore");
+    fs::read(&restore.out_path).expect("read")
+}
+
+// The Go-written hybrid bundle splits as in Go. With no -recipient, the set
+// is encrypted to the recorded hybrid recipient, and the bundle restores it.
+// With an X25519 -recipient, the warning of a disjoint set comes first, and
+// the X25519 identity restores the set with the pin of the bundle.
 #[test]
-fn test_split_hybrid_bundle_with_an_x25519_recipient_is_not_built_yet() {
+fn test_split_with_the_go_hybrid_bundle() {
     let scratch = Scratch::new();
-    let mut options = with_recipients(scratch.options("out"), &[&scratch.recipient()]);
-    options.identity_path = fixture("v2-hybrid/bundle.txt");
-    let (result, _) = scratch.split(&options, Deps::default());
+    scratch.input(&[7; 5000]);
+    let bundle = fixture("v2-hybrid/bundle.txt");
+    let mut options = scratch.options("recorded");
+    options.identity_path.clone_from(&bundle);
+    let (result, status) = scratch.split(&options, Deps::default());
+    result.expect("split to the recorded set");
+    assert!(status.starts_with("encrypted "), "{status}");
+    assert!(open_fields(&bundle, &options.out_dir).contains("version: 2"));
     assert_eq!(
-        result.expect_err("hybrid").to_string(),
-        "hybrid keys are not built yet"
+        restored(&scratch, std::slice::from_ref(&bundle), &options.out_dir),
+        [7; 5000]
     );
-    assert!(!options.out_dir.exists(), "-out was made");
+
+    let mut options = with_recipients(scratch.options("x25519"), &[&scratch.recipient()]);
+    options.identity_path.clone_from(&bundle);
+    let (result, status) = scratch.split(&options, Deps::default());
+    result.expect("split to the -recipient set");
+    assert!(status.starts_with(std::str::from_utf8(DISJOINT_WARNING).expect("UTF-8")));
+    let identities = [scratch.dir.join("identity.txt"), bundle];
+    assert_eq!(restored(&scratch, &identities, &options.out_dir), [7; 5000]);
 }
 
 // TestSplitFRYK05 with a file identity: a valid -recipient set is the v2

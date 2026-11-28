@@ -6,8 +6,6 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use envelope_pipeline::Feature;
-
 use super::*;
 use crate::parser::parse;
 
@@ -226,14 +224,12 @@ fn test_bind_bad_recipient_is_a_usage_error() {
 #[test]
 fn test_bind_gives_the_other_pipeline_errors() {
     let got = record(&["-bundle", "b", "-replace-identity", "x"], || {
-        Some(envelope_pipeline::Error::NotBuilt(Feature::HybridKeys))
+        Some(envelope_pipeline::Error::NoLocalRecipient)
     });
     assert!(
         matches!(
             got.result,
-            Err(Error::Pipeline(envelope_pipeline::Error::NotBuilt(
-                Feature::HybridKeys
-            )))
+            Err(Error::Pipeline(envelope_pipeline::Error::NoLocalRecipient))
         ),
         "{:?}",
         got.result

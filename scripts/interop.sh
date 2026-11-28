@@ -9,6 +9,7 @@
 #        scripts/interop.sh v1 path/to/rust/envelope
 #        scripts/interop.sh multidir path/to/rust/envelope
 #        scripts/interop.sh v2 path/to/rust/envelope
+#        scripts/interop.sh hybrid path/to/rust/envelope
 #
 # The script builds the Go binary from this tree as envelope-go and prints
 # its version. The optional argument is the Rust binary. Without a stage,
@@ -23,10 +24,9 @@
 #      X25519 identity files of fixtures/malformed, and an existing
 #      keygen -out path. The exit codes and the stderr bytes are equal.
 #   4. Both binaries print the same recorded set of a Go-written bundle,
-#      and give the same stderr for a bundle with no pin and for a malformed
-#      plugin line. Both binaries give the same stderr for a bare hybrid
-#      identity file, valid or corrupt. The Rust binary gives "hybrid keys
-#      are not built yet" and exit 1 for a hybrid bundle.
+#      also of the hybrid bundle of fixtures/v2-hybrid, and give the same
+#      stderr for a bundle with no pin, for a malformed plugin line, for a
+#      bare hybrid identity and for a hybrid line with a bad checksum.
 #
 # The stage restore runs the demo of phase P2 and the memory test of
 # restore. Give it the release binary, because the memory test measures it:
@@ -115,6 +115,20 @@
 #      key id, a set that was split before the update still restores,
 #      -replace-identity keeps the header, and the new identity restores.
 #   4. A v1 set and a v2 set in two -in directories give the same stderr.
+# The stage hybrid runs the demo of phase P7 with hybrid keys. age-keygen
+# -pq of filippo.io/age makes the identities:
+#   1. The Rust binary binds a hybrid identity to its recipient, splits to
+#      the bundle and restores, and the Go binary restores the same set.
+#      The Rust binary restores fixtures/v2-hybrid with its Go-written
+#      bundle, and cmp compares the file with the Go restore.
+#   2. The matrix of the stage v1 for a bundle of two hybrid recipients: for
+#      each geometry, one binary splits and the other verifies and restores,
+#      with no loss and with min(k, n - k) data shards removed. Both
+#      binaries give the same split stderr and the same verify report.
+#   3. The bundle directions: each binary reads and updates a hybrid bundle
+#      of the other binary, and the paper identity restores a set of it.
+#   4. Both binaries give the same exit code and stderr for a mixed set, a
+#      malformed age1pq string and recipient of a bare hybrid identity.
 # The script prints recipients and error texts, never an identity line.
 # Each binary runs with stdin from /dev/null, so no run waits for input.
 #
@@ -138,7 +152,7 @@ absolute() {
 
 stage=
 case "${1:-}" in
-identity | restore | verify | age | v1 | multidir | v2)
+identity | restore | verify | age | v1 | multidir | v2 | hybrid)
 	stage=$1
 	shift
 	[ "$#" -eq 1 ] || usage "interop: the stage $stage needs the Rust binary"
@@ -191,6 +205,7 @@ stage_age=$repo/scripts/interop-age.sh
 stage_v1=$repo/scripts/interop-v1.sh
 stage_multidir=$repo/scripts/interop-multidir.sh
 stage_v2=$repo/scripts/interop-v2.sh
+stage_hybrid=$repo/scripts/interop-hybrid.sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/envelope-interop.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 chmod 700 "$work"
@@ -240,6 +255,11 @@ fi
 if [ "$stage" = v2 ]; then
 	# shellcheck source=scripts/interop-v2.sh
 	. "$stage_v2"
+	exit 0
+fi
+if [ "$stage" = hybrid ]; then
+	# shellcheck source=scripts/interop-hybrid.sh
+	. "$stage_hybrid"
 	exit 0
 fi
 
@@ -292,31 +312,20 @@ for fixture in identity-empty/id.txt identity-comment-only/id.txt \
 	same recipient -identity "$repo/fixtures/malformed/$fixture"
 done
 
-# not_built runs "recipient -identity $1" with the Rust binary. A feature
-# of a later phase gives the stderr line $2, exit 1 and an empty stdout. The
-# Go binary already has the feature, so its output is not compared.
-not_built() {
-	local rc=0
-	"$rust" recipient -identity "$1" </dev/null >rust.out 2>rust.err || rc=$?
-	[ "$rc" = 1 ] || fail "exit $rc, not 1: recipient -identity $1"
-	printf '%s\n' "$2" | cmp -s - rust.err || fail "the stderr is not '$2': $1"
-	[ ! -s rust.out ] || fail "stdout is not empty: $1"
-	printf 'recipient -identity %s: rust exit 1, %s\n' "$1" "$2"
-}
-
 # The recorded set of a Go-written bundle: the same stdout, exit 0 and an
-# empty stderr with each binary.
-bundle="$repo/fixtures/v2-plugin-and-native/bundle.txt"
-"$rust" recipient -identity "$bundle" </dev/null >rust.out 2>rust.err || fail "rust recipient failed: $bundle"
-"$go_bin" recipient -identity "$bundle" </dev/null >go.out 2>go.err || fail "go recipient failed: $bundle"
-[ ! -s rust.err ] && [ ! -s go.err ] || fail "recipient printed on stderr: $bundle"
-cmp -s rust.out go.out || fail "the recorded sets differ: $bundle"
-printf 'recipient -identity %s: both binaries print %s\n' "$bundle" "$(tr '\n' ' ' <rust.out)"
+# empty stderr with each binary. The hybrid recipient is long, so the
+# script prints its number of characters.
+for bundle in "$repo/fixtures/v2-plugin-and-native/bundle.txt" "$repo/fixtures/v2-hybrid/bundle.txt"; do
+	"$rust" recipient -identity "$bundle" </dev/null >rust.out 2>rust.err || fail "rust recipient failed: $bundle"
+	"$go_bin" recipient -identity "$bundle" </dev/null >go.out 2>go.err || fail "go recipient failed: $bundle"
+	[ ! -s rust.err ] && [ ! -s go.err ] || fail "recipient printed on stderr: $bundle"
+	cmp -s rust.out go.out || fail "the recorded sets differ: $bundle"
+	printf 'recipient -identity %s: both binaries print the same %s bytes\n' "$bundle" "$(wc -c <rust.out | tr -d ' ')"
+done
 
 printf '# envelope-bundle: v1\n%s\n' "$line" >bundle-native.txt
 same recipient -identity bundle-native.txt
 same recipient -identity "$repo/fixtures/malformed/identity-plugin-malformed/id.txt"
-not_built "$repo/fixtures/v2-hybrid/bundle.txt" 'hybrid keys are not built yet'
 same recipient -identity "$repo/fixtures/v2-hybrid/pq.identity.txt"
 same recipient -identity "$repo/fixtures/malformed/identity-hybrid-corrupt/pq.identity.txt"
 same keygen -out rust-id.txt

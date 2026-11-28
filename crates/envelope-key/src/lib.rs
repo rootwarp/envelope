@@ -1,8 +1,9 @@
 //! Identities, recipients, bundles, the identity set and the MAC keys of Envelope.
 //!
-//! The Go source is `internal/key`. At this stage the crate has the file
-//! identity of Phase 1 of the Go history, the identity bundle format v1, and
-//! the identity set that opens a v1 manifest and a v2 manifest.
+//! The Go source is `internal/key`. The crate has the file identity of
+//! Phase 1 of the Go history, the hybrid identity and recipient, the
+//! identity bundle format v1, and the identity set that opens a v1 manifest
+//! and a v2 manifest.
 //!
 //! - [`create`] makes a new identity file with the durability sequence of the
 //!   Go binary: `O_EXCL` with mode 0600, write, sync, close, chmod 0600 and a
@@ -16,12 +17,11 @@
 //!   [`RecipientSet::encrypt_bytes`] encrypts the manifest body.
 //! - [`parse_recipients`] trims the recipient strings, removes the
 //!   duplicates and finds the class of each string from its bech32
-//!   human-readable part. It parses X25519 recipients. It refuses a plugin
-//!   recipient with [`BadRecipient::Plugin`], because this build has no
-//!   plugin support. It keeps a hybrid recipient in the set, as Go does.
-//!   [`RecipientSet::check_labels`] and each encrypt of the set refuse a
-//!   mixed set with [`Error::IncompatibleRecipients`], and a set of hybrid
-//!   recipients with [`Error::HybridKeys`]. It starts no process.
+//!   human-readable part. It parses X25519 and hybrid recipients. It refuses
+//!   a plugin recipient with [`BadRecipient::Plugin`], because this build
+//!   has no plugin support. [`RecipientSet::check_labels`] and each encrypt
+//!   of the set refuse a mixed set of hybrid and X25519 recipients with
+//!   [`Error::IncompatibleRecipients`], as age does. It starts no process.
 //! - [`new_bundle`] makes an identity bundle of format v1 (ADR-0013): a new
 //!   seed from `getrandom`, its public MAC key id, and the pin, that is the
 //!   seed wrapped to the recipients. [`Bundle::parse`] and
@@ -35,7 +35,10 @@
 //!   native identities first, then the plugin identities, each group in
 //!   path order. A bundle gives its identity lines and its pin. A line with
 //!   the prefix `AGE-PLUGIN-` gives a [`Kind::Plugin`] identity that holds
-//!   the plugin name only. [`Set::decrypt_bytes`] and [`Set::decrypt_to`]
+//!   the plugin name only. A line with the prefix `AGE-SECRET-KEY-PQ-1`
+//!   gives a native hybrid identity with no X25519 scalar: its v1 MAC key is
+//!   [`Error::NoScalar`], so it needs the pin of a bundle (ADR-0013).
+//!   [`Set::decrypt_bytes`] and [`Set::decrypt_to`]
 //!   call `envelope_age::decrypt` one time for each native identity (AD-3,
 //!   ADR-0015), and join the errors, so one identity cannot hide the
 //!   diagnosis of another (AD-7). The attempt of a plugin identity fails
@@ -79,7 +82,7 @@ mod set;
 pub use bundle::{Bundle, new_bundle};
 pub use error::{BadRecipient, Error};
 pub use identity::{Identity, Kind, create, load};
-pub use identity_file::{IDENTITY_FILE_MAX_BYTES, IdentityFile, LineKind, is_bundle};
+pub use identity_file::{IDENTITY_FILE_MAX_BYTES, IdentityFile, is_bundle};
 pub use mac::{MAC_KEY_ID_LEN, MAC_KEY_LEN, MacKey};
 pub use recipients::{RecipientSet, new_recipient_set, parse_recipients};
 pub use set::{ManifestKeys, Set};

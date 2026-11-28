@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::*;
 use crate::deps::Deps;
 use crate::tests::kit::{Copied, TempDir, sha256_hex};
-use crate::{Cancel, Feature, RestoreOptions, Session};
+use crate::{Cancel, RestoreOptions, Session};
 
 /// The ten geometry fixtures.
 const GEOMETRIES: [(usize, usize); 10] = [
@@ -582,28 +582,50 @@ fn test_verify_with_no_directory_gives_the_go_text() {
     assert!(matches!(error, Error::NoInDirectory), "{error:?}");
 }
 
-// A hybrid bundle gives the text of the later phase, after the manifest is
-// read.
+// The Go-written hybrid set of fixtures/v2-hybrid: its bundle verifies it
+// healthy. The hybrid identity unwraps the pin, and opens the manifest and
+// the payload. With two parity shards removed, the set is degraded.
 #[test]
-fn test_verify_with_a_hybrid_bundle_is_not_built_yet() {
-    let set = Copied::new("geometry/3-5");
-    let mut bundle = options(&set);
-    bundle.identity_paths = vec![crate::tests::kit::fixture("v2-hybrid/bundle.txt")];
-    let error = plain()
-        .verify(&bundle, &mut Vec::new())
-        .expect_err("a bundle");
-    assert!(
-        matches!(error, Error::NotBuilt(Feature::HybridKeys)),
-        "{error:?}"
+fn test_verify_the_go_v2_hybrid_set_with_its_bundle() {
+    use ShardState::Missing;
+    let dir = TempDir::new();
+    let shards = dir.join("shards");
+    fs::create_dir(&shards).expect("create the shard directory");
+    let fixture = crate::tests::kit::fixture("v2-hybrid");
+    for name in [
+        "manifest.age",
+        "shard-00",
+        "shard-01",
+        "shard-02",
+        "shard-03",
+        "shard-04",
+    ] {
+        fs::copy(fixture.join(name), shards.join(name)).expect("copy");
+    }
+    let options = VerifyOptions {
+        identity_paths: vec![fixture.join("bundle.txt")],
+        in_dirs: vec![shards.clone()],
+    };
+    let ok = PayloadCheck::Ok {
+        plaintext_len: 3000,
+    };
+    let outcome = plain().verify(&options, &mut Vec::new()).expect("a report");
+    assert_report(
+        &outcome,
+        (3, 5),
+        5,
+        &states(5, &[]),
+        ok,
+        VerifyResult::Healthy,
     );
-    assert_eq!(error.to_string(), "hybrid keys are not built yet");
+    assert!(outcome.error.is_none(), "{:?}", outcome.error);
 
-    // The manifest is read first.
-    fs::remove_file(set.shards().join("manifest.age")).expect("remove");
-    let error = plain()
-        .verify(&bundle, &mut Vec::new())
-        .expect_err("no manifest");
-    assert!(matches!(error, Error::NoManifest(_)), "{error:?}");
+    for name in ["shard-03", "shard-04"] {
+        fs::remove_file(shards.join(name)).expect("remove");
+    }
+    let outcome = plain().verify(&options, &mut Vec::new()).expect("a report");
+    let degraded = states(5, &[(3, Missing), (4, Missing)]);
+    assert_report(&outcome, (3, 5), 3, &degraded, ok, VerifyResult::Degraded);
 }
 
 // TestVerifyCancelled: a token set before the run gives no report, and no

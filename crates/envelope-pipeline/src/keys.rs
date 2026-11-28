@@ -8,31 +8,29 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use envelope_key::{Identity, IdentityFile, LineKind, ManifestKeys, Set};
+use envelope_key::{Identity, IdentityFile, ManifestKeys, Set};
 use envelope_manifest::{MAC_SOURCE_SCALAR, MacKeySource, Opener, VERSION};
 
 use crate::Cancel;
-use crate::error::{Error, Feature};
+use crate::error::Error;
 
 /// Reads each identity file of `paths`, in path order, and makes the set.
 /// Go `LoadSet`.
 ///
 /// Each file is read and parsed before the next path is opened, as Go
 /// `LoadSet` does, so a later open failure cannot replace an earlier
-/// failure. A bundle gives its identity lines and its pin, and a plugin line
-/// gives a plugin identity that cannot decrypt (FR-RS-11). A hybrid line
-/// gives [`Error::NotBuilt`] before the parse.
+/// failure. A bundle gives its identity lines and its pin, a hybrid line
+/// gives a native identity with no scalar, and a plugin line gives a plugin
+/// identity that cannot decrypt (FR-RS-11).
 ///
 /// # Errors
 ///
-/// - The errors of [`IdentityFile::read`] and of the parse, with the Go
-///   texts. No error holds a part of an identity line.
-/// - [`Error::NotBuilt`] with [`Feature::HybridKeys`].
+/// The errors of [`IdentityFile::read`] and of the parse, with the Go texts.
+/// No error holds a part of an identity line.
 pub(crate) fn load_set(paths: &[PathBuf], cancel: &Cancel) -> Result<Set, Error> {
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
         let file = IdentityFile::read(path)?;
-        refuse_hybrid(&file)?;
         // The parse of this file comes before the read of the next path. A
         // file with no identity is not an error here: only the full set
         // must hold one. The set parses the files again, and the identities
@@ -44,16 +42,6 @@ pub(crate) fn load_set(paths: &[PathBuf], cancel: &Cancel) -> Result<Set, Error>
         files.push(file);
     }
     Ok(Set::from_files(&files, Arc::clone(cancel.flag()))?)
-}
-
-/// Gives [`Error::NotBuilt`] with [`Feature::HybridKeys`] for a file with a
-/// hybrid identity line, also in a bundle. Hybrid keys come in a later
-/// phase.
-pub(crate) fn refuse_hybrid(file: &IdentityFile) -> Result<(), Error> {
-    if file.line_kinds().contains(&LineKind::Hybrid) {
-        return Err(Error::NotBuilt(Feature::HybridKeys));
-    }
-    Ok(())
 }
 
 /// The path in the text of a wrong identity: the source of the first

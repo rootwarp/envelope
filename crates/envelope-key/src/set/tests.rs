@@ -16,6 +16,7 @@ use envelope_manifest::{MacKeySource, Opener};
 
 use super::*;
 
+mod hybrid;
 mod pin;
 
 /// The opener and the key source of `envelope_manifest::open` for one view.

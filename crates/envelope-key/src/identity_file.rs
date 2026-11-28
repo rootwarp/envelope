@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use envelope_age::x25519;
+use envelope_age::{hybrid, x25519};
 use envelope_filetxn::OsError;
 use zeroize::Zeroizing;
 
@@ -45,7 +45,7 @@ pub(crate) const PLUGIN_PREFIX: &str = "AGE-PLUGIN-";
 /// The kind of key that one line of an identity file names, from the prefix
 /// of the line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LineKind {
+pub(crate) enum LineKind {
     /// The line starts with the prefix of an X25519 identity.
     X25519,
     /// The line starts with `AGE-SECRET-KEY-PQ-`: a hybrid identity.
@@ -118,17 +118,6 @@ impl IdentityFile {
         is_bundle(&self.data)
     }
 
-    /// Gives the kind of each line that is not empty and not a comment, in
-    /// file order, with the line rules of [`IdentityFile::single`]. The scan
-    /// stops at a line of 64 KiB or more.
-    pub fn line_kinds(&self) -> Vec<LineKind> {
-        Lines::new(&self.data)
-            .map_while(|line| line)
-            .filter(|line| !line.is_empty() && line[0] != b'#')
-            .map(line_kind)
-            .collect()
-    }
-
     /// Parses the bytes as exactly one X25519 identity, as Go `Single` does.
     ///
     /// The rules are those of `ParseIdentities` of the Go library. A line
@@ -140,11 +129,12 @@ impl IdentityFile {
     ///
     /// - [`Error::NotSingleIdentity`] for a file with no identity line or with
     ///   more than one identity.
-    /// - [`Error::InvalidIdentity`] for a line that is not an X25519 identity,
-    ///   and for a long line after an identity line. The error holds no part of
-    ///   the line.
+    /// - [`Error::NotX25519`] for one hybrid identity.
+    /// - [`Error::InvalidIdentity`] for a line that is not an X25519 or a
+    ///   hybrid identity, and for a long line after an identity line. The
+    ///   error holds no part of the line.
     pub fn single(&self) -> Result<Identity, Error> {
-        let mut found: Option<SingleLine> = None;
+        let mut found: Option<Identity> = None;
         let mut count = 0usize;
         for line in Lines::new(&self.data) {
             let Some(line) = line else {
@@ -159,88 +149,18 @@ impl IdentityFile {
             if line.is_empty() || line[0] == b'#' {
                 continue;
             }
-            let identity = if is_hybrid_identity(line) {
-                SingleLine::Hybrid
-            } else {
-                SingleLine::X25519(parse_line(line)?)
-            };
+            let identity = parse_native_line(line)?;
             count += 1;
             if found.is_none() {
                 found = Some(identity);
             }
         }
         match (found, count) {
-            (Some(SingleLine::X25519(identity)), 1) => Ok(Identity::from_x25519(identity)),
-            (Some(SingleLine::Hybrid), 1) => Err(Error::NotX25519),
+            (Some(identity), 1) if identity.has_scalar() => Ok(identity),
+            (Some(_), 1) => Err(Error::NotX25519),
             _ => Err(Error::NotSingleIdentity),
         }
     }
-
-    /// Gives the result of the Go set loader for a file that is not a bundle
-    /// and that holds a line of [`LineKind::Hybrid`] before the scan stops.
-    /// Go `parseIdentityData`. `None` for each other file.
-    ///
-    /// The file loads if each line that is not empty and not a comment,
-    /// after its trailing `\r` bytes are removed, is an X25519, a hybrid or a
-    /// plugin identity. The set of this phase cannot hold a hybrid identity.
-    /// The callers use this function to give the Go result for such a file
-    /// with no set.
-    ///
-    /// # Errors
-    ///
-    /// - [`Error::LineTooLong`] for a line of 64 KiB or more.
-    /// - [`Error::InvalidIdentity`] for a line that Go does not parse. The
-    ///   error holds no part of the line.
-    pub fn bare_hybrid(&self) -> Option<Result<(), Error>> {
-        if self.is_bundle() || !self.line_kinds().contains(&LineKind::Hybrid) {
-            return None;
-        }
-        if Lines::new(&self.data).any(|line| line.is_none()) {
-            return Some(Err(Error::LineTooLong));
-        }
-        for line in Lines::new(&self.data).flatten() {
-            let line = trim_end_cr(line);
-            if line.is_empty() || line[0] == b'#' || is_hybrid_identity(line) {
-                continue;
-            }
-            if let Err(error) = identity_of_line(line) {
-                return Some(Err(error));
-            }
-        }
-        Some(Ok(()))
-    }
-}
-
-/// One identity line of [`IdentityFile::single`].
-enum SingleLine {
-    /// An X25519 identity.
-    X25519(Box<x25519::Identity>),
-    /// A hybrid identity. This phase checks its string form only.
-    Hybrid,
-}
-
-/// The number of characters after the separator of a hybrid identity line:
-/// 52 characters of 5 bits for the 32 bytes of the seed, and 6 characters
-/// of checksum.
-const HYBRID_DATA_CHARS: usize = 58;
-
-/// Tells if `line` is a hybrid identity that `ParseIdentities` of
-/// `filippo.io/age` v1.3.1 parses: the line starts with
-/// `AGE-SECRET-KEY-PQ-1`, it is a bech32 string with that human-readable part
-/// and a correct checksum, and its data is a seed of 32 bytes. Each seed of
-/// 32 bytes is a valid key. The check makes no copy of the line.
-pub(crate) fn is_hybrid_identity(line: &[u8]) -> bool {
-    let Ok(line) = str::from_utf8(line) else {
-        return false;
-    };
-    let Some(data) = line
-        .strip_prefix(HYBRID_HRP)
-        .and_then(|rest| rest.strip_prefix('1'))
-    else {
-        return false;
-    };
-    data.chars().count() == HYBRID_DATA_CHARS
-        && envelope_age::decode_hrp(line).is_ok_and(|hrp| hrp == HYBRID_HRP)
 }
 
 impl IdentityFile {
@@ -253,18 +173,16 @@ impl IdentityFile {
     /// must be an identity. A file with only comments gives no identity and
     /// no error. Each identity records the path of the file.
     ///
-    /// At this stage the function parses X25519 lines only. The caller
-    /// refuses a bundle, a hybrid line and a plugin line before this call,
-    /// with the error for a feature that is not built yet. This function
-    /// refuses each of them with [`Error::InvalidIdentity`], so that such a
-    /// file never loads as a different set.
+    /// The function parses X25519 and hybrid lines. It refuses a bundle and
+    /// a plugin line with [`Error::InvalidIdentity`], so that such a file
+    /// never loads as a different set.
     ///
     /// # Errors
     ///
     /// - [`Error::LineTooLong`] for a line of 64 KiB or more, in each place
     ///   of the file, as the Go pre-scan gives it before the parse.
-    /// - [`Error::InvalidIdentity`] for a line that is not an X25519
-    ///   identity. The error holds no part of the line.
+    /// - [`Error::InvalidIdentity`] for a line that is not an X25519 or a
+    ///   hybrid identity. The error holds no part of the line.
     pub fn natives(&self) -> Result<Vec<Identity>, Error> {
         if Lines::new(&self.data).any(|line| line.is_none()) {
             return Err(Error::LineTooLong);
@@ -278,8 +196,7 @@ impl IdentityFile {
             if line.is_empty() || line[0] == b'#' {
                 continue;
             }
-            let identity = Identity::from_x25519(parse_line(line)?);
-            identities.push(identity.with_source(&self.path));
+            identities.push(parse_native_line(line)?.with_source(&self.path));
         }
         Ok(identities)
     }
@@ -353,14 +270,14 @@ impl IdentityFile {
     /// Parses each identity of a file that is not a bundle, for an identity
     /// set. This is Go `parseIdentityData`: a line with the prefix
     /// `AGE-PLUGIN-` is a plugin identity, and each other line goes to the
-    /// X25519 parser. No process starts.
+    /// parser of `ParseIdentities` of age. No process starts.
     ///
     /// # Errors
     ///
     /// - [`Error::LineTooLong`] for a line of 64 KiB or more, in each place
     ///   of the file.
-    /// - [`Error::InvalidIdentity`] for a line that is not a plugin identity
-    ///   and not an X25519 identity. The error holds no part of the line.
+    /// - [`Error::InvalidIdentity`] for a line that is not a plugin, an
+    ///   X25519 or a hybrid identity. The error holds no part of the line.
     pub(crate) fn file_identities(&self) -> Result<FileIdentities, Error> {
         if Lines::new(&self.data).any(|line| line.is_none()) {
             return Err(Error::LineTooLong);
@@ -370,14 +287,26 @@ impl IdentityFile {
 }
 
 /// Parses one identity line that is not empty and not a comment: a plugin
-/// identity for the prefix `AGE-PLUGIN-`, else an X25519 identity. Each
+/// identity for the prefix `AGE-PLUGIN-`, else a native identity. Each
 /// failure is [`Error::InvalidIdentity`], with no part of the line.
 pub(crate) fn identity_of_line(line: &[u8]) -> Result<Identity, Error> {
     if line.starts_with(PLUGIN_PREFIX.as_bytes()) {
         let line = std::str::from_utf8(line).map_err(|_| Error::InvalidIdentity)?;
         return Ok(Identity::plugin(plugin_name(line)?));
     }
-    Ok(Identity::from_x25519(parse_line(line)?))
+    parse_native_line(line)
+}
+
+/// Parses one native identity line, as `parseIdentity` of `filippo.io/age`
+/// v1.3.1 does: a line that starts with the X25519 prefix and the separator
+/// `1` is an X25519 identity, and a line that starts with
+/// `AGE-SECRET-KEY-PQ-1` is a hybrid identity. Each other line, and each failure of a parser, is
+/// [`Error::InvalidIdentity`], with no part of the line.
+pub(crate) fn parse_native_line(line: &[u8]) -> Result<Identity, Error> {
+    match line_kind(line) {
+        LineKind::Hybrid => parse_hybrid_line(line).map(Identity::from_hybrid),
+        _ => parse_line(line).map(Identity::from_x25519),
+    }
 }
 
 /// Gives the plugin name of a plugin identity line, as Go
@@ -468,7 +397,24 @@ fn trim_start_space(line: &[u8]) -> &[u8] {
     &line[at..]
 }
 
-/// Parses one identity line into a box, so that a later move of the
+/// Parses one hybrid identity line into a box, so that a later move of the
+/// identity does not copy the key. The line starts with
+/// `AGE-SECRET-KEY-PQ-1`. Each failure is [`Error::InvalidIdentity`], because
+/// the text of the parser of `envelope-age` is not an Envelope text.
+pub(crate) fn parse_hybrid_line(line: &[u8]) -> Result<Box<hybrid::Identity>, Error> {
+    let line = std::str::from_utf8(line).map_err(|_| Error::InvalidIdentity)?;
+    if !line
+        .strip_prefix(HYBRID_HRP)
+        .is_some_and(|rest| rest.starts_with('1'))
+    {
+        return Err(Error::InvalidIdentity);
+    }
+    line.parse::<hybrid::Identity>()
+        .map(Box::new)
+        .map_err(|_| Error::InvalidIdentity)
+}
+
+/// Parses one X25519 identity line into a box, so that a later move of the
 /// identity does not copy the scalar. Each failure is
 /// [`Error::InvalidIdentity`], because the text of the parser of
 /// `envelope-age` is not an Envelope text.
@@ -781,63 +727,6 @@ mod tests {
         }
     }
 
-    // A bare file that holds a hybrid line: the result of the Go loader.
-    // Each line is an X25519, a hybrid or a plugin identity, after the
-    // trailing \r bytes are removed. A line that Go does not parse gives
-    // ErrInvalidIdentity, and a long line gives the scanner error. A bundle,
-    // and a file with no hybrid line, give None. The messages are labels,
-    // never the bytes of a file.
-    #[test]
-    fn test_bare_hybrid_is_the_result_of_the_go_loader() {
-        let pq = hybrid_line(7);
-        let x = x25519_line();
-        assert!(matches!(
-            file(&go_hybrid_file()).bare_hybrid(),
-            Some(Ok(()))
-        ));
-        for (name, data) in [
-            ("one", format!("{pq}\n")),
-            ("x25519 and hybrid", format!("{x}\n{pq}\n")),
-            ("carriage returns", format!("{pq}\r\r\n")),
-            ("two hybrid", format!("# c\n\n{pq}\n{}\n", hybrid_line(8))),
-        ] {
-            let got = file(data.as_bytes()).bare_hybrid();
-            assert!(matches!(got, Some(Ok(()))), "{name}: {got:?}");
-        }
-        let mut corrupt = pq.clone();
-        corrupt.pop();
-        corrupt.push(if pq.ends_with('Q') { 'P' } else { 'Q' });
-        for (name, data) in [
-            ("checksum", format!("{corrupt}\n")),
-            ("garbage", format!("{pq}\ngarbage\n")),
-            ("plugin", format!("{pq}\nAGE-PLUGIN-X-1Q\n")),
-            ("short", "AGE-SECRET-KEY-PQ-1Q\n".to_owned()),
-        ] {
-            let got = file(data.as_bytes()).bare_hybrid();
-            assert!(
-                matches!(got, Some(Err(Error::InvalidIdentity))),
-                "{name}: {got:?}"
-            );
-        }
-        let mut long = format!("{pq}\n").into_bytes();
-        long.extend_from_slice(&vec![b'x'; MAX_LINE]);
-        let got = file(&long).bare_hybrid();
-        assert!(
-            matches!(got, Some(Err(Error::LineTooLong))),
-            "long: {got:?}"
-        );
-        for (name, data) in [
-            ("x25519", format!("{x}\n").into_bytes()),
-            ("comment", b"# only a comment\n".to_vec()),
-            (
-                "bundle",
-                format!("# envelope-bundle: v1\n{pq}\n").into_bytes(),
-            ),
-        ] {
-            assert!(file(&data).bare_hybrid().is_none(), "{name}");
-        }
-    }
-
     // Go isBundle: the first line that is not blank, after TrimSpace.
     #[test]
     fn test_is_bundle_reads_the_first_line_that_is_not_blank() {
@@ -865,25 +754,19 @@ mod tests {
     }
 
     #[test]
-    fn test_line_kinds_classify_each_key_line() {
+    fn test_line_kind_classifies_each_key_line() {
         // The X25519 prefix is made at run time (check-rust-discipline.sh R2).
-        let data = format!(
-            "# AGE-PLUGIN-X\n\nAGE-SECRET-KEY-PQ-1Q\r\nAGE-PLUGIN-X-1Q\n{X25519_HRP}1Q\n garbage\n{X25519_HRP}X\n"
-        );
-        assert_eq!(
-            file(data.as_bytes()).line_kinds(),
-            [
-                LineKind::Hybrid,
-                LineKind::Plugin,
-                LineKind::X25519,
-                LineKind::Other,
-                LineKind::Other,
-            ]
-        );
-        let mut long = b"AGE-PLUGIN-X-1Q\n".to_vec();
-        long.extend_from_slice(&vec![b'x'; MAX_LINE]);
-        long.extend_from_slice(b"\nAGE-SECRET-KEY-PQ-1Q\n");
-        assert_eq!(file(&long).line_kinds(), [LineKind::Plugin]);
+        let x25519 = format!("{X25519_HRP}1Q");
+        let x25519_other = format!("{X25519_HRP}X");
+        for (line, want) in [
+            ("AGE-SECRET-KEY-PQ-1Q", LineKind::Hybrid),
+            ("AGE-PLUGIN-X-1Q", LineKind::Plugin),
+            (x25519.as_str(), LineKind::X25519),
+            (" garbage", LineKind::Other),
+            (x25519_other.as_str(), LineKind::Other),
+        ] {
+            assert_eq!(line_kind(line.as_bytes()), want, "{line}");
+        }
     }
 
     // Go IdentityFile.Lines: each line that is not empty and not a comment,

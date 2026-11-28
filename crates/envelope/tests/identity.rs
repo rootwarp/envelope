@@ -425,7 +425,7 @@ fn test_error_keeps_the_bytes_of_the_path() {
 
 /// Asserts that `recipient` of `path` fails with exactly `want`, prints
 /// nothing on stdout, and does not change the file.
-fn assert_recipient_not_built(path: &Path, want: &str) {
+fn assert_recipient_fails(path: &Path, want: &str) {
     let before = fs::read(path).expect("read");
     let out = recipient(path);
     assert_no_leak(text(path), &out, &before);
@@ -436,16 +436,22 @@ fn assert_recipient_not_built(path: &Path, want: &str) {
     );
 }
 
-// A hybrid bundle of a later phase gives "hybrid keys are not built yet"
-// and exit code 1 (architecture section 17). The Go binary prints the
-// recorded set of the hybrid bundle, so the Rust binary must not print one
-// line of its own. A bare hybrid identity gives the Go text of Single, and
-// a malformed plugin line gives the Go text.
+// Go `Recipient` with hybrid keys: the hybrid bundle prints its recorded
+// set, a bare hybrid identity gives the error of Go `Single`, and a hybrid
+// line that age does not parse is ErrInvalidIdentity. A malformed plugin
+// line gives the Go text. The Go binary gives each result.
 #[test]
-fn test_recipient_features_that_are_not_built_yet() {
+fn test_recipient_of_hybrid_keys_gives_the_go_results() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let bundle = fixtures.join("v2-hybrid/bundle.txt");
+    let before = fs::read(&bundle).expect("read");
+    let out = recipient(&bundle);
+    assert_no_leak("hybrid bundle", &out, &before);
+    assert_eq!(out.code, EXIT_OK, "{out:?}");
+    let recorded = fs::read(fixtures.join("v2-hybrid/pq.recipient.txt")).expect("read");
+    assert_eq!(out.stdout, recorded);
+    assert!(out.stderr.is_empty(), "{out:?}");
     for (file, want) in [
-        ("v2-hybrid/bundle.txt", "hybrid keys are not built yet"),
         (
             "v2-hybrid/pq.identity.txt",
             "identity is not an X25519 identity",
@@ -458,11 +464,11 @@ fn test_recipient_features_that_are_not_built_yet() {
             "malformed/identity-hybrid-corrupt/pq.identity.txt",
             "identity file is invalid",
         ),
+        (
+            "malformed/identity-plugin-malformed/id.txt",
+            "identity file is invalid",
+        ),
     ] {
-        assert_recipient_not_built(&fixtures.join(file), want);
+        assert_recipient_fails(&fixtures.join(file), want);
     }
-    assert_recipient_not_built(
-        &fixtures.join("malformed/identity-plugin-malformed/id.txt"),
-        "identity file is invalid",
-    );
 }

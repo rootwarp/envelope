@@ -4,11 +4,8 @@
 //! The steps (architecture section 9.2):
 //!
 //! 1. Check `(k, n)`. Read the identity file one time, and build the set.
-//!    A bare file with a hybrid line gives the error of the Go load, or it
-//!    has no set in this phase: it is then the v2 path with no pin. A bundle
-//!    with a hybrid line gives the text of a feature that is not built yet,
-//!    but a mixed `-recipient` set is refused as in Go if the bundle loads
-//!    in Go.
+//!    A hybrid identity is native with no scalar, so a bare file of hybrid
+//!    identities is the v2 path with no pin, as in Go.
 //! 2. Decide v1 or v2 from one boolean: v1 if and only if the identity is a
 //!    bare file identity and there is no `-recipient` (I-9).
 //! 3. Resolve the recipient set: for v1 the recipient of the identity, for
@@ -17,11 +14,10 @@
 //!    touched. A `-recipient` set that shares no string with the recorded
 //!    set gives a warning on the status writer.
 //! 4. Check that `-out` is absent or empty. Then the label rule of age
-//!    refuses a mixed set, and a set of hybrid recipients. Go refuses a
-//!    mixed set at the encrypt, after it makes `-out` and opens `-in`. The
-//!    port makes no file: it gives the Go error of these two steps if a
-//!    check with no change finds it, and then the label error. Make `-out`
-//!    with mode 0700.
+//!    refuses a mixed set. Go refuses a mixed set at the encrypt, after it
+//!    makes `-out` and opens `-in`. The port makes no file: it gives the Go
+//!    error of these two steps if a check with no change finds it, and then
+//!    the label error. Make `-out` with mode 0700.
 //! 5. Seal the header. Size the ciphertext buffer one time to `k · stripe`
 //!    from the header length and the size of the input file.
 //! 6. Encrypt the input into the buffer. Check the token. Pad with zeros.
@@ -62,7 +58,6 @@ use envelope_key::{BadRecipient, IdentityFile, MacKey, RecipientSet, Set};
 use envelope_manifest::{Fields, MAC_SOURCE_PIN, MAC_SOURCE_SCALAR, Sealer, VERSION, VERSION_PIN};
 
 use crate::error::Error;
-use crate::keys::refuse_hybrid;
 use crate::{Cancel, Session};
 
 /// The mode of `-out`.
@@ -141,11 +136,11 @@ pub struct SplitReport {
 
 /// The keys of one split: the recipient set, the set of the identity file,
 /// and the v1 MAC key. A v2 split has no MAC key here: step 7 gets it from
-/// the pin. A bare file of a hybrid identity has no set in this phase, and
-/// no pin: step 7 gives `ErrNoPin`, as in Go.
+/// the pin. A bare file of a hybrid identity has no pin: step 7 gives
+/// `ErrNoPin`, as in Go.
 struct SplitKeys {
     recipients: RecipientSet,
-    set: Option<Set>,
+    set: Set,
     v1_mac_key: Option<MacKey>,
 }
 
@@ -207,7 +202,7 @@ pub(crate) fn split(
         at_ciphertext(&buffer);
     }
     // Step 7: after the payload encryption, before the first shard write.
-    let mac_key = match manifest_key(keys.v1_mac_key, keys.set.as_ref()) {
+    let mac_key = match manifest_key(keys.v1_mac_key, &keys.set) {
         Ok(key) => key,
         Err(error) => {
             // The split made no file yet, so the abort removes nothing.
@@ -275,13 +270,6 @@ fn split_keys(
     status: &mut dyn Write,
 ) -> Result<SplitKeys, Error> {
     let file = read_identity(session, &options.identity_path)?;
-    if let Some(load) = file.bare_hybrid() {
-        load?;
-        return bare_hybrid_keys(&file, &options.recipients);
-    }
-    if let Err(error) = refuse_hybrid(&file) {
-        return hybrid_bundle_keys(&file, &options.recipients, status, error);
-    }
     let cancel = Arc::clone(session.cancel().flag());
     let set = Set::from_files(std::slice::from_ref(&file), cancel)?;
     let v1 = set.bare_file_identity() && options.recipients.is_empty();
@@ -297,73 +285,8 @@ fn split_keys(
     warn_disjoint(&options.recipients, set.recorded_recipients(), status);
     Ok(SplitKeys {
         recipients,
-        set: Some(set),
+        set,
         v1_mac_key,
-    })
-}
-
-/// The keys of a bare file of a hybrid identity that Go parses. Go loads the
-/// identity with no scalar, so the split is v2 and Go `Single` gives its
-/// error with no `-recipient`. With a `-recipient` set, the split runs to
-/// step 7 and gives `ErrNoPin`, because the file has no pin. The set of this
-/// phase cannot hold a hybrid identity, so the split has no set.
-///
-/// # Errors
-///
-/// - The error of [`IdentityFile::single`] with no `-recipient`: one hybrid
-///   identity gives [`envelope_key::Error::NotX25519`].
-/// - The errors of [`envelope_key::parse_recipients`] for the `-recipient`
-///   set.
-fn bare_hybrid_keys(file: &IdentityFile, recipients: &[OsString]) -> Result<SplitKeys, Error> {
-    if recipients.is_empty() {
-        return Err(file
-            .single()
-            .err()
-            .map_or(Error::Key(envelope_key::Error::NoPin), Error::Key));
-    }
-    Ok(SplitKeys {
-        recipients: envelope_key::parse_recipients(recipients)?,
-        set: None,
-        v1_mac_key: None,
-    })
-}
-
-/// The keys of a bundle with a hybrid line, for a `-recipient` set with a
-/// hybrid recipient. Go loads the bundle if each field and each line is
-/// valid. Go then parses the strings, writes the disjoint warning, and
-/// refuses a mixed set at the encrypt. The keys have no set: the label
-/// check of the caller refuses the set before the pin step, with the text of
-/// the mixed set or of the hybrid keys.
-///
-/// # Errors
-///
-/// - `not_built` for a bundle that Go does not load, for no `-recipient`,
-///   and for a `-recipient` set of X25519 recipients only. Each one needs
-///   the hybrid identity of a later phase.
-/// - The errors of [`envelope_key::parse_recipients`] for the `-recipient`
-///   set of a bundle that Go loads.
-fn hybrid_bundle_keys(
-    file: &IdentityFile,
-    recipients: &[OsString],
-    status: &mut dyn Write,
-    not_built: Error,
-) -> Result<SplitKeys, Error> {
-    let Some(Ok(recorded)) = file.hybrid_bundle_recipients() else {
-        return Err(not_built);
-    };
-    if recipients.is_empty() {
-        return Err(not_built);
-    }
-    let set = envelope_key::parse_recipients(recipients)?;
-    // A set that the label check passes needs the pin of the hybrid bundle.
-    if set.check_labels().is_ok() {
-        return Err(not_built);
-    }
-    warn_disjoint(recipients, &recorded, status);
-    Ok(SplitKeys {
-        recipients: set,
-        set: None,
-        v1_mac_key: None,
     })
 }
 
@@ -446,7 +369,7 @@ fn warn_disjoint(chosen: &[OsString], recorded: &[String], status: &mut dyn Writ
 /// For v2: [`Error::Key`] with [`envelope_key::Error::PinCorrupt`],
 /// [`envelope_key::Error::NoPin`] or [`envelope_key::Error::AmbiguousPin`],
 /// and [`Error::Pin`] for each other error of the unwrap. Go `pinErr`.
-fn manifest_key(v1_mac_key: Option<MacKey>, set: Option<&Set>) -> Result<ManifestKey, Error> {
+fn manifest_key(v1_mac_key: Option<MacKey>, set: &Set) -> Result<ManifestKey, Error> {
     if let Some(key) = v1_mac_key {
         return Ok(ManifestKey {
             key,
@@ -455,8 +378,6 @@ fn manifest_key(v1_mac_key: Option<MacKey>, set: Option<&Set>) -> Result<Manifes
             mac_key_id: Vec::new(),
         });
     }
-    // A file with no set has no pin: Go `KeyFor(2, 1)` gives ErrNoPin.
-    let set = set.ok_or(Error::Key(envelope_key::Error::NoPin))?;
     let key = set
         .key_for(VERSION_PIN, MAC_SOURCE_PIN)
         .map_err(pin_error)?;

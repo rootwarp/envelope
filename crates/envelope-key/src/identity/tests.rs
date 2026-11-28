@@ -547,3 +547,53 @@ fn test_create_default_sync_is_the_production_sync() {
     create(&path).expect("create");
     assert_eq!(mode(&path), 0o600);
 }
+
+/// The hybrid identity of the Go-written file of `fixtures/v2-hybrid`, and
+/// the recipient that `age-keygen -y` printed for it.
+fn go_hybrid_identity() -> (Identity, String) {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/v2-hybrid");
+    let data = fs::read_to_string(fixtures.join("pq.identity.txt")).expect("read the identity");
+    let line = data
+        .lines()
+        .find(|line| !line.starts_with('#'))
+        .expect("the identity line");
+    let identity = Identity::from_hybrid(Box::new(line.parse().expect("the line parses")));
+    let recipient = fs::read_to_string(fixtures.join("pq.recipient.txt")).expect("read");
+    (identity, recipient.trim_end().to_owned())
+}
+
+// Go `RecipientString` and `nativeRecipientString`: a hybrid identity gives
+// its `age1pq1` recipient. It is native, and it has no scalar: Go
+// `ManifestMACKey` gives ErrNoScalar and never derives a key from zeros.
+#[test]
+fn test_hybrid_identity_is_native_with_a_recipient_and_no_scalar() {
+    let (identity, want) = go_hybrid_identity();
+    assert_eq!(identity.recipient_string().ok(), Some(want));
+    assert_eq!(identity.kind(), Kind::Native);
+    assert_eq!(identity.plugin_name(), None);
+    assert!(!identity.has_scalar());
+    assert!(identity.age().is_some(), "a hybrid identity decrypts");
+    let error = identity.manifest_mac_key().expect_err("no scalar");
+    assert!(matches!(error, Error::NoScalar), "{error:?}");
+    // A v1 split encrypts to an X25519 recipient only.
+    let error = identity.x25519_recipient().expect_err("not X25519");
+    assert!(matches!(error, Error::NoNativeRecipient), "{error:?}");
+    assert_eq!(format!("{identity:?}"), "Identity { .. }");
+}
+
+// The hybrid key is in a box from its parse, as the X25519 key: a move of
+// the identity copies only the pointer.
+#[test]
+fn test_a_move_of_a_hybrid_identity_does_not_move_the_key() {
+    let (identity, _) = go_hybrid_identity();
+    assert!(
+        size_of::<Identity>() < size_of::<envelope_age::hybrid::Identity>(),
+        "the identity holds the hybrid key inline"
+    );
+    let before = identity.key_address();
+    let mut moved = Vec::new();
+    for identity in [Identity::generate().expect("generate"), identity] {
+        moved.push(identity);
+    }
+    assert_eq!(moved[1].key_address(), before);
+}

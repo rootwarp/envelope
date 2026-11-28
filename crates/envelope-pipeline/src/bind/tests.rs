@@ -239,8 +239,8 @@ fn test_bind_create_bad_recipient() {
 }
 
 // The identity lines of each -identity file, in path order. No path, and a
-// file with no identity line, give ErrInvalidIdentity. A hybrid line gives
-// the text of the later phase.
+// file with no identity line, give ErrInvalidIdentity. A hybrid line is an
+// identity line.
 #[test]
 fn test_bind_create_reads_the_identity_lines_in_path_order() {
     let dir = TempDir::new();
@@ -253,11 +253,11 @@ fn test_bind_create_reads_the_identity_lines_in_path_order() {
 
     let comment = dir.join("comment.txt");
     fs::write(&comment, b"# only a comment\n\n").expect("write");
-    let hybrid = crate::tests::kit::fixture("v2-hybrid/pq.identity.txt");
+    let corrupt = crate::tests::kit::fixture("malformed/identity-hybrid-corrupt/pq.identity.txt");
     for (paths, want) in [
         (vec![], "identity file is invalid"),
         (vec![a.clone(), comment], "identity file is invalid"),
-        (vec![hybrid], "hybrid keys are not built yet"),
+        (vec![corrupt], "identity file is invalid"),
     ] {
         let other = dir.join("other.txt");
         let error = run(create(&paths, &[&rec], &other)).expect_err("refused");
@@ -300,46 +300,141 @@ fn test_bind_line_that_is_not_utf8_is_refused_at_the_bundle_check() {
     assert_eq!(fs::read(&out).expect("read"), before);
 }
 
-// Hybrid keys come in a later phase: a hybrid identity line, a hybrid
-// recipient and a hybrid bundle give the text of the feature in each mode,
-// and no file changes (known-differences.md). A hybrid recipient added to a
-// bundle of X25519 recipients is a mixed set: it gives the Go text of the
-// label error, also with no file change.
+// Each mode of bind with hybrid keys gives the Go result. A hybrid
+// identity line and a hybrid recipient make a bundle, and -replace-identity
+// takes a hybrid line. A set of a hybrid recipient and an X25519 recipient
+// gives the Go text of the label error in -add-recipient, and the bundle
+// does not change. The Go binary gives each result.
 #[test]
-fn test_bind_hybrid_keys_are_not_built_yet() {
+fn test_bind_modes_with_hybrid_keys() {
     let dir = TempDir::new();
     let (a, rec_a) = native(&dir, "a.txt");
     let fixture = crate::tests::kit::fixture;
     let pq = fixture("v2-hybrid/pq.identity.txt");
-    let pq_rec = fs::read_to_string(fixture("v2-hybrid/pq.recipient.txt")).expect("read");
-    let pq_rec = pq_rec.trim_end();
+    let pq_rec = hybrid_recipient();
     let bundle = dir.join("bundle.txt");
     bind_create(std::slice::from_ref(&a), &[&rec_a], &bundle);
     let hybrid_bundle = dir.join("hybrid.txt");
     fs::copy(fixture("v2-hybrid/bundle.txt"), &hybrid_bundle).expect("copy");
-    let out = dir.join("out.txt");
     let before = [
         fs::read(&bundle).expect("read"),
         fs::read(&hybrid_bundle).expect("read"),
     ];
-    let hybrid = "hybrid keys are not built yet";
-    for (mode, want) in [
-        (create(std::slice::from_ref(&pq), &[&rec_a], &out), hybrid),
-        (create(std::slice::from_ref(&a), &[pq_rec], &out), hybrid),
-        (add(&bundle, &[pq_rec]), MIXED),
-        (replace(&bundle, std::slice::from_ref(&pq)), hybrid),
-        (add(&hybrid_bundle, &[&rec_a]), hybrid),
-        (replace(&hybrid_bundle, std::slice::from_ref(&a)), hybrid),
-    ] {
-        let error = run(mode.clone()).expect_err("hybrid");
-        assert_eq!(error.to_string(), want, "{mode:?}");
-        assert!(!out.exists(), "{mode:?}");
+    for mode in [add(&bundle, &[&pq_rec]), add(&hybrid_bundle, &[&rec_a])] {
+        let error = run(mode.clone()).expect_err("a mixed set");
+        assert_eq!(error.to_string(), MIXED, "{mode:?}");
     }
     let after = [
         fs::read(&bundle).expect("read"),
         fs::read(&hybrid_bundle).expect("read"),
     ];
     assert!(after == before, "a bundle changed");
+
+    let created = [
+        (
+            create(std::slice::from_ref(&pq), &[&rec_a], &dir.join("1.txt")),
+            &rec_a,
+        ),
+        (
+            create(std::slice::from_ref(&a), &[&pq_rec], &dir.join("2.txt")),
+            &pq_rec,
+        ),
+        (
+            create(std::slice::from_ref(&pq), &[&pq_rec], &dir.join("3.txt")),
+            &pq_rec,
+        ),
+    ];
+    for (mode, recipient) in created {
+        let report = run(mode.clone()).expect("create");
+        assert_eq!(
+            report.recipients,
+            std::slice::from_ref(recipient),
+            "{mode:?}"
+        );
+    }
+    let key_id = *read_bundle(&bundle).mac_key_id();
+    run(replace(&bundle, std::slice::from_ref(&pq))).expect("a hybrid line");
+    assert_eq!(lines_of(&bundle), lines_of(&pq));
+    assert_eq!(read_bundle(&bundle).mac_key_id(), &key_id);
+    run(add(&hybrid_bundle, &[&pq_rec])).expect("the recorded hybrid recipient");
+    run(replace(&hybrid_bundle, std::slice::from_ref(&a))).expect("an X25519 line");
+    assert_eq!(lines_of(&hybrid_bundle), lines_of(&a));
+}
+
+// The acceptance criterion: bind with one hybrid recipient and its identity,
+// then split, verify and restore with the bundle. The manifest is v2, and
+// the hybrid identity of the bundle unwraps the pin.
+#[test]
+fn test_bind_hybrid_then_split_verify_and_restore() {
+    let dir = TempDir::new();
+    let pq = crate::tests::kit::fixture("v2-hybrid/pq.identity.txt");
+    let bundle = dir.join("bundle.txt");
+    let made = run(create(
+        std::slice::from_ref(&pq),
+        &[&hybrid_recipient()],
+        &bundle,
+    ));
+    assert!(made.is_ok(), "bind: {made:?}");
+    let payload = b"a payload to a hybrid recipient".repeat(100);
+    let (input, shards) = split_to(&bundle, &payload, &dir, "shards");
+    let outcome = session()
+        .verify(
+            &crate::VerifyOptions {
+                identity_paths: vec![bundle.clone()],
+                in_dirs: vec![shards.clone()],
+            },
+            &mut Vec::new(),
+        )
+        .expect("a report");
+    assert_eq!(outcome.report.result, crate::VerifyResult::Healthy);
+    assert!(outcome.error.is_none(), "{:?}", outcome.error);
+    let out = dir.join("out.bin");
+    let restored = restore(std::slice::from_ref(&bundle), &shards, &out);
+    assert!(restored.is_ok(), "restore: {restored:?}");
+    assert_eq!(
+        fs::read(&out).expect("read"),
+        fs::read(input).expect("read")
+    );
+    // The bare hybrid identity has no scalar and no pin. Go probes the v1
+    // key before it reads the manifest, and gives ErrNoScalar.
+    let error = restore(&[pq], &shards, &dir.join("bare.bin")).expect_err("no pin");
+    assert_eq!(error.to_string(), "identity has no X25519 scalar");
+}
+
+// The acceptance criterion: a bundle of two hybrid recipients. The split to
+// the bundle restores with the bundle, and with a copy of the bundle that
+// holds the other hybrid identity.
+#[test]
+fn test_bind_two_hybrid_recipients_restore_with_each_identity() {
+    let dir = TempDir::new();
+    let fixture = crate::tests::kit::fixture;
+    let pq = fixture("v2-hybrid/pq.identity.txt");
+    let other = fixture("age/keys/pq.identity.txt");
+    let other_rec = fs::read_to_string(&other)
+        .expect("read")
+        .lines()
+        .find_map(|line| line.strip_prefix("# public key: ").map(str::to_owned))
+        .expect("the public key comment");
+    let bundle = dir.join("two.txt");
+    bind_create(
+        std::slice::from_ref(&pq),
+        &[&hybrid_recipient(), &other_rec],
+        &bundle,
+    );
+    let copy = dir.join("two-other.txt");
+    fs::copy(&bundle, &copy).expect("copy");
+    run(replace(&copy, std::slice::from_ref(&other))).expect("replace");
+    let payload = b"two hybrid recipients".repeat(50);
+    let (input, shards) = split_to(&bundle, &payload, &dir, "shards");
+    for (n, identity) in [bundle, copy].into_iter().enumerate() {
+        let out = dir.join(&format!("out-{n}.bin"));
+        let restored = restore(&[identity], &shards, &out);
+        assert!(restored.is_ok(), "{n}: {restored:?}");
+        assert_eq!(
+            fs::read(&out).expect("read"),
+            fs::read(&input).expect("read")
+        );
+    }
 }
 
 // TestBindInteractions "create 0" and "replace-identity 0", with no plugin

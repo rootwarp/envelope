@@ -1,4 +1,4 @@
-//! The identity load of `restore`: the hybrid guard first, the order of the
+//! The identity load of `restore`: the hybrid identities, the order of the
 //! files, the v1 probe, and the bridge to `envelope-manifest`.
 
 use std::fs;
@@ -26,32 +26,32 @@ fn line(dir: &TempDir, set: &str) -> String {
     text.trim_end().to_owned()
 }
 
-fn assert_not_built(result: Result<Set, Error>, want: Feature) {
-    match result {
-        Err(Error::NotBuilt(feature)) => assert_eq!(feature, want),
-        other => panic!("not {want:?}: {other:?}"),
-    }
-}
-
-// A hybrid line gives its not-built text, and never "identity file is
-// invalid", also for a malformed line and for a hybrid line in a bundle.
+// A hybrid line loads as a native identity with no scalar, also in a
+// bundle and after an X25519 line. A malformed hybrid line gives the Go
+// text "identity file is invalid".
 #[test]
-fn test_hybrid_keys_are_not_built_yet() {
+fn test_hybrid_identities_load() {
     let dir = TempDir::new();
     let native = line(&dir, "geometry/3-5");
-    for relative in [
-        "v2-hybrid/bundle.txt",
-        "v2-hybrid/pq.identity.txt",
-        "malformed/identity-hybrid-corrupt/pq.identity.txt",
-    ] {
-        assert_not_built(
-            load_set(&[fixture(relative)], &no_cancel()),
-            Feature::HybridKeys,
-        );
+    let bundle = load_set(&[fixture("v2-hybrid/bundle.txt")], &no_cancel()).expect("the bundle");
+    assert!(bundle.has_pin());
+    let bare = load_set(&[fixture("v2-hybrid/pq.identity.txt")], &no_cancel()).expect("bare");
+    assert!(!bare.has_pin());
+    for set in [&bundle, &bare] {
+        let [identity] = set.identities() else {
+            panic!("one identity");
+        };
+        assert_eq!(identity.kind(), envelope_key::Kind::Native);
+        assert!(!identity.has_scalar());
     }
     let hybrid = fs::read_to_string(fixture("v2-hybrid/pq.identity.txt")).expect("read");
     let mixed = file(&dir, "mixed.txt", format!("{native}\n{hybrid}").as_bytes());
-    assert_not_built(load_set(&[mixed], &no_cancel()), Feature::HybridKeys);
+    let set = load_set(&[mixed], &no_cancel()).expect("two natives");
+    let scalars: Vec<bool> = set.identities().iter().map(Identity::has_scalar).collect();
+    assert_eq!(scalars, [true, false]);
+    let corrupt = fixture("malformed/identity-hybrid-corrupt/pq.identity.txt");
+    let error = load_set(&[corrupt], &no_cancel()).expect_err("invalid");
+    assert_eq!(error.to_string(), "identity file is invalid");
 }
 
 // A bundle and a plugin line load (FR-RS-11): the bundle gives its pin and

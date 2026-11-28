@@ -589,6 +589,11 @@ and `bind` refuse a mixed set with this text and exit code 1:
 incompatible recipients: can't mix post-quantum and classic recipients, or the file would be vulnerable to quantum computers
 ```
 
+age wraps the file key for each recipient in list order, and compares the
+labels after each wrap. Thus a wrap that fails before the first mismatch
+comes first, for example `failed to wrap key for recipient #1: crypto/ecdh:
+bad X25519 remote ECDH input: low order point` for a low-order key.
+
 The refusal is not a usage error, and the usage line is not printed. A
 string that is not a recipient is a usage error, and it comes first. A set
 of two or more hybrid recipients is not a mixed set.
@@ -866,23 +871,12 @@ of the run, for example a paper identity, can decrypt the file and unwrap
 the pin of a bundle. If no identity decrypts, the error has one line for
 each identity that the set tried.
 
-Hybrid keys are not built yet. A hybrid identity line, also in a bundle,
-gives `hybrid keys are not built yet` and exit code 1, and no file changes.
-A set of hybrid recipients gives the same text. The Rust binary applies the
-rules of [Hybrid recipients](#hybrid-recipients) with the Go texts and exit
-codes:
-
-- A mixed `-recipient` or `-add-recipient` set gives the text of the mixed
-  set. A hybrid bundle that the Go binary loads, for example
-  `fixtures/v2-hybrid/bundle.txt`, gives this text on `split` before the
-  text of the hybrid keys.
-- `bind -bundle <hybrid bundle> -add-recipient <X25519 recipient>` gives
-  `hybrid keys are not built yet` until the Rust binary has hybrid keys. The
-  Go binary gives the text of the mixed set.
-- A bare hybrid identity file on `split` and on `recipient` gives the Go
-  texts.
-- An `age1pq` string whose key is not 1216 bytes is not a recipient, as in
-  the Go binary.
+The Rust binary has the hybrid keys of the Go binary. It reads an
+`AGE-SECRET-KEY-PQ-1…` identity line, also in a bundle, as a native identity
+with no X25519 scalar. It encrypts to an `age1pq1…` recipient, and it reads
+the sets of the Go binary that use hybrid keys. Each binary restores a
+hybrid set of the other. The rules of [Hybrid recipients](#hybrid-recipients)
+apply with the Go texts and exit codes.
 
 The Go binary makes `-out` before it refuses a mixed set on `split`, and
 leaves the empty directory. The Rust binary refuses the set before it makes

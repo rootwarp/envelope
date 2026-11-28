@@ -756,80 +756,31 @@ fn test_restore_from_a_directory_with_a_comma_or_a_space() {
     }
 }
 
-/// The malformed fixtures that the Rust binary does not restore yet: each
-/// one holds a hybrid identity line. The malformed bundles of the Go binary
-/// are hybrid bundles. A later phase builds hybrid keys. Until then, the
-/// binary refuses each case with the text of the feature that is not built
-/// yet, before it parses the line.
-const MALFORMED_LATER: [(&str, &str); 2] = [
-    ("bundle-", "hybrid keys are not built yet"),
-    ("identity-hybrid-", "hybrid keys are not built yet"),
-];
+/// The number of malformed restore cases: the v1 sets, the file
+/// identities, the hybrid identities, the malformed plugin identity and the
+/// malformed bundles of hybrid keys.
+const MALFORMED_CASES: usize = 29;
 
-/// The number of malformed restore cases that the Rust binary has: the v1
-/// sets, the file identities and the malformed plugin identity.
-const MALFORMED_CASES: usize = 20;
-
-/// The number of malformed cases of a later phase.
-const MALFORMED_LATER_CASES: usize = 9;
-
-/// The text of the later feature of the malformed case `name`, if any.
-fn later_feature(name: &str) -> Option<&'static str> {
-    MALFORMED_LATER
-        .iter()
-        .find(|(prefix, _)| name.starts_with(prefix))
-        .map(|(_, text)| *text)
-}
-
-// Each malformed fixture of a v1 set and a file identity: the exit code and
-// the stderr that the Go binary recorded, byte for byte, and no output.
+// Each malformed fixture: the exit code and the stderr that the Go binary
+// recorded, byte for byte, and no output. That includes each hybrid
+// identity and each malformed bundle of hybrid keys.
 #[test]
 fn test_restore_the_malformed_fixtures() {
     let mut cases: Vec<PathBuf> = fs::read_dir(fixtures().join("malformed"))
         .expect("read fixtures/malformed")
         .map(|entry| entry.expect("read an entry").path())
         .filter(|path| path.is_dir())
-        .filter(|path| later_feature(&case_name(path)).is_none())
         .collect();
     cases.sort();
     assert_eq!(cases.len(), MALFORMED_CASES, "{cases:?}");
     for case in cases {
-        run_malformed_case(&case, None);
+        run_malformed_case(&case);
     }
 }
 
-/// The name of the case directory `path`.
-fn case_name(path: &Path) -> String {
-    path.file_name()
-        .and_then(OsStr::to_str)
-        .expect("UTF-8")
-        .to_owned()
-}
-
-// The malformed fixtures with a hybrid identity line, also each malformed
-// bundle: the Rust binary does not have hybrid keys yet. It gives the text
-// of the feature, exit code 1, and no output. The exit code is the code of
-// the Go binary for each case.
-#[test]
-fn test_restore_the_malformed_fixtures_of_later_features() {
-    let mut cases: Vec<PathBuf> = fs::read_dir(fixtures().join("malformed"))
-        .expect("read fixtures/malformed")
-        .map(|entry| entry.expect("read an entry").path())
-        .filter(|path| path.is_dir())
-        .filter(|path| later_feature(&case_name(path)).is_some())
-        .collect();
-    cases.sort();
-    assert_eq!(cases.len(), MALFORMED_LATER_CASES, "{cases:?}");
-    for case in cases {
-        let text = later_feature(&case_name(&case)).expect("a later case");
-        run_malformed_case(&case, Some(text));
-    }
-}
-
-/// Runs the malformed case `case` from a copy. With `feature`, the stderr is
-/// that text. Without it, the stderr is the recorded stderr of the Go
-/// binary. The exit code is the recorded code.
-fn run_malformed_case(case: &Path, feature: Option<&str>) {
+/// Runs the malformed case `case` from a copy. The stderr is the recorded
+/// stderr of the Go binary, and the exit code is the recorded code.
+fn run_malformed_case(case: &Path) {
     {
         let name = case.display();
         let dir = ScratchDir::new("envelope-acceptance-malformed");
@@ -858,10 +809,7 @@ fn run_malformed_case(case: &Path, feature: Option<&str>) {
             .trim()
             .parse()
             .expect("the exit code is a number");
-        let stderr = match feature {
-            Some(text) => format!("{text}\n").into_bytes(),
-            None => fs::read(case.join("stderr")).expect("read stderr"),
-        };
+        let stderr = fs::read(case.join("stderr")).expect("read stderr");
 
         let out = envelope_in(dir.root(), &args);
         assert_eq!(out.status.code(), Some(code), "{name}: {out:?}");
@@ -1278,12 +1226,12 @@ fn test_verify_from_a_directory_with_a_comma_or_a_space() {
     }
 }
 
-// A hybrid key of a later phase gives the text of the feature, exit code 1
-// and no report, and no file changes. The Go binary has the feature, so
-// known-differences.md lists each row. A bundle with no pin and a malformed
-// plugin line give the Go texts.
+// A hybrid key and a v1 set: the Go-written hybrid bundle opens no stanza
+// of the manifest, and a bare hybrid identity has no scalar. A bundle with
+// no pin and a malformed plugin line also fail. Each one gives the Go text,
+// exit code 1 and no report, and no file changes.
 #[test]
-fn test_verify_of_later_features_is_not_built_yet() {
+fn test_verify_of_a_v1_set_with_hybrid_keys_gives_the_go_texts() {
     let set = ShardSet::copy(DEMO_SET);
     let data = fs::read_to_string(set.fixture.join("identity.bech32data")).expect("read");
     let bundle = set.root().join("bundle.txt");
@@ -1301,18 +1249,15 @@ fn test_verify_of_later_features_is_not_built_yet() {
     let hybrid = fixtures.join("v2-hybrid/pq.identity.txt");
     let plugin = fixtures.join("malformed/identity-plugin-malformed/id.txt");
     let shards = set.shards();
+    let no_match = format!("no identity matched the file: {}", hybrid_bundle.display());
     let cases: [(&[&Path], Vec<&Path>, &str); 4] = [
         (
             &[&bundle],
             vec![&shards],
             "identity bundle has an unknown or malformed field",
         ),
-        (
-            &[&hybrid_bundle],
-            vec![&shards],
-            "hybrid keys are not built yet",
-        ),
-        (&[&hybrid], vec![&shards], "hybrid keys are not built yet"),
+        (&[&hybrid_bundle], vec![&shards], &no_match),
+        (&[&hybrid], vec![&shards], "identity has no X25519 scalar"),
         (&[&plugin], vec![&shards], "identity file is invalid"),
     ];
     for (identities, dirs, text) in cases {
@@ -1853,11 +1798,11 @@ fn test_split_stderr_equals_the_go_stderr() {
     }
 }
 
-// A hybrid bundle of a later phase gives its text and exit code 1 before
-// -out is made. A bare hybrid identity, a bundle with no pin and a
-// malformed plugin line give the Go texts, also before -out is made.
+// A bare hybrid identity with no -recipient, a bundle with no pin and a
+// malformed plugin line give the Go texts and exit code 1 before -out is
+// made.
 #[test]
-fn test_split_features_of_a_later_phase_make_no_file() {
+fn test_split_refuses_a_bad_identity_file_before_out() {
     let dir = SplitDir::new(32);
     let line = fs::read_to_string(dir.root().join("id.txt")).expect("read");
     fs::write(
@@ -1870,10 +1815,6 @@ fn test_split_features_of_a_later_phase_make_no_file() {
         (
             dir.root().join("bundle.txt"),
             "identity bundle has an unknown or malformed field",
-        ),
-        (
-            fixtures.join("v2-hybrid/bundle.txt"),
-            "hybrid keys are not built yet",
         ),
         (
             fixtures.join("v2-hybrid/pq.identity.txt"),
@@ -3214,8 +3155,7 @@ fn test_plugin_recipient_string_is_refused() {
 //
 // The hybrid identities are the Go-written files of `fixtures/v2-hybrid` and
 // `fixtures/age/keys`: the Go binary has no hybrid keygen. Each expected
-// stream is the stream of the Go binary of this tree. The tests of the phase
-// have the mark `#[ignore = "P7"]` until the binary has hybrid keys.
+// stream is the stream of the Go binary of this tree.
 
 /// Runs the binary under test of this phase in `dir`.
 fn hybrid_run<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Output {
@@ -3332,7 +3272,6 @@ impl HybridDir {
 // same set. The binary restores the Go-written set of fixtures/v2-hybrid
 // with the Go-written bundle.
 #[test]
-#[ignore = "P7"]
 fn test_hybrid_keys_phase_demo() {
     let dir = HybridDir::new();
     let pq = pq_recipient();
@@ -3382,7 +3321,6 @@ fn test_hybrid_keys_phase_demo() {
 // it to the recorded digest, and verify reports a healthy set and changes no
 // file.
 #[test]
-#[ignore = "P7"]
 fn test_restore_and_verify_the_go_v2_hybrid_set() {
     let dir = HybridDir::new();
     let payload = Payload::of(&fixtures().join("v2-hybrid"));
@@ -3411,7 +3349,6 @@ fn test_restore_and_verify_the_go_v2_hybrid_set() {
 // recipient of the Go-written hybrid bundle prints the recorded hybrid
 // recipient on one line, and changes no file.
 #[test]
-#[ignore = "P7"]
 fn test_recipient_of_a_hybrid_bundle_prints_the_recorded_set() {
     let dir = HybridDir::new();
     let before = snapshot(dir.root());
@@ -3425,7 +3362,6 @@ fn test_recipient_of_a_hybrid_bundle_prints_the_recorded_set() {
 // restore and verify give "no identity matched", exit code 1, and change no
 // file.
 #[test]
-#[ignore = "P7"]
 fn test_restore_with_a_wrong_hybrid_identity() {
     let dir = HybridDir::new();
     let other = public_key_comment(&dir.path("other.txt"));
@@ -3450,7 +3386,6 @@ fn test_restore_with_a_wrong_hybrid_identity() {
 // and with a copy of the bundle that holds the other identity. The Go binary
 // restores the set with each bundle.
 #[test]
-#[ignore = "P7"]
 fn test_split_to_two_hybrid_recipients() {
     let dir = HybridDir::new();
     let (pq, other) = (pq_recipient(), public_key_comment(&dir.path("other.txt")));
@@ -3491,6 +3426,180 @@ fn test_split_to_two_hybrid_recipients() {
         dir.assert_restored(&out, 3000, &go_name);
         assert_same_file(&dir.path("secret.bin"), &dir.path(&go_name));
     }
+}
+
+/// The bech32 characters, in the order of their values.
+const BECH32_CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+
+/// The bech32 checksum of the values `values`.
+fn bech32_polymod(values: &[u8]) -> u32 {
+    const GENERATOR: [u32; 5] = [
+        0x3b6a_57b2,
+        0x2650_8e6d,
+        0x1ea1_19fa,
+        0x3d42_33dd,
+        0x2a14_62b3,
+    ];
+    let mut chk: u32 = 1;
+    for &v in values {
+        let top = chk >> 25;
+        chk = ((chk & 0x01ff_ffff) << 5) ^ u32::from(v);
+        for (i, g) in GENERATOR.iter().enumerate() {
+            if (top >> i) & 1 == 1 {
+                chk ^= g;
+            }
+        }
+    }
+    chk
+}
+
+/// The lowercase bech32 string of `data` with the human-readable part `hrp`,
+/// with no length limit.
+fn bech32_encode(hrp: &str, data: &[u8]) -> String {
+    let mut groups = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for &b in data {
+        acc = (acc << 8) | u32::from(b);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            groups.push(u8::try_from((acc >> bits) & 31).expect("5 bits"));
+        }
+    }
+    if bits > 0 {
+        groups.push(u8::try_from((acc << (5 - bits)) & 31).expect("5 bits"));
+    }
+    let mut values: Vec<u8> = hrp.bytes().map(|c| c >> 5).collect();
+    values.push(0);
+    values.extend(hrp.bytes().map(|c| c & 31));
+    values.extend(&groups);
+    values.extend([0; 6]);
+    let pm = bech32_polymod(&values) ^ 1;
+    groups.extend((0..6).map(|i| u8::try_from((pm >> (5 * (5 - i))) & 31).expect("5 bits")));
+    let mut s = format!("{hrp}1");
+    s.extend(
+        groups
+            .iter()
+            .map(|&g| char::from(BECH32_CHARSET[usize::from(g)])),
+    );
+    s
+}
+
+/// The data bytes of the lowercase bech32 string `s`, with no check of the
+/// checksum.
+fn bech32_data(s: &str) -> Vec<u8> {
+    let (_, data) = s.rsplit_once('1').expect("a separator");
+    let data = &data.as_bytes()[..data.len() - 6];
+    let (mut acc, mut bits, mut out) = (0u32, 0u32, Vec::new());
+    for &c in data {
+        let value = BECH32_CHARSET
+            .iter()
+            .position(|&x| x == c)
+            .expect("a bech32 character");
+        acc = (acc << 5) | u32::try_from(value).expect("5 bits");
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(u8::try_from((acc >> bits) & 0xff).expect("8 bits"));
+        }
+    }
+    out
+}
+
+/// The rows of a mixed set with a low-order key: an X25519 recipient of the
+/// point 0, and the hybrid recipient `pq` with the X25519 point 0. age
+/// parses each one and refuses it at the wrap. Go wraps in list order, so
+/// the wrap error comes before the label error, with the index of the
+/// recipient. Each row is in each order, on split, bind create and bind
+/// -add-recipient.
+fn low_order_rows(x25519: &str, pq: &str) -> Vec<(&'static str, Vec<String>)> {
+    let low_x25519 = bech32_encode("age", &[0; 32]);
+    let mut key = bech32_data(pq);
+    let at = key.len() - 32;
+    key[at..].fill(0);
+    let low_hybrid = bech32_encode("age1pq", &key);
+    let own = |args: &[&str]| args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+    let pairs: [(&'static str, &'static str, &str, &str); 4] = [
+        (
+            "split, x25519, low hybrid",
+            "bind, x25519, low hybrid",
+            x25519,
+            &low_hybrid,
+        ),
+        (
+            "split, low hybrid, x25519",
+            "bind, low hybrid, x25519",
+            &low_hybrid,
+            x25519,
+        ),
+        (
+            "split, low x25519, hybrid",
+            "bind, low x25519, hybrid",
+            &low_x25519,
+            pq,
+        ),
+        (
+            "split, hybrid, low x25519",
+            "bind, hybrid, low x25519",
+            pq,
+            &low_x25519,
+        ),
+    ];
+    let mut rows = Vec::new();
+    for (split, bind, first, second) in pairs {
+        rows.push((
+            split,
+            own(&[
+                "split",
+                "-identity",
+                "x.txt",
+                "-recipient",
+                first,
+                "-recipient",
+                second,
+                "-in",
+                "secret.bin",
+                "-out",
+                "shards",
+            ]),
+        ));
+        rows.push((
+            bind,
+            own(&[
+                "bind",
+                "-identity",
+                "x.txt",
+                "-recipient",
+                first,
+                "-recipient",
+                second,
+                "-out",
+                "new.txt",
+            ]),
+        ));
+    }
+    // The bundle records an X25519 recipient, or the hybrid recipient pq.
+    rows.push((
+        "add, low hybrid to an X25519 bundle",
+        own(&[
+            "bind",
+            "-bundle",
+            "x-bundle.txt",
+            "-add-recipient",
+            &low_hybrid,
+        ]),
+    ));
+    rows.push((
+        "add, low x25519 to the hybrid bundle",
+        own(&[
+            "bind",
+            "-bundle",
+            "go-pq-bundle.txt",
+            "-add-recipient",
+            &low_x25519,
+        ]),
+    ));
+    rows
 }
 
 // A mixed recipient set on split -recipient, bind -recipient and bind
@@ -3649,6 +3758,8 @@ fn test_mixed_recipient_set_gives_the_go_refusal() {
             owned(&["recipient", "-identity", "corrupt.txt"]),
         ),
     ];
+    let mut rows = rows;
+    rows.extend(low_order_rows(&x25519, &pq));
     for (name, args) in rows {
         let go = go_in(dir.root(), &args);
         assert_ne!(go.status.code(), Some(0), "{name}: Go {go:?}");

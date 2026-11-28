@@ -1,6 +1,7 @@
 //! The file identity: generate, create and load.
 //!
-//! The Go source is `internal/key/key.go`, the X25519 parts.
+//! The Go source is `internal/key/key.go`: the X25519 identity, and the
+//! hybrid identity with no scalar.
 
 use std::fmt;
 use std::fs::{self, File};
@@ -8,7 +9,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use envelope_age::{KeyError, x25519};
+use envelope_age::{KeyError, hybrid, x25519};
 use envelope_filetxn::{self as filetxn, OsError, Txn};
 use zeroize::Zeroizing;
 
@@ -22,7 +23,7 @@ pub(crate) const IDENTITY_MODE: u32 = 0o600;
 /// The kind of an identity. Go `Kind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// A native identity: X25519. It decrypts with no process.
+    /// A native identity: X25519 or hybrid. It decrypts with no process.
     Native,
     /// A plugin identity, from a line with the prefix `AGE-PLUGIN-`. This
     /// build has no plugin support, so the identity cannot decrypt
@@ -30,9 +31,10 @@ pub enum Kind {
     Plugin,
 }
 
-/// One identity of a file: a native X25519 identity or a plugin identity.
-/// The identity is a secret: it has no `Clone`, its `Debug` output shows no
-/// key byte and no part of the line, and its scalar is cleared on drop.
+/// One identity of a file: a native X25519 identity, a native hybrid
+/// identity or a plugin identity. The identity is a secret: it has no
+/// `Clone`, its `Debug` output shows no key byte and no part of the line,
+/// and its key is cleared on drop.
 ///
 /// ```compile_fail
 /// fn needs_clone<T: Clone>() {}
@@ -47,11 +49,14 @@ pub struct Identity {
 
 /// The key of an identity.
 ///
-/// The X25519 identity is in a box from its construction. Thus a move of an
-/// [`Identity`], for example when a `Vec` grows, copies only the pointer and
-/// leaves no copy of the scalar in freed memory.
+/// The X25519 and the hybrid identity are in a box from their construction.
+/// Thus a move of an [`Identity`], for example when a `Vec` grows, copies
+/// only the pointer and leaves no copy of the key in freed memory.
 enum Key {
     X25519(Box<x25519::Identity>),
+    /// A hybrid `mlkem768x25519` identity. It has no X25519 scalar, so it
+    /// has no v1 manifest MAC key. Go keeps it in `native`.
+    Hybrid(Box<hybrid::Identity>),
     /// A plugin identity. It holds the plugin name only: the data part of
     /// the line is not kept, because no plugin starts.
     Plugin {
@@ -74,6 +79,13 @@ impl Identity {
     pub(crate) fn from_x25519(x25519: Box<x25519::Identity>) -> Identity {
         Identity {
             key: Key::X25519(x25519),
+            source: None,
+        }
+    }
+
+    pub(crate) fn from_hybrid(hybrid: Box<hybrid::Identity>) -> Identity {
+        Identity {
+            key: Key::Hybrid(hybrid),
             source: None,
         }
     }
@@ -112,7 +124,7 @@ impl Identity {
     pub fn kind(&self) -> Kind {
         match &self.key {
             Key::Plugin { .. } => Kind::Plugin,
-            Key::X25519(_) => Kind::Native,
+            Key::X25519(_) | Key::Hybrid(_) => Kind::Native,
             #[cfg(test)]
             Key::Double(_) => Kind::Native,
         }
@@ -124,7 +136,7 @@ impl Identity {
     pub fn plugin_name(&self) -> Option<&str> {
         match &self.key {
             Key::Plugin { name } => Some(name),
-            Key::X25519(_) => None,
+            Key::X25519(_) | Key::Hybrid(_) => None,
             #[cfg(test)]
             Key::Double(_) => None,
         }
@@ -135,7 +147,7 @@ impl Identity {
     pub fn has_scalar(&self) -> bool {
         match &self.key {
             Key::X25519(_) => true,
-            Key::Plugin { .. } => false,
+            Key::Hybrid(_) | Key::Plugin { .. } => false,
             #[cfg(test)]
             Key::Double(_) => false,
         }
@@ -151,7 +163,7 @@ impl Identity {
     pub fn manifest_mac_key(&self) -> Result<MacKey, Error> {
         match &self.key {
             Key::X25519(x25519) => Ok(mac::derive_scalar_mac_key(x25519.scalar())),
-            Key::Plugin { .. } => Err(Error::NoScalar),
+            Key::Hybrid(_) | Key::Plugin { .. } => Err(Error::NoScalar),
             #[cfg(test)]
             Key::Double(_) => Err(Error::NoScalar),
         }
@@ -162,6 +174,7 @@ impl Identity {
     pub(crate) fn age(&self) -> Option<&dyn envelope_age::Identity> {
         match &self.key {
             Key::X25519(x25519) => Some(x25519.as_ref()),
+            Key::Hybrid(hybrid) => Some(hybrid.as_ref()),
             Key::Plugin { .. } => None,
             #[cfg(test)]
             Key::Double(double) => Some(double.as_ref()),
@@ -174,6 +187,7 @@ impl Identity {
     pub(crate) fn key_address(&self) -> usize {
         match &self.key {
             Key::X25519(x25519) => std::ptr::from_ref::<x25519::Identity>(x25519.as_ref()).addr(),
+            Key::Hybrid(hybrid) => std::ptr::from_ref::<hybrid::Identity>(hybrid.as_ref()).addr(),
             Key::Plugin { name } => name.as_ptr().addr(),
             Key::Double(double) => std::ptr::from_ref(double.as_ref()).cast::<u8>().addr(),
         }
@@ -188,23 +202,31 @@ impl Identity {
         Ok(Identity::from_x25519(generate_x25519()?))
     }
 
-    /// Gives the `age1` recipient string of the identity, as Go
-    /// `RecipientString` does.
+    /// Gives the recipient string of the identity, as Go `RecipientString`
+    /// does: `age1…` for an X25519 identity, and `age1pq1…` for a hybrid
+    /// identity.
     ///
     /// # Errors
     ///
-    /// An X25519 identity always has a recipient. Gives
+    /// An X25519 and a hybrid identity always have a recipient. Gives
     /// [`Error::NoLocalRecipient`] for a plugin identity, as in Go, and
     /// [`Error::NoNativeRecipient`] for a native identity with no recipient
     /// string.
     pub fn recipient_string(&self) -> Result<String, Error> {
-        Ok(self.x25519_recipient()?.to_string())
+        match &self.key {
+            Key::Hybrid(hybrid) => Ok(hybrid.to_recipient().to_string()),
+            _ => Ok(self.x25519_recipient()?.to_string()),
+        }
     }
 
-    /// Gives the X25519 recipient of the identity.
+    /// Gives the X25519 recipient of the identity, for the recipient set of
+    /// a v1 split. Go `NewRecipientSet` parses X25519 strings only, so a
+    /// hybrid identity gives [`Error::NoNativeRecipient`]. A v1 split never
+    /// has a hybrid identity, because the identity has no scalar.
     pub(crate) fn x25519_recipient(&self) -> Result<x25519::Recipient, Error> {
         match &self.key {
             Key::X25519(x25519) => Ok(x25519.to_recipient()),
+            Key::Hybrid(_) => Err(Error::NoNativeRecipient),
             Key::Plugin { .. } => Err(Error::NoLocalRecipient),
             #[cfg(test)]
             Key::Double(_) => Err(Error::NoNativeRecipient),

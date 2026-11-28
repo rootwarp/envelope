@@ -87,7 +87,8 @@ rust-deny:
 # a set in three directories, its verify equals fixtures/v1-multidir, and
 # both binaries give the same output for each layout of many directories.
 # The demo of phase P6: bundles of X25519 keys and manifest v2 in both
-# directions, and each binary reads and updates a bundle of the other.
+# directions, and each binary reads and updates a bundle of the other. The
+# demo of phase P7: bundles of hybrid keys in both directions.
 rust-interop:
 	cargo build -p envelope --locked
 	scripts/interop.sh identity target/debug/envelope
@@ -99,6 +100,7 @@ rust-interop:
 	scripts/interop.sh v1 target/release/envelope
 	scripts/interop.sh multidir target/release/envelope
 	scripts/interop.sh v2 target/release/envelope
+	scripts/interop.sh hybrid target/release/envelope
 
 fmt:
 	gofmt -w .

@@ -518,14 +518,18 @@ fn test_split_bad_recipient_is_a_usage_error() {
 // A valid -recipient set with a file identity makes the split v2 (I-9), as
 // in Go. The payload is encrypted, -out is made, and the pin is needed: a
 // file identity has none, so the split gives the Go ErrNoPin text, exit
-// code 1, and an empty -out with mode 0700. A hybrid recipient gives the
-// text of the hybrid phase and makes no file.
+// code 1, and an empty -out with mode 0700. A hybrid recipient is the same.
 #[test]
 fn test_split_valid_recipient_with_a_file_identity_gives_err_no_pin() {
     let dir = RecipientDir::new();
     let valid = dir.recipient();
     let other = "age1u9u7dcqgefh2vn8hjwnly22nhz9v3493wcrkn0dfphnnz4u8w4wqecvtaj";
+    let hybrid = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/v2-hybrid/pq.recipient.txt"),
+    )
+    .expect("read the hybrid recipient");
     for extra in [
+        vec!["-recipient", hybrid.trim_end()],
         vec!["-recipient", valid.as_str()],
         vec!["-recipient", other],
         vec![
@@ -551,13 +555,6 @@ fn test_split_valid_recipient_with_a_file_identity_gives_err_no_pin() {
         fs::remove_dir(&shards).expect("remove -out");
         dir.assert_unchanged(&name);
     }
-    let hybrid = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/v2-hybrid/pq.recipient.txt"),
-    )
-    .expect("read the hybrid recipient");
-    dir.split("id.txt", &["-recipient", hybrid.trim_end()])
-        .assert_failure("hybrid", "hybrid keys are not built yet");
-    dir.assert_unchanged("hybrid");
 }
 
 /// The Go text of a mixed recipient set: the label error of age v1.3.1.

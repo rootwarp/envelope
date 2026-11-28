@@ -65,10 +65,6 @@ pub enum Error {
     /// is the sentinel Go `ErrBadRecipient`. The text starts with `not an age
     /// recipient`.
     BadRecipient(BadRecipient),
-    /// An identity line or a recipient string is a hybrid key. Hybrid keys
-    /// come in a later phase of the port. A recipient set gives it at the
-    /// label check and at the encrypt, not at the parse.
-    HybridKeys,
     /// A recipient set holds a hybrid recipient and an X25519 recipient. age
     /// gives the hybrid recipient the label `postquantum`, and each
     /// recipient of a file must have the same labels. The text is the text
@@ -96,7 +92,8 @@ pub enum Error {
     /// unwrap, if there is one: the text is then `<sentinel>: <error>`, as Go
     /// `fmt.Errorf("%w: %w")` gives.
     PinCorrupt(Option<Box<Error>>),
-    /// An error of `envelope-crypt` for one identity, unchanged.
+    /// An error of `envelope-crypt` for one identity or for the encrypt of a
+    /// recipient set, unchanged.
     Crypt(envelope_crypt::Error),
     /// The copy of a payload failed. The value is the error of the reader or
     /// the writer, unchanged, as Go gives the error of `io.Copy`.
@@ -187,7 +184,6 @@ impl Error {
             Error::NoLocalRecipient => b"plugin identity has no local recipient string".to_vec(),
             Error::NoPluginSupport => NO_PLUGIN_SUPPORT.as_bytes().to_vec(),
             Error::BadRecipient(error) => error.render(),
-            Error::HybridKeys => b"hybrid keys are not built yet".to_vec(),
             Error::IncompatibleRecipients => INCOMPATIBLE_RECIPIENTS.as_bytes().to_vec(),
             Error::BundleVersion => b"identity bundle version is not supported".to_vec(),
             Error::BundleField => b"identity bundle has an unknown or malformed field".to_vec(),
@@ -329,7 +325,6 @@ mod tests {
                 "plugin identity cannot decrypt: this build has no plugin support \
                  (use envelope-legacy)",
             ),
-            (Error::HybridKeys, "hybrid keys are not built yet"),
             (
                 Error::IncompatibleRecipients,
                 "incompatible recipients: can't mix post-quantum and classic recipients, or the \

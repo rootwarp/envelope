@@ -69,8 +69,6 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use envelope_pipeline::Feature;
-
     use super::*;
     use crate::parser::parse;
 
@@ -207,14 +205,12 @@ mod tests {
                 stderr: &mut stderr,
                 cancel: &cancel,
             },
-            |_, _| Err(envelope_pipeline::Error::NotBuilt(Feature::HybridKeys)),
+            |_, _| Err(envelope_pipeline::Error::NoLocalRecipient),
         );
         assert!(
             matches!(
                 &result,
-                Err(Error::Pipeline(envelope_pipeline::Error::NotBuilt(
-                    Feature::HybridKeys
-                )))
+                Err(Error::Pipeline(envelope_pipeline::Error::NoLocalRecipient))
             ),
             "{result:?}"
         );

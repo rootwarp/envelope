@@ -150,16 +150,6 @@ fn test_error_texts_are_the_go_texts() {
     }
 }
 
-// A hybrid recipient string gives the error of envelope-key. Its text is the
-// text of the feature that is not built yet, as for a hybrid identity.
-#[test]
-fn test_hybrid_recipient_text_is_the_text_of_the_feature() {
-    assert_eq!(
-        Error::Key(envelope_key::Error::HybridKeys).render(),
-        Error::NotBuilt(Feature::HybridKeys).render()
-    );
-}
-
 // The texts of the errors of the bundle phase that are not Go errors, and
 // the Go texts of the pin prefix and of ErrNoLocalRecipient.
 #[test]
@@ -208,9 +198,8 @@ fn test_is_bad_recipient() {
         .is_bad_recipient()
     );
     for other in [
-        Error::Key(envelope_key::Error::HybridKeys),
+        Error::Key(envelope_key::Error::IncompatibleRecipients),
         Error::Key(envelope_key::Error::NoPin),
-        Error::NotBuilt(Feature::HybridKeys),
         Error::Canceled,
     ] {
         assert!(!other.is_bad_recipient(), "{other:?}");
