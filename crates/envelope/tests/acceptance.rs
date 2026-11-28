@@ -756,21 +756,22 @@ fn test_restore_from_a_directory_with_a_comma_or_a_space() {
     }
 }
 
-/// The malformed fixtures that this phase does not restore: bundles and
-/// manifest v2, hybrid identities and plugin identities. A later phase
-/// builds each of them. Until then, the binary refuses each case with the
-/// text of the feature that is not built yet, before it parses the line.
-const MALFORMED_LATER: [(&str, &str); 3] = [
-    ("bundle-", "restore with a bundle is not built yet"),
+/// The malformed fixtures that the Rust binary does not restore yet: each
+/// one holds a hybrid identity line. The malformed bundles of the Go binary
+/// are hybrid bundles. A later phase builds hybrid keys. Until then, the
+/// binary refuses each case with the text of the feature that is not built
+/// yet, before it parses the line.
+const MALFORMED_LATER: [(&str, &str); 2] = [
+    ("bundle-", "hybrid keys are not built yet"),
     ("identity-hybrid-", "hybrid keys are not built yet"),
-    ("identity-plugin-", "plugin identities are not built yet"),
 ];
 
-/// The number of malformed restore cases of this phase.
-const MALFORMED_CASES: usize = 19;
+/// The number of malformed restore cases that the Rust binary has: the v1
+/// sets, the file identities and the malformed plugin identity.
+const MALFORMED_CASES: usize = 20;
 
 /// The number of malformed cases of a later phase.
-const MALFORMED_LATER_CASES: usize = 10;
+const MALFORMED_LATER_CASES: usize = 9;
 
 /// The text of the later feature of the malformed case `name`, if any.
 fn later_feature(name: &str) -> Option<&'static str> {
@@ -805,8 +806,8 @@ fn case_name(path: &Path) -> String {
         .to_owned()
 }
 
-// The malformed fixtures of a bundle, a hybrid identity and a plugin
-// identity: the Rust binary does not have the feature yet. It gives the text
+// The malformed fixtures with a hybrid identity line, also each malformed
+// bundle: the Rust binary does not have hybrid keys yet. It gives the text
 // of the feature, exit code 1, and no output. The exit code is the code of
 // the Go binary for each case.
 #[test]
@@ -1277,10 +1278,10 @@ fn test_verify_from_a_directory_with_a_comma_or_a_space() {
     }
 }
 
-// A feature of a later phase: a bundle, a hybrid identity and a plugin
-// identity. The Rust binary gives the text of the
-// feature, exit code 1 and no report, and no file changes. The Go binary
-// has each feature, so known-differences.md lists each row.
+// A hybrid key of a later phase gives the text of the feature, exit code 1
+// and no report, and no file changes. The Go binary has the feature, so
+// known-differences.md lists each row. A bundle with no pin and a malformed
+// plugin line give the Go texts.
 #[test]
 fn test_verify_of_later_features_is_not_built_yet() {
     let set = ShardSet::copy(DEMO_SET);
@@ -1304,19 +1305,15 @@ fn test_verify_of_later_features_is_not_built_yet() {
         (
             &[&bundle],
             vec![&shards],
-            "verify with a bundle is not built yet",
+            "identity bundle has an unknown or malformed field",
         ),
         (
             &[&hybrid_bundle],
             vec![&shards],
-            "verify with a bundle is not built yet",
+            "hybrid keys are not built yet",
         ),
         (&[&hybrid], vec![&shards], "hybrid keys are not built yet"),
-        (
-            &[&plugin],
-            vec![&shards],
-            "plugin identities are not built yet",
-        ),
+        (&[&plugin], vec![&shards], "identity file is invalid"),
     ];
     for (identities, dirs, text) in cases {
         let before = snapshot(set.root());
@@ -1856,8 +1853,9 @@ fn test_split_stderr_equals_the_go_stderr() {
     }
 }
 
-// The features of a later phase: a bundle, a hybrid identity and a plugin
-// identity give their texts and exit code 1 before -out is made.
+// A hybrid key of a later phase gives its text and exit code 1 before -out
+// is made. A bundle with no pin and a malformed plugin line give the Go
+// texts, also before -out is made.
 #[test]
 fn test_split_features_of_a_later_phase_make_no_file() {
     let dir = SplitDir::new(32);
@@ -1871,11 +1869,11 @@ fn test_split_features_of_a_later_phase_make_no_file() {
     for (identity, want) in [
         (
             dir.root().join("bundle.txt"),
-            "split with a bundle is not built yet",
+            "identity bundle has an unknown or malformed field",
         ),
         (
             fixtures.join("v2-hybrid/bundle.txt"),
-            "split with a bundle is not built yet",
+            "hybrid keys are not built yet",
         ),
         (
             fixtures.join("v2-hybrid/pq.identity.txt"),
@@ -1883,7 +1881,7 @@ fn test_split_features_of_a_later_phase_make_no_file() {
         ),
         (
             fixtures.join("malformed/identity-plugin-malformed/id.txt"),
-            "plugin identities are not built yet",
+            "identity file is invalid",
         ),
     ] {
         let identity = identity.to_str().expect("UTF-8");
@@ -2567,8 +2565,7 @@ fn test_verify_writes_nothing_scattered() {
 //     envelope restore -identity bundle.txt -identity paper.txt -in shards/ -out restored.bin
 //     envelope-go restore -identity bundle.txt -in shards/ -out go.bin
 //
-// The tests are ignored with the phase name until the bundles exist. Each
-// run has the scratch directory as its working directory and stdin from
+// Each run has the scratch directory as its working directory and stdin from
 // /dev/null. Each expected stream is the stream of the Go binary of this
 // tree, except the refusals of a plugin recipient and of a plugin identity:
 // the Rust binary has no plugin support (FR-RS-11, known-differences.md).
@@ -2780,7 +2777,6 @@ const TWO_RECIPIENTS_3000: usize = 3298;
 // with the bundle and the paper identity, and the Go binary restores with
 // the bundle alone. Each output is the input, byte for byte.
 #[test]
-#[ignore = "P6"]
 fn test_bundles_phase_demo() {
     let dir = BundleDir::new();
     let main = dir.keygen("main.txt");
@@ -2833,7 +2829,6 @@ fn test_bundles_phase_demo() {
 // -identity. recipient prints the recorded set. An existing -out gives the
 // Go text and keeps its bytes.
 #[test]
-#[ignore = "P6"]
 fn test_bind_create_makes_a_bundle() {
     let dir = BundleDir::new();
     let main = dir.keygen("main.txt");
@@ -2921,7 +2916,6 @@ fn test_bind_create_makes_a_bundle() {
 // was split before the update still restores with the bundle. A set that is
 // split after the update restores with the new recipient (TestBindAddRecipientOldSet).
 #[test]
-#[ignore = "P6"]
 fn test_bind_add_recipient_keeps_the_key_id() {
     let dir = BundleDir::new();
     let main = dir.keygen("main.txt");
@@ -2982,7 +2976,6 @@ fn test_bind_add_recipient_keeps_the_key_id() {
 // replaces the identity lines. A set that was split with the old bundle
 // restores with the new bundle alone (TestBindReplaceIdentityRestores).
 #[test]
-#[ignore = "P6"]
 fn test_bind_replace_identity_keeps_the_pin() {
     let dir = BundleDir::new();
     let main = dir.keygen("main.txt");
@@ -3019,7 +3012,6 @@ fn test_bind_replace_identity_keeps_the_pin() {
 // recipient, in bundle order: the Go-written bundles of fixtures/v2-native
 // and fixtures/v2-plugin-and-native.
 #[test]
-#[ignore = "P6"]
 fn test_recipient_of_a_bundle_prints_the_recorded_set() {
     let dir = BundleDir::new();
     write_native_bundle(&dir.path("native.txt"));
@@ -3041,7 +3033,6 @@ fn test_recipient_of_a_bundle_prints_the_recorded_set() {
 // the payload, verify reports a healthy set, and each identity alone in a
 // copy of the bundle restores the set (TestFixtureV2NativeEachRecipient).
 #[test]
-#[ignore = "P6"]
 fn test_restore_the_go_v2_native_set() {
     let dir = BundleDir::new();
     dir.copy_set("v2-native");
@@ -3081,10 +3072,10 @@ fn test_restore_the_go_v2_native_set() {
 
 // The Go-written set of fixtures/v2-plugin-and-native, split to a plugin
 // recipient and the paper recipient: the bundle and the paper identity
-// restore it, and verify reports a healthy set. No plugin starts. The last
-// line of stderr is the status line.
+// restore it, and verify reports a healthy set. No plugin starts, so stderr
+// has the status line only: the Go lines about the plugin are not printed
+// (known-differences.md).
 #[test]
-#[ignore = "P6"]
 fn test_restore_the_plugin_and_native_set_with_the_paper_identity() {
     let dir = BundleDir::new();
     dir.copy_set("v2-plugin-and-native");
@@ -3100,14 +3091,7 @@ fn test_restore_the_plugin_and_native_set_with_the_paper_identity() {
     let payload = Payload::of(&fixtures().join("v2-plugin-and-native"));
 
     let out = dir.restore(&["bundle.txt", "paper.txt"], "shards", "out.bin");
-    assert_eq!(out.status.code(), Some(0), "restore: {out:?}");
-    assert!(out.stdout.is_empty(), "restore printed on stdout");
-    let status = format!("restored {} bytes to out.bin\n", payload.len);
-    assert!(
-        out.stderr.ends_with(status.as_bytes()),
-        "restore: stderr {:?}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    dir.assert_restored(&out, payload.len, "out.bin");
     assert_eq!(Payload::of_file(&dir.path("out.bin")), payload);
 
     let out = dir.run(&[
@@ -3125,17 +3109,15 @@ fn test_restore_the_plugin_and_native_set_with_the_paper_identity() {
         &format!("payload ok: {} bytes", payload.len),
         "healthy",
     );
-    assert_eq!(out.status.code(), Some(0), "verify: {out:?}");
-    assert!(out.stdout == report.as_bytes(), "verify: {out:?}");
+    assert_streams(&out, 0, report.as_bytes(), b"", "verify");
 }
 
 // A bundle whose only identity is a plugin stub (FR-RS-11). restore fails
-// with the diagnosis that names envelope-legacy, and writes no file. split
-// to the recorded set, which holds a plugin recipient, fails before any
-// write and names -recipient. The Go binary uses the plugin, so its result
-// is different (known-differences.md).
+// with exit code 1 and the diagnosis that names envelope-legacy, and writes
+// no file. split to the recorded set, which holds a plugin recipient, fails
+// with exit code 1 before any write and names -recipient. The Go binary
+// uses the plugin, so its result is different (known-differences.md).
 #[test]
-#[ignore = "P6"]
 fn test_bundle_with_only_a_plugin_stub() {
     let dir = BundleDir::new();
     dir.copy_set("v2-plugin-and-native");
@@ -3146,12 +3128,12 @@ fn test_bundle_with_only_a_plugin_stub() {
     .expect("copy the bundle");
 
     let out = dir.restore(&["bundle.txt"], "shards", "out.bin");
-    assert_eq!(out.status.code(), Some(1), "restore: {out:?}");
-    assert!(out.stdout.is_empty(), "restore printed on stdout");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("envelope-legacy"),
-        "restore: stderr {stderr:?}"
+    assert_streams(
+        &out,
+        1,
+        b"",
+        format!("{NO_PLUGIN_SUPPORT}: shards/manifest.age\n").as_bytes(),
+        "restore",
     );
     assert!(!dir.path("out.bin").exists(), "restore wrote -out");
     assert!(!dir.path("out.bin.partial").exists(), "a .partial is left");
@@ -3166,19 +3148,24 @@ fn test_bundle_with_only_a_plugin_stub() {
         "-out",
         "new",
     ]);
-    assert_ne!(out.status.code(), Some(0), "split: {out:?}");
-    assert!(out.stdout.is_empty(), "split printed on stdout");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("-recipient"), "split: stderr {stderr:?}");
+    let want = format!(
+        "the identity bundle records a recipient that this build cannot encrypt to; give \
+         native recipients with -recipient: {}\n",
+        plugin_reason()
+    );
+    assert_streams(&out, 1, b"", want.as_bytes(), "split");
     assert!(!dir.path("new").exists(), "split made -out");
 }
+
+/// The diagnosis of a plugin identity in this build (FR-RS-11).
+const NO_PLUGIN_SUPPORT: &str =
+    "plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy)";
 
 // A plugin recipient string on split and on bind is refused with exit code
 // 2 and the reason of this build, before any file is written (FR-RS-11).
 // split prefixes the reason with -recipient:, and bind does not, as for
 // each bad recipient of the Go binary.
 #[test]
-#[ignore = "P6"]
 fn test_plugin_recipient_string_is_refused() {
     let dir = BundleDir::new();
     let main = dir.keygen("main.txt");

@@ -8,6 +8,7 @@
 #        scripts/interop.sh age path/to/age-write
 #        scripts/interop.sh v1 path/to/rust/envelope
 #        scripts/interop.sh multidir path/to/rust/envelope
+#        scripts/interop.sh v2 path/to/rust/envelope
 #
 # The script builds the Go binary from this tree as envelope-go and prints
 # its version. The optional argument is the Rust binary. Without a stage,
@@ -21,8 +22,10 @@
 #   3. Each binary refuses a set of bad identity files, the malformed
 #      X25519 identity files of fixtures/malformed, and an existing
 #      keygen -out path. The exit codes and the stderr bytes are equal.
-#   4. The Rust binary gives "<feature> is not built yet" and exit 1 for a
-#      bundle, a hybrid identity and a plugin identity.
+#   4. Both binaries print the same recorded set of a Go-written bundle,
+#      and give the same stderr for a bundle with no pin and for a malformed
+#      plugin line. The Rust binary gives "hybrid keys are not built yet"
+#      and exit 1 for a hybrid identity and a hybrid bundle.
 #
 # The stage restore runs the demo of phase P2 and the memory test of
 # restore. Give it the release binary, because the memory test measures it:
@@ -94,6 +97,19 @@
 #      stdout bytes and the stderr bytes are equal, the restored files are
 #      equal, and the Rust verify changes no file. Each run has a limit of
 #      60 seconds, so a read that waits on a FIFO fails the stage.
+# The stage v2 runs the demo of phase P6 with bundles of X25519 keys:
+#   1. The Rust binary makes two identities, a bundle of both recipients
+#      and a v2 set. The Rust binary restores with the bundle and the paper
+#      identity, and the Go binary restores with the bundle alone.
+#   2. The matrix of the stage v1 for that bundle: for each geometry, one
+#      binary splits and the other verifies and restores, with no loss and
+#      with min(k, n - k) data shards removed. Both binaries give the same
+#      split stderr and the same verify report.
+#   3. The bundle directions: each binary reads and updates a bundle of the
+#      other binary. recipient prints the same set, -add-recipient keeps the
+#      key id, a set that was split before the update still restores,
+#      -replace-identity keeps the header, and the new identity restores.
+#   4. A v1 set and a v2 set in two -in directories give the same stderr.
 # The script prints recipients and error texts, never an identity line.
 # Each binary runs with stdin from /dev/null, so no run waits for input.
 #
@@ -117,7 +133,7 @@ absolute() {
 
 stage=
 case "${1:-}" in
-identity | restore | verify | age | v1 | multidir)
+identity | restore | verify | age | v1 | multidir | v2)
 	stage=$1
 	shift
 	[ "$#" -eq 1 ] || usage "interop: the stage $stage needs the Rust binary"
@@ -169,6 +185,7 @@ stage_verify=$repo/scripts/interop-verify.sh
 stage_age=$repo/scripts/interop-age.sh
 stage_v1=$repo/scripts/interop-v1.sh
 stage_multidir=$repo/scripts/interop-multidir.sh
+stage_v2=$repo/scripts/interop-v2.sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/envelope-interop.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 chmod 700 "$work"
@@ -213,6 +230,11 @@ fi
 if [ "$stage" = multidir ]; then
 	# shellcheck source=scripts/interop-multidir.sh
 	. "$stage_multidir"
+	exit 0
+fi
+if [ "$stage" = v2 ]; then
+	# shellcheck source=scripts/interop-v2.sh
+	. "$stage_v2"
 	exit 0
 fi
 
@@ -277,13 +299,21 @@ not_built() {
 	printf 'recipient -identity %s: rust exit 1, %s\n' "$1" "$2"
 }
 
+# The recorded set of a Go-written bundle: the same stdout, exit 0 and an
+# empty stderr with each binary.
+bundle="$repo/fixtures/v2-plugin-and-native/bundle.txt"
+"$rust" recipient -identity "$bundle" </dev/null >rust.out 2>rust.err || fail "rust recipient failed: $bundle"
+"$go_bin" recipient -identity "$bundle" </dev/null >go.out 2>go.err || fail "go recipient failed: $bundle"
+[ ! -s rust.err ] && [ ! -s go.err ] || fail "recipient printed on stderr: $bundle"
+cmp -s rust.out go.out || fail "the recorded sets differ: $bundle"
+printf 'recipient -identity %s: both binaries print %s\n' "$bundle" "$(tr '\n' ' ' <rust.out)"
+
 printf '# envelope-bundle: v1\n%s\n' "$line" >bundle-native.txt
-not_built bundle-native.txt 'recipient with a bundle is not built yet'
-not_built "$repo/fixtures/v2-hybrid/bundle.txt" 'recipient with a bundle is not built yet'
-not_built "$repo/fixtures/v2-plugin-and-native/bundle.txt" 'recipient with a bundle is not built yet'
+same recipient -identity bundle-native.txt
+same recipient -identity "$repo/fixtures/malformed/identity-plugin-malformed/id.txt"
+not_built "$repo/fixtures/v2-hybrid/bundle.txt" 'hybrid keys are not built yet'
 not_built "$repo/fixtures/v2-hybrid/pq.identity.txt" 'hybrid keys are not built yet'
 not_built "$repo/fixtures/malformed/identity-hybrid-corrupt/pq.identity.txt" 'hybrid keys are not built yet'
-not_built "$repo/fixtures/malformed/identity-plugin-malformed/id.txt" 'plugin identities are not built yet'
 same keygen -out rust-id.txt
 same keygen -out go-id.txt
 same keygen -out nodir/id.txt

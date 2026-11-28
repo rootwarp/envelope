@@ -1,5 +1,8 @@
-//! `restore`: the file of a v1 shard set from one or more directories. The Go source
-//! is `Restore` and `decryptToFile` of `internal/pipeline/restore.go`.
+//! `restore`: the file of a v1 or a v2 shard set from one or more
+//! directories. The Go source is `Restore` and `decryptToFile` of
+//! `internal/pipeline/restore.go`. A v2 manifest gets its MAC key from the
+//! pin of a bundle through [`envelope_key::ManifestKeys`], with no code
+//! here.
 //!
 //! The steps (architecture section 9.4):
 //!
@@ -28,7 +31,7 @@ use envelope_erasure::Coder;
 use envelope_filetxn::OsError;
 use envelope_key::Set;
 
-use crate::error::{Error, Feature};
+use crate::error::Error;
 use crate::inset::{ShardSet, open_shard_set};
 use crate::{Cancel, RestoreOptions, Session};
 
@@ -66,7 +69,6 @@ pub(crate) fn restore(
         &options.identity_paths,
         &options.in_dirs,
         false,
-        Feature::RestoreBundle,
         status,
     )?;
     usable(&shards)?;

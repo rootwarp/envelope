@@ -160,18 +160,37 @@ fn test_hybrid_recipient_text_is_the_text_of_the_feature() {
     );
 }
 
-// The texts of the features of the bundle phase that the command surface
-// reaches first.
+// The texts of the errors of the bundle phase that are not Go errors, and
+// the Go texts of the pin prefix and of ErrNoLocalRecipient.
 #[test]
-fn test_feature_texts_of_bind_and_split_recipient() {
+fn test_texts_of_the_bundle_errors() {
+    let plugin = || {
+        envelope_key::Error::BadRecipient(envelope_key::BadRecipient::Plugin(
+            "age1envfixture1qy94xp7l".to_owned(),
+        ))
+    };
+    let recorded = Error::RecordedPluginRecipient(plugin());
     assert_eq!(
-        Error::NotBuilt(Feature::Bind).to_string(),
-        "bind is not built yet"
+        recorded.to_string(),
+        "the identity bundle records a recipient that this build cannot encrypt to; give \
+         native recipients with -recipient: not an age recipient: \"age1envfixture1qy94xp7l\": \
+         this build has no plugin support (use envelope-legacy)"
     );
+    assert!(!recorded.is_bad_recipient(), "a usage error");
+    assert!(std::error::Error::source(&recorded).is_some());
+    let pin = Error::Pin(envelope_key::Error::NoPluginSupport);
     assert_eq!(
-        Error::NotBuilt(Feature::SplitRecipient).to_string(),
-        "split -recipient is not built yet"
+        pin.to_string(),
+        "identity bundle pin: plugin identity cannot decrypt: this build has no plugin \
+         support (use envelope-legacy)"
     );
+    assert!(std::error::Error::source(&pin).is_some());
+    assert_eq!(
+        Error::NoLocalRecipient.to_string(),
+        "plugin identity has no local recipient string: record it with envelope bind, or get \
+         it from the plugin's own listing"
+    );
+    assert!(std::error::Error::source(&Error::NoLocalRecipient).is_none());
 }
 
 // Go errors.Is(err, ErrBadRecipient): only the recipient error of
@@ -191,7 +210,7 @@ fn test_is_bad_recipient() {
     for other in [
         Error::Key(envelope_key::Error::HybridKeys),
         Error::Key(envelope_key::Error::NoPin),
-        Error::NotBuilt(Feature::SplitRecipient),
+        Error::NotBuilt(Feature::HybridKeys),
         Error::Canceled,
     ] {
         assert!(!other.is_bad_recipient(), "{other:?}");

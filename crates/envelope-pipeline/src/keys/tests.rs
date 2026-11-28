@@ -1,5 +1,5 @@
-//! The identity load of `restore`: the not-built features first, the order
-//! of the files, and the bridge to `envelope-manifest`.
+//! The identity load of `restore`: the hybrid guard first, the order of the
+//! files, the v1 probe, and the bridge to `envelope-manifest`.
 
 use std::fs;
 
@@ -33,98 +33,120 @@ fn assert_not_built(result: Result<Set, Error>, want: Feature) {
     }
 }
 
-// A feature of a later phase gives its not-built text, and never "identity
-// file is invalid", also for a malformed line of that feature.
+// A hybrid line gives its not-built text, and never "identity file is
+// invalid", also for a malformed line and for a hybrid line in a bundle.
 #[test]
-fn test_later_features_are_not_built_yet() {
+fn test_hybrid_keys_are_not_built_yet() {
     let dir = TempDir::new();
     let native = line(&dir, "geometry/3-5");
-    let bundle = file(
+    for relative in [
+        "v2-hybrid/bundle.txt",
+        "v2-hybrid/pq.identity.txt",
+        "malformed/identity-hybrid-corrupt/pq.identity.txt",
+    ] {
+        assert_not_built(
+            load_set(&[fixture(relative)], &no_cancel()),
+            Feature::HybridKeys,
+        );
+    }
+    let hybrid = fs::read_to_string(fixture("v2-hybrid/pq.identity.txt")).expect("read");
+    let mixed = file(&dir, "mixed.txt", format!("{native}\n{hybrid}").as_bytes());
+    assert_not_built(load_set(&[mixed], &no_cancel()), Feature::HybridKeys);
+}
+
+// A bundle and a plugin line load (FR-RS-11): the bundle gives its pin and
+// its identity lines, and the plugin line gives a plugin identity after the
+// natives. A malformed plugin line and an incomplete bundle give the Go
+// parse errors.
+#[test]
+fn test_bundles_and_plugin_lines_load() {
+    let dir = TempDir::new();
+    let native = line(&dir, "geometry/3-5");
+    let set = load_set(&[fixture("v2-plugin-and-native/bundle.txt")], &no_cancel())
+        .expect("the bundle loads");
+    assert!(set.has_pin());
+    assert_eq!(set.identities().len(), 1);
+    assert_eq!(set.identities()[0].kind(), envelope_key::Kind::Plugin);
+
+    let mixed = file(
+        &dir,
+        "mixed.txt",
+        format!("{}\n{native}\n", crate::tests::kit::plugin_stub()).as_bytes(),
+    );
+    let set = load_set(&[mixed], &no_cancel()).expect("the file loads");
+    let kinds: Vec<_> = set.identities().iter().map(|id| id.kind()).collect();
+    assert_eq!(
+        kinds,
+        [envelope_key::Kind::Native, envelope_key::Kind::Plugin]
+    );
+    assert!(!set.has_pin());
+
+    let incomplete = file(
         &dir,
         "bundle.txt",
         format!("# envelope-bundle: v1\n{native}\n").as_bytes(),
     );
-    assert_not_built(
-        load_set(&[bundle], &no_cancel(), Feature::RestoreBundle),
-        Feature::RestoreBundle,
-    );
-    for (relative, want) in [
-        ("v2-hybrid/bundle.txt", Feature::RestoreBundle),
-        ("v2-plugin-and-native/bundle.txt", Feature::RestoreBundle),
-        ("v2-hybrid/pq.identity.txt", Feature::HybridKeys),
+    for (path, want) in [
         (
-            "malformed/identity-hybrid-corrupt/pq.identity.txt",
-            Feature::HybridKeys,
+            incomplete,
+            "identity bundle has an unknown or malformed field",
         ),
         (
-            "malformed/identity-plugin-malformed/id.txt",
-            Feature::PluginIdentities,
+            fixture("malformed/identity-plugin-malformed/id.txt"),
+            "identity file is invalid",
         ),
     ] {
-        assert_not_built(
-            load_set(&[fixture(relative)], &no_cancel(), Feature::RestoreBundle),
-            want,
-        );
+        let error = load_set(&[path], &no_cancel()).expect_err("refused");
+        assert_eq!(error.to_string(), want);
     }
-    // A plugin line after a native line of the same file.
-    let mixed = file(
-        &dir,
-        "mixed.txt",
-        format!("{native}\nAGE-PLUGIN-X-1QQQQ\n").as_bytes(),
-    );
-    assert_not_built(
-        load_set(&[mixed], &no_cancel(), Feature::RestoreBundle),
-        Feature::PluginIdentities,
-    );
 }
 
-// The bundle text names the command that loads the set. A hybrid line and a
-// plugin line give the same text for each command.
+// Go: the v1 probe runs if the set has a scalar or has no pin. A bundle
+// whose only identity is a plugin stub skips it, so the open of the manifest
+// gives the diagnosis of the plugin identity. A set with no scalar and no pin
+// fails closed with ErrNoScalar.
 #[test]
-fn test_bundle_text_names_the_command() {
-    for (relative, want) in [
-        ("v2-hybrid/bundle.txt", Feature::VerifyBundle),
-        ("v2-plugin-and-native/bundle.txt", Feature::VerifyBundle),
-        ("v2-hybrid/pq.identity.txt", Feature::HybridKeys),
-        (
-            "malformed/identity-plugin-malformed/id.txt",
-            Feature::PluginIdentities,
-        ),
-    ] {
-        assert_not_built(
-            load_set(&[fixture(relative)], &no_cancel(), Feature::VerifyBundle),
-            want,
-        );
-    }
+fn test_probe_v1_key_skips_a_pin_with_no_scalar() {
+    let dir = TempDir::new();
+    let set = load_set(&[fixture("v2-plugin-and-native/bundle.txt")], &no_cancel()).expect("load");
+    probe_v1_key(&set).expect("a pin with no scalar");
+    let stub = file(
+        &dir,
+        "stub.txt",
+        format!("{}\n", crate::tests::kit::plugin_stub()).as_bytes(),
+    );
+    let set = load_set(&[stub], &no_cancel()).expect("load");
+    let error = probe_v1_key(&set).expect_err("no scalar and no pin");
+    assert_eq!(error.to_string(), "identity has no X25519 scalar");
 }
 
 // Each file is read and checked before the next path is opened: an earlier
 // bad file wins over a later missing file, and an earlier missing file wins
-// over a later feature.
+// over a later bad file. A file with no identity is not an error before the
+// last file.
 #[test]
 fn test_files_are_checked_in_path_order() {
     let dir = TempDir::new();
     let garbage = file(&dir, "garbage.txt", b"garbage\n");
     let missing = dir.join("missing.txt");
-    let error = load_set(
-        &[garbage, missing.clone()],
-        &no_cancel(),
-        Feature::RestoreBundle,
-    )
-    .expect_err("garbage");
+    let error = load_set(&[garbage, missing.clone()], &no_cancel()).expect_err("garbage");
     assert_eq!(error.to_string(), "identity file is invalid");
 
     let plugin = fixture("malformed/identity-plugin-malformed/id.txt");
-    let error = load_set(
-        &[missing.clone(), plugin],
-        &no_cancel(),
-        Feature::RestoreBundle,
-    )
-    .expect_err("missing");
+    let error = load_set(&[missing.clone(), plugin], &no_cancel()).expect_err("missing");
     assert_eq!(
         error.to_string(),
         format!("open {}: no such file or directory", missing.display())
     );
+
+    let comment = file(&dir, "comment.txt", b"# only a comment\n");
+    let native = file(
+        &dir,
+        "native.txt",
+        format!("{}\n", line(&dir, "geometry/3-5")).as_bytes(),
+    );
+    let set = load_set(&[comment, native], &no_cancel()).expect("one identity in the set");
+    assert_eq!(set.identities().len(), 1);
 }
 
 #[test]
@@ -141,12 +163,7 @@ fn test_load_set_keeps_the_order_and_the_sources() {
         format!("{}\n", line(&dir, "geometry/3-5")).as_bytes(),
     );
     let comment = file(&dir, "c.txt", b"# only a comment\n");
-    let set = load_set(
-        &[first.clone(), second.clone()],
-        &no_cancel(),
-        Feature::RestoreBundle,
-    )
-    .expect("load");
+    let set = load_set(&[first.clone(), second.clone()], &no_cancel()).expect("load");
     let sources: Vec<_> = set
         .identities()
         .iter()
@@ -156,8 +173,7 @@ fn test_load_set_keeps_the_order_and_the_sources() {
     assert_eq!(identity_source(&set, &[]), first);
     probe_v1_key(&set).expect("a scalar");
 
-    let error =
-        load_set(&[comment], &no_cancel(), Feature::RestoreBundle).expect_err("no identity");
+    let error = load_set(&[comment], &no_cancel()).expect_err("no identity");
     assert_eq!(
         error.to_string(),
         "identity file must contain exactly one identity"
@@ -187,7 +203,7 @@ fn test_bridge_opens_the_golden_manifest() {
     let dir = TempDir::new();
     let path = dir.join("id.txt");
     write_identity(&fixture("v1-shardset"), &path);
-    let set = load_set(&[path], &no_cancel(), Feature::RestoreBundle).expect("load");
+    let set = load_set(&[path], &no_cancel()).expect("load");
     let blob = fs::read(fixture("v1-shardset/manifest.age")).expect("read");
     let keys = set.manifest_keys();
     let bridge = Bridge(&keys);

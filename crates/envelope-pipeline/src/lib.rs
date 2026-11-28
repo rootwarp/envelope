@@ -7,26 +7,28 @@
 //!
 //! - [`Session::keygen`] makes a new identity file. The Go source is
 //!   `internal/pipeline/keygen.go`.
-//! - [`Session::recipient`] gives the recipient of a file identity. The Go
-//!   source is `internal/pipeline/recipient.go`, the file identity part.
-//! - [`Session::restore`] restores the file of a v1 shard set from one or
-//!   more directories. The Go sources are `internal/pipeline/restore.go` and
-//!   `internal/pipeline/inset.go`. Every v1 set that the Go binary wrote
-//!   restores byte for byte.
-//! - [`Session::verify`] checks a v1 shard set from one or more directories
-//!   and gives the report of the Go binary. The Go source is
+//! - [`Session::recipient`] gives the recipient of a file identity, or the
+//!   recorded set of a bundle. The Go source is
+//!   `internal/pipeline/recipient.go`.
+//! - [`Session::restore`] restores the file of a v1 or a v2 shard set from
+//!   one or more directories. The Go sources are
+//!   `internal/pipeline/restore.go` and `internal/pipeline/inset.go`. Every
+//!   set that the Go binary wrote with native keys restores byte for byte.
+//! - [`Session::verify`] checks a v1 or a v2 shard set from one or more
+//!   directories and gives the report of the Go binary. The Go source is
 //!   `internal/pipeline/verify.go`. It writes no file.
 //! - [`Session::bind`] makes or updates an identity bundle. The Go source
-//!   is `internal/pipeline/bind.go`. The command is not built yet.
-//! - [`Session::split`] encrypts one file and writes a v1 shard set that the
-//!   Go binary restores byte for byte. [`validate_kn`] checks the shard
-//!   counts of `split` with the Go rules. The Go source is
+//!   is `internal/pipeline/bind.go`.
+//! - [`Session::split`] encrypts one file and writes a v1 or a v2 shard set
+//!   that the Go binary restores byte for byte. [`validate_kn`] checks the
+//!   shard counts of `split` with the Go rules. The Go source is
 //!   `internal/pipeline/split.go`.
 //!
-//! A feature of a built command that a later phase adds gives
-//! [`Error::NotBuilt`] and exit code 1, before any file changes: `split`,
-//! `recipient`, `restore` and `verify` with a bundle, a hybrid key, a
-//! plugin identity, and `split` with a valid `-recipient` set.
+//! `restore` and `verify` get manifest v2 through
+//! [`envelope_key::ManifestKeys`], with no code of their own. A plugin
+//! identity loads, and its attempt fails with the diagnosis of
+//! `envelope-key`, which names `envelope-legacy` (FR-RS-11). A hybrid key
+//! gives [`Error::NotBuilt`] and exit code 1, before any file changes.
 //!
 //! # Memory
 //!
@@ -41,7 +43,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use envelope_key::{IdentityFile, LineKind};
+use envelope_key::{IdentityFile, Kind, Set};
 
 mod bind;
 mod deps;
@@ -52,7 +54,7 @@ mod restore;
 mod split;
 mod verify;
 
-pub use bind::{BindMode, BindOptions};
+pub use bind::{BindMode, BindOptions, BindReport};
 pub use error::{Error, Feature};
 pub use split::{SplitOptions, SplitReport, validate_kn};
 pub use verify::{
@@ -145,30 +147,42 @@ impl Session {
     }
 
     /// Gives the recipient strings of the identity file at `identity_path`:
-    /// one `age1` line for a file identity. The command reads the file one
-    /// time and does not change it.
+    /// one `age1` line for a file identity, and the recorded set of a
+    /// bundle, in bundle order. The command reads the file one time, starts
+    /// no process and does not change the file. Go `Recipient`.
     ///
     /// # Errors
     ///
-    /// - The errors of [`IdentityFile::read`] and [`IdentityFile::single`].
-    ///   No error holds a part of an identity line.
-    /// - [`Error::NotBuilt`] for a bundle, and for a file with a hybrid or a
-    ///   plugin identity line. The checks come after the read and before the
-    ///   parse.
+    /// - The errors of [`IdentityFile::read`] and [`IdentityFile::single`],
+    ///   and of the parse of a bundle. No error holds a part of an identity
+    ///   line.
+    /// - [`Error::NotBuilt`] for a file with a hybrid identity line, after
+    ///   the read and before the parse.
+    /// - [`Error::NoLocalRecipient`] for a plugin identity that is not in a
+    ///   bundle: the stub holds no public key.
     pub fn recipient(&self, identity_path: &Path) -> Result<Vec<String>, Error> {
         let file = IdentityFile::read(identity_path)?;
+        keys::refuse_hybrid(&file)?;
         if file.is_bundle() {
-            return Err(Error::NotBuilt(Feature::RecipientBundle));
+            return Ok(file.bundle()?.recipients().to_vec());
         }
-        for kind in file.line_kinds() {
-            match kind {
-                LineKind::Hybrid => return Err(Error::NotBuilt(Feature::HybridKeys)),
-                LineKind::Plugin => return Err(Error::NotBuilt(Feature::PluginIdentities)),
-                LineKind::X25519 | LineKind::Other => {}
-            }
+        let error = match file.single() {
+            Ok(identity) => return Ok(vec![identity.recipient_string()?]),
+            Err(error @ envelope_key::Error::InvalidIdentity) => error,
+            Err(error) => return Err(error.into()),
+        };
+        // single refuses a plugin line. The set parses it, and starts no
+        // process. A set that does not load gives the error of single.
+        let flag = Arc::clone(self.cancel.flag());
+        if let Ok(set) = Set::from_files(std::slice::from_ref(&file), flag)
+            && set
+                .identities()
+                .iter()
+                .any(|identity| identity.kind() == Kind::Plugin)
+        {
+            return Err(Error::NoLocalRecipient);
         }
-        let identity = file.single()?;
-        Ok(vec![identity.recipient_string()?])
+        Err(error.into())
     }
 
     /// Restores the file of the shard set in `options.in_dirs` to
@@ -198,11 +212,16 @@ impl Session {
         restore::restore(self, options, status)
     }
 
-    /// Encrypts `options.in_path` to the identity of
-    /// `options.identity_path` and writes a v1 shard set to
-    /// `options.out_dir`. The status lines go to `status`: `encrypted <c>
-    /// bytes`, then `wrote <n> shards to <out>`. The steps are in the
-    /// module `split`.
+    /// Encrypts `options.in_path` and writes a shard set to
+    /// `options.out_dir`. The status lines go to `status`: the warning for a
+    /// `-recipient` set that shares no string with the bundle, then
+    /// `encrypted <c> bytes`, then `wrote <n> shards to <out>`. The steps
+    /// are in the module `split`.
+    ///
+    /// The set is v1 if and only if the identity is a bare file identity and
+    /// `options.recipients` is empty (I-9). Else it is v2: the payload is
+    /// encrypted to `options.recipients`, or to the recorded set of the
+    /// bundle, and the manifest is authenticated by the pin.
     ///
     /// `-out` must be absent or empty. The split makes it with mode 0700,
     /// writes each shard with `O_EXCL` and mode 0644, and writes
@@ -214,12 +233,14 @@ impl Session {
     /// - [`Error::Erasure`] for a bad `(k, n)`, and [`Error::Canceled`] for
     ///   a set token, before any file is read.
     /// - The identity errors, and [`Error::NotBuilt`] with
-    ///   [`Feature::SplitBundle`], [`Feature::HybridKeys`] or
-    ///   [`Feature::PluginIdentities`], before `-out` is touched.
-    /// - For a `-recipient` set, after the identity file and before `-out`
-    ///   is touched: the errors of [`envelope_key::parse_recipients`], for
-    ///   which [`Error::is_bad_recipient`] can be true. A valid set gives
-    ///   [`Error::NotBuilt`] with [`Feature::SplitRecipient`].
+    ///   [`Feature::HybridKeys`], before `-out` is touched.
+    /// - After the identity file and before `-out` is touched: the errors of
+    ///   [`envelope_key::parse_recipients`], for which
+    ///   [`Error::is_bad_recipient`] can be true, and
+    ///   [`Error::RecordedPluginRecipient`] for a recorded plugin recipient
+    ///   with no `-recipient`.
+    /// - For v2, after the encrypt and before the first shard write: the
+    ///   error of the pin unwrap. No shard and no manifest is written.
     /// - [`Error::OutDirNotEmpty`] for an `-out` with an entry.
     /// - [`Error::CiphertextTooShort`], [`Error::DirSync`], [`Error::Canceled`]
     ///   and the errors of each file step, each with the Go text.
@@ -231,14 +252,18 @@ impl Session {
         split::split(self, options, status)
     }
 
-    /// Makes or updates the identity bundle of `options.mode`. The status
-    /// lines go to `status`. Go `Bind`.
+    /// Makes or updates the identity bundle of `options.mode`, and gives the
+    /// report. The command writes no status line. Go `Bind`.
     ///
     /// # Errors
     ///
-    /// [`Error::NotBuilt`] with [`Feature::Bind`] in each mode: the bundles
-    /// come in a later phase. No file changes.
-    pub fn bind(&self, options: &BindOptions, status: &mut dyn Write) -> Result<(), Error> {
+    /// - [`Error::Canceled`] for a set token, before any file is read, and
+    ///   for a token that is set before the commit. No file then changes.
+    /// - The errors of the read of the identity files and of the bundle, of
+    ///   [`envelope_key::parse_recipients`] (for which
+    ///   [`Error::is_bad_recipient`] can be true), of the pin unwrap, and of
+    ///   the write, each with the Go text. A failure changes no bundle.
+    pub fn bind(&self, options: &BindOptions, status: &mut dyn Write) -> Result<BindReport, Error> {
         bind::bind(self, options, status)
     }
 
@@ -259,8 +284,8 @@ impl Session {
     ///
     /// - [`Error::NoInDirectory`] and the errors of the check of the
     ///   directories, before any file is read.
-    /// - [`Error::NotBuilt`] with [`Feature::VerifyBundle`] for an identity
-    ///   bundle.
+    /// - [`Error::NotBuilt`] with [`Feature::HybridKeys`] for a hybrid
+    ///   identity line.
     /// - The manifest errors, the identity errors and the errors of the
     ///   selection, and [`Error::ConflictingManifests`], each with the Go
     ///   text and the same text as `restore`.

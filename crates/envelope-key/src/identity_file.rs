@@ -214,6 +214,34 @@ impl IdentityFile {
     }
 }
 
+impl IdentityFile {
+    /// Gives each line that is not empty and not a comment, in file order,
+    /// with each trailing `\r` removed. Go `IdentityFile.Lines`. `bind`
+    /// copies these lines into a bundle. Each line is a secret, so it is
+    /// cleared on drop.
+    ///
+    /// A line is bytes, as a Go string is. A line that is not UTF-8 is kept
+    /// here, and the check of the bundle line refuses it later with
+    /// [`Error::InvalidIdentity`], as in Go. Thus the errors of the steps
+    /// between the two, for example a bad recipient string, come first.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::LineTooLong`] for a line of 64 KiB or more, as the Go line
+    /// scanner gives it.
+    pub fn lines(&self) -> Result<Vec<Zeroizing<Vec<u8>>>, Error> {
+        let mut lines = Vec::new();
+        for line in Lines::new(&self.data) {
+            let line = trim_end_cr(line.ok_or(Error::LineTooLong)?);
+            if line.is_empty() || line[0] == b'#' {
+                continue;
+            }
+            lines.push(Zeroizing::new(line.to_vec()));
+        }
+        Ok(lines)
+    }
+}
+
 /// The identities of one file, for an identity set, each group in file order.
 pub(crate) struct FileIdentities {
     /// The native identities.
@@ -656,6 +684,29 @@ mod tests {
         long.extend_from_slice(&vec![b'x'; MAX_LINE]);
         long.extend_from_slice(b"\nAGE-SECRET-KEY-PQ-1Q\n");
         assert_eq!(file(&long).line_kinds(), [LineKind::Plugin]);
+    }
+
+    // Go IdentityFile.Lines: each line that is not empty and not a comment,
+    // with each trailing \r removed, in file order.
+    #[test]
+    fn test_lines_give_each_key_line_in_file_order() {
+        let data = b"# comment\n\nb\r\r\n\r\n#x\na\nc";
+        let got: Vec<Vec<u8>> = file(data)
+            .lines()
+            .expect("lines")
+            .iter()
+            .map(|line| line.to_vec())
+            .collect();
+        assert_eq!(got, [b"b".to_vec(), b"a".to_vec(), b"c".to_vec()]);
+        assert!(file(b"# only\n\n").lines().expect("lines").is_empty());
+
+        let mut long = b"a\n".to_vec();
+        long.extend_from_slice(&vec![b'x'; MAX_LINE]);
+        assert!(matches!(file(&long).lines(), Err(Error::LineTooLong)));
+        // A line that is not UTF-8 is kept, as a Go string keeps it.
+        let got = file(b"a\n\xffb\n").lines().expect("lines");
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[1].as_slice(), b"\xffb");
     }
 
     #[test]

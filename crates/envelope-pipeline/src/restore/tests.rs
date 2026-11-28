@@ -140,7 +140,6 @@ fn select(session: &Session, set: &Copied, dir: &Path) -> (ShardSet, String) {
         &[set.identity()],
         &[dir.to_path_buf()],
         false,
-        Feature::RestoreBundle,
         &mut status,
     )
     .expect("the manifest opens");

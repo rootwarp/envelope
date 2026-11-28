@@ -436,48 +436,23 @@ fn assert_recipient_not_built(path: &Path, want: &str) {
     );
 }
 
-// A feature of recipient that a later phase adds gives "<feature> is not
-// built yet" and exit code 1 (architecture section 17). For a bundle with
-// X25519 lines, the Go binary prints the recorded recipients, so the Rust
-// binary must not print one line of its own.
+// A hybrid key of a later phase gives "hybrid keys are not built yet" and
+// exit code 1 (architecture section 17), also in a bundle. The Go binary
+// prints the recorded set of the hybrid bundle, so the Rust binary must not
+// print one line of its own. A malformed plugin line gives the Go text.
 #[test]
 fn test_recipient_features_that_are_not_built_yet() {
-    let dir = ScratchDir::new("envelope-identity-not-built");
-    let line = new_line(dir.root());
-    let bundle = dir.root().join("bundle.txt");
-    fs::write(
-        &bundle,
-        format!(
-            "# envelope-bundle: v1\n# envelope-recipient: age1a\n# envelope-recipient: age1b\n{line}\n"
-        ),
-    )
-    .expect("write");
-    assert_recipient_not_built(&bundle, "recipient with a bundle is not built yet");
-
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
-    for (file, want) in [
-        (
-            "v2-hybrid/bundle.txt",
-            "recipient with a bundle is not built yet",
-        ),
-        (
-            "v2-plugin-and-native/bundle.txt",
-            "recipient with a bundle is not built yet",
-        ),
-        ("v2-hybrid/pq.identity.txt", "hybrid keys are not built yet"),
-        (
-            "malformed/identity-hybrid-on-v1/pq.identity.txt",
-            "hybrid keys are not built yet",
-        ),
-        (
-            "malformed/identity-hybrid-corrupt/pq.identity.txt",
-            "hybrid keys are not built yet",
-        ),
-        (
-            "malformed/identity-plugin-malformed/id.txt",
-            "plugin identities are not built yet",
-        ),
+    for file in [
+        "v2-hybrid/bundle.txt",
+        "v2-hybrid/pq.identity.txt",
+        "malformed/identity-hybrid-on-v1/pq.identity.txt",
+        "malformed/identity-hybrid-corrupt/pq.identity.txt",
     ] {
-        assert_recipient_not_built(&fixtures.join(file), want);
+        assert_recipient_not_built(&fixtures.join(file), "hybrid keys are not built yet");
     }
+    assert_recipient_not_built(
+        &fixtures.join("malformed/identity-plugin-malformed/id.txt"),
+        "identity file is invalid",
+    );
 }

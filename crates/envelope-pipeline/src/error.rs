@@ -7,44 +7,18 @@ use std::path::{Path, PathBuf};
 
 use envelope_filetxn::OsError;
 
-/// A feature that a later phase adds: a command that is not built yet, or a
-/// feature of a built command.
+/// A feature that a later phase adds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Feature {
-    /// `recipient` of an identity bundle.
-    RecipientBundle,
-    /// `restore` with an identity bundle: manifest v2 and bundles come in a
-    /// later phase.
-    RestoreBundle,
     /// Hybrid `mlkem768x25519` keys.
     HybridKeys,
-    /// Plugin identity stubs.
-    PluginIdentities,
-    /// `verify` with an identity bundle: manifest v2 and bundles come in a
-    /// later phase.
-    VerifyBundle,
-    /// `split` with an identity bundle: manifest v2 and bundles come in a
-    /// later phase.
-    SplitBundle,
-    /// `split` with a valid `-recipient` set: the set makes a v2 shard set
-    /// (I-9), which comes with the bundles.
-    SplitRecipient,
-    /// The command `bind`: the identity bundles come in a later phase.
-    Bind,
 }
 
 impl Feature {
     /// The text of the error: `<feature> is not built yet`.
     fn text(self) -> &'static str {
         match self {
-            Feature::RecipientBundle => "recipient with a bundle is not built yet",
-            Feature::RestoreBundle => "restore with a bundle is not built yet",
             Feature::HybridKeys => "hybrid keys are not built yet",
-            Feature::PluginIdentities => "plugin identities are not built yet",
-            Feature::VerifyBundle => "verify with a bundle is not built yet",
-            Feature::SplitBundle => "split with a bundle is not built yet",
-            Feature::SplitRecipient => "split -recipient is not built yet",
-            Feature::Bind => "bind is not built yet",
         }
     }
 }
@@ -81,6 +55,20 @@ pub enum Error {
     /// `manifest.age`. Go `ErrNoManifest` with each path that was searched,
     /// in `-in` order.
     NoManifestSearched(Vec<PathBuf>),
+    /// The pin of the identity bundle did not give the MAC key of a v2
+    /// split. Go `identity bundle pin: %w` of `pinErr`. The value is the
+    /// error of the unwrap. No shard and no manifest was written.
+    Pin(envelope_key::Error),
+    /// `split` has no `-recipient`, and the identity bundle records a plugin
+    /// recipient. This build cannot encrypt to it (FR-RS-11), so the split
+    /// refuses the recorded set before `-out` is touched. The value is the
+    /// refusal of [`envelope_key::parse_recipients`]. This error is not a Go
+    /// error: the Go binary uses the plugin.
+    RecordedPluginRecipient(envelope_key::Error),
+    /// `recipient` of a file with a plugin identity and no bundle: the stub
+    /// holds no public key. Go `ErrNoLocalRecipient` with the hint of
+    /// `errNoLocalRecipient`.
+    NoLocalRecipient,
     /// Two manifests authenticated and their MACs are not equal (ADR 0010).
     /// Go `ErrConflictingManifests`. No shard was read.
     ConflictingManifests {
@@ -219,6 +207,19 @@ impl Error {
         match self {
             Error::Key(error) => error.render(),
             Error::NotBuilt(feature) => feature.text().as_bytes().to_vec(),
+            Error::Pin(error) => [b"identity bundle pin: ".as_slice(), &error.render()].concat(),
+            Error::RecordedPluginRecipient(error) => [
+                b"the identity bundle records a recipient that this build cannot encrypt to; \
+                  give native recipients with -recipient: "
+                    .as_slice(),
+                &error.render(),
+            ]
+            .concat(),
+            Error::NoLocalRecipient => [
+                envelope_key::Error::NoLocalRecipient.render().as_slice(),
+                b": record it with envelope bind, or get it from the plugin's own listing",
+            ]
+            .concat(),
             Error::NoInDirectory => b"at least one -in directory is required".to_vec(),
             Error::PartialExists(path) => {
                 with_path(b"a .partial file from a previous run is present", path)
@@ -308,7 +309,9 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Error::Key(error) => Some(error),
+            Error::Key(error) | Error::Pin(error) | Error::RecordedPluginRecipient(error) => {
+                Some(error)
+            }
             Error::File(error)
             | Error::InDir(error)
             | Error::CreatePartial(error)
@@ -322,6 +325,7 @@ impl std::error::Error for Error {
             Error::Encrypt(error) => Some(error),
             Error::Seal(error) => Some(error),
             Error::NotBuilt(_)
+            | Error::NoLocalRecipient
             | Error::NoInDirectory
             | Error::PartialExists(_)
             | Error::InDirNotDirectory(_)

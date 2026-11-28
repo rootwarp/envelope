@@ -6,56 +6,52 @@
 //! [`envelope_key::ManifestKeys`].
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use envelope_key::{IdentityFile, LineKind, ManifestKeys, Set};
+use envelope_key::{Identity, IdentityFile, LineKind, ManifestKeys, Set};
 use envelope_manifest::{MAC_SOURCE_SCALAR, MacKeySource, Opener, VERSION};
 
 use crate::Cancel;
 use crate::error::{Error, Feature};
 
 /// Reads each identity file of `paths`, in path order, and makes the set.
+/// Go `LoadSet`.
 ///
-/// Each file is read and checked before the next path is opened, as Go
+/// Each file is read and parsed before the next path is opened, as Go
 /// `LoadSet` does, so a later open failure cannot replace an earlier
-/// failure. A feature of a later phase gives [`Error::NotBuilt`] before the
-/// parse: a bundle, a hybrid line and a plugin line. A bundle gives `bundle`,
-/// the feature of the command that loads the set.
+/// failure. A bundle gives its identity lines and its pin, and a plugin line
+/// gives a plugin identity that cannot decrypt (FR-RS-11). A hybrid line
+/// gives [`Error::NotBuilt`] before the parse.
 ///
 /// # Errors
 ///
 /// - The errors of [`IdentityFile::read`] and of the parse, with the Go
 ///   texts. No error holds a part of an identity line.
-/// - [`Error::NotBuilt`] with `bundle`, [`Feature::HybridKeys`] or
-///   [`Feature::PluginIdentities`].
-pub(crate) fn load_set(paths: &[PathBuf], cancel: &Cancel, bundle: Feature) -> Result<Set, Error> {
+/// - [`Error::NotBuilt`] with [`Feature::HybridKeys`].
+pub(crate) fn load_set(paths: &[PathBuf], cancel: &Cancel) -> Result<Set, Error> {
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
         let file = IdentityFile::read(path)?;
-        refuse_later_features(&file, bundle)?;
-        // The parse of this file comes before the read of the next path. The
-        // set parses the files again. The identities of this call are
-        // cleared on drop.
-        drop(file.natives()?);
+        refuse_hybrid(&file)?;
+        // The parse of this file comes before the read of the next path. A
+        // file with no identity is not an error here: only the full set
+        // must hold one. The set parses the files again, and the identities
+        // of this check are cleared on drop.
+        match Set::from_files(std::slice::from_ref(&file), Arc::clone(cancel.flag())) {
+            Ok(_) | Err(envelope_key::Error::NotSingleIdentity) => {}
+            Err(error) => return Err(error.into()),
+        }
         files.push(file);
     }
-    Ok(Set::from_files(
-        &files,
-        std::sync::Arc::clone(cancel.flag()),
-    )?)
+    Ok(Set::from_files(&files, Arc::clone(cancel.flag()))?)
 }
 
-/// Gives [`Error::NotBuilt`] for a bundle (`bundle`), a hybrid line and a
-/// plugin line.
-pub(crate) fn refuse_later_features(file: &IdentityFile, bundle: Feature) -> Result<(), Error> {
-    if file.is_bundle() {
-        return Err(Error::NotBuilt(bundle));
-    }
-    for kind in file.line_kinds() {
-        match kind {
-            LineKind::Hybrid => return Err(Error::NotBuilt(Feature::HybridKeys)),
-            LineKind::Plugin => return Err(Error::NotBuilt(Feature::PluginIdentities)),
-            LineKind::X25519 | LineKind::Other => {}
-        }
+/// Gives [`Error::NotBuilt`] with [`Feature::HybridKeys`] for a file with a
+/// hybrid identity line, also in a bundle. Hybrid keys come in a later
+/// phase.
+pub(crate) fn refuse_hybrid(file: &IdentityFile) -> Result<(), Error> {
+    if file.line_kinds().contains(&LineKind::Hybrid) {
+        return Err(Error::NotBuilt(Feature::HybridKeys));
     }
     Ok(())
 }
@@ -78,8 +74,16 @@ pub(crate) fn identity_source(set: &Set, paths: &[PathBuf]) -> PathBuf {
 
 /// Fails closed if the set has no v1 MAC key, before a manifest is read. Go
 /// calls `KeyFor(1, 0)` here and clears the key.
+///
+/// A set with a pin and no scalar is a v2 run: the open of the manifest
+/// resolves the pin, and the probe would stop the run before the manifest
+/// is read. Thus a bundle whose only identity is a plugin stub gets the
+/// diagnosis of the plugin identity, as in Go.
 pub(crate) fn probe_v1_key(set: &Set) -> Result<(), Error> {
-    drop(set.key_for(VERSION, MAC_SOURCE_SCALAR)?);
+    let scalar = set.identities().iter().any(Identity::has_scalar);
+    if scalar || !set.has_pin() {
+        drop(set.key_for(VERSION, MAC_SOURCE_SCALAR)?);
+    }
     Ok(())
 }
 

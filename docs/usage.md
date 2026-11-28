@@ -637,6 +637,16 @@ Create refuses to overwrite: `identity file already exists` (exit 1). The
 file is mode `0600`, valid UTF-8, and holds no 32-byte cleartext secret.
 Ctrl-C during `bind` leaves the bundle exactly as it was.
 
+The Rust binary and a bundle that records a hardware recipient: the Rust
+binary has no plugin support, so it cannot encrypt to a hardware recipient.
+`restore` and `verify` work with such a bundle if a native identity of the
+run, for example the paper identity, unwraps the pin. `split` to the
+recorded recipients fails before it writes a file, and the error names
+`-recipient`. `split -recipient` with native recipients works, and the
+warning for a set that shares no recipient with the bundle applies.
+`bind -add-recipient` on such a bundle fails, because the Rust binary cannot
+wrap the seed to the hardware recipient. Use the Go binary for these cases.
+
 #### The rotation trap
 
 `-add-recipient` re-wraps the same seed so every existing *manifest* keeps
@@ -754,31 +764,35 @@ A failed restore never leaves a partial output file behind.
 ## Rust binary (in progress)
 
 A Rust port of Envelope is in `crates/`. Use the Go binary for your data
-until the port is complete. The Rust binary has the round trip of Phase 1:
-it writes v1 shard sets that the Go binary restores, and it reads each v1
-shard set that the Go binary writes. It has the same exit codes: 0
-(success), 1 (failure) and 2 (usage).
+until the port is complete. The Rust binary writes v1 and v2 shard sets
+that the Go binary restores, and it reads each v1 and v2 shard set of native
+keys that the Go binary writes. It reads and updates the identity bundles of
+the Go binary byte for byte. It has the same exit codes: 0 (success), 1
+(failure) and 2 (usage).
 
 The Rust binary has these commands:
 
 - `keygen -out identity.txt` makes a new X25519 identity file with mode
   0600.
 - `recipient -identity identity.txt` prints the `age1` recipient of a file
-  identity.
+  identity, or the recorded recipients of a bundle, one line for each, in
+  bundle order.
+- `bind` makes or updates an identity bundle with the three modes of the Go
+  binary, the Go help page and the Go usage errors. See [bind](#bind).
 - `split -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]`
-  encrypts the file to the identity and writes a v1 shard set. The files,
-  the modes, the status lines and the error texts are those of
-  [Split a file](#2-split-a-file). A bad `(k, n)` gives exit code 2 before
-  any file is read or made. A `-recipient` string that is not a recipient
-  gives the Go usage error with the prefix `-recipient:` and exit code 2.
-- `bind` has the three modes of the Go binary, the Go help page and the Go
-  usage errors. A conflict or a missing pair gives exit code 2.
+  encrypts the file and writes a shard set. The files, the modes, the status
+  lines and the error texts are those of [Split a file](#2-split-a-file). A
+  bare file identity with no `-recipient` gives a v1 set. A bundle, or a
+  `-recipient` set, gives a v2 set, as in [split with a bundle](#split-with-a-bundle).
+  A bad `(k, n)` gives exit code 2 before any file is read or made. A
+  `-recipient` string that is not a recipient gives the Go usage error with
+  the prefix `-recipient:` and exit code 2.
 - `restore -identity identity.txt -in shards/ -out secret.bin` restores a v1
-  shard set. The stderr lines, the error texts and the `.partial` rules are
-  those of [Restore](#3-restore).
-- `verify -identity identity.txt -in shards/` checks a v1 shard set. The
-  report on stdout, the stderr lines and the exit codes are those of the Go
-  binary. The command writes no file.
+  or a v2 shard set. The stderr lines, the error texts and the `.partial`
+  rules are those of [Restore](#3-restore).
+- `verify -identity identity.txt -in shards/` checks a v1 or a v2 shard set.
+  The report on stdout, the stderr lines and the exit codes are those of the
+  Go binary. The command writes no file.
 - `restore` and `verify` accept a repeated `-in`, for shards on more than
   one volume, for example
   `restore -identity identity.txt -in /mnt/a -in /mnt/b -in /mnt/c -out secret.bin`.
@@ -790,15 +804,19 @@ The Rust binary has these commands:
   directory and names each bad copy on stderr.
 - `help` and `-version`.
 
-The Rust port reads and writes the identity bundle format v1 of the Go
-binary byte for byte, but no command of the Rust binary uses a bundle yet.
 A bundle from the Go binary can record a hardware recipient. The Rust binary
-cannot encrypt to such a recipient, because it has no plugin support. When
-the commands support bundles, `restore` and `verify` work with such a bundle
-if a native identity of the run, for example the paper identity, unwraps the
-pin. `split` to the recorded recipients does not work. `split -recipient`
-with native recipients works, and the warning for a set that shares no
-recipient with the bundle applies.
+cannot encrypt to such a recipient, because it has no plugin support.
+`restore` and `verify` work with such a bundle if a native identity of the
+run, for example the paper identity, unwraps the pin:
+
+```sh
+envelope restore -identity bundle.txt -identity paper.txt -in shards/ -out secret.bin
+```
+
+`split` to the recorded recipients fails with exit code 1 before it writes a
+file, and the error names `-recipient`. `split -recipient` with native
+recipients works, and the warning for a set that shares no recipient with
+the bundle applies.
 
 ### Hardware identities and the Rust binary
 
@@ -823,22 +841,9 @@ of the run, for example a paper identity, can decrypt the file and unwrap
 the pin of a bundle. If no identity decrypts, the error has one line for
 each identity that the set tried.
 
-Until the commands support bundles and plugin identities, the binary gives
-the texts in the table below for them.
-
-These features of a built command are not built yet. Each one gives the
-text in the table and exit code 1, and no file changes:
-
-| Input | Text |
-|---|---|
-| `restore` with an identity bundle | `restore with a bundle is not built yet` |
-| `verify` with an identity bundle | `verify with a bundle is not built yet` |
-| `recipient` with an identity bundle | `recipient with a bundle is not built yet` |
-| `split` with an identity bundle | `split with a bundle is not built yet` |
-| `split` with a valid `-recipient` set | `split -recipient is not built yet` |
-| `bind` with a valid mode | `bind is not built yet` |
-| A hybrid identity | `hybrid keys are not built yet` |
-| A plugin identity | `plugin identities are not built yet` |
+Hybrid keys are not built yet. A hybrid identity line, also in a bundle,
+gives `hybrid keys are not built yet` and exit code 1, and no file changes.
+A hybrid recipient string gives the same text.
 
 ### Memory of the Rust restore and verify
 

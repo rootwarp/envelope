@@ -1,23 +1,29 @@
-//! `split`: a v1 shard set from one input file. The Go source is
+//! `split`: a v1 or a v2 shard set from one input file. The Go source is
 //! `SplitOptions`, `ValidateKN` and `Split` of `internal/pipeline/split.go`.
 //!
-//! The steps (architecture section 9.2, with no step 7 for v1):
+//! The steps (architecture section 9.2):
 //!
 //! 1. Check `(k, n)`. Read the identity file one time, and build the set.
-//!    A bundle, a hybrid line and a plugin line give the text of a feature
-//!    that is not built yet.
-//! 2. Write v1: a bare file identity and no `-recipient` (I-9). A
-//!    `-recipient` set is parsed here, so a bad string fails before `-out`
-//!    is touched. A valid set is the v2 path, which is not built yet.
-//! 3. Check that `-out` is absent or empty. Make it with mode 0700.
-//! 4. Seal the header. Size the ciphertext buffer one time to `k · stripe`
+//!    A hybrid line gives the text of a feature that is not built yet.
+//! 2. Decide v1 or v2 from one boolean: v1 if and only if the identity is a
+//!    bare file identity and there is no `-recipient` (I-9).
+//! 3. Resolve the recipient set: for v1 the recipient of the identity, for
+//!    v2 the `-recipient` set or the recorded set of the bundle. A bad
+//!    string, and a recorded plugin recipient, fail here, before `-out` is
+//!    touched. A `-recipient` set that shares no string with the recorded
+//!    set gives a warning on the status writer.
+//! 4. Check that `-out` is absent or empty. Make it with mode 0700.
+//! 5. Seal the header. Size the ciphertext buffer one time to `k · stripe`
 //!    from the header length and the size of the input file.
-//! 5. Encrypt the input into the buffer. Check the token. Pad with zeros.
-//! 6. Write each data shard from a view of the buffer, and each parity
+//! 6. Encrypt the input into the buffer. Check the token. Pad with zeros.
+//! 7. v2 only: unwrap the pin and get the MAC key and its id. This is after
+//!    the payload encryption and before the first shard write. A failure
+//!    removes nothing, because the split made no file yet.
+//! 8. Write each data shard from a view of the buffer, and each parity
 //!    shard from one reused row buffer, in index order. Each write is
 //!    `O_EXCL` with mode 0644, and each shard is hashed. The token is
 //!    checked immediately before each write.
-//! 7. Seal the manifest. Sync the directory. Write `manifest.age.tmp`, and
+//! 9. Seal the manifest. Sync the directory. Write `manifest.age.tmp`, and
 //!    commit by rename (I-8). The rename checks the token.
 //!
 //! A cancel removes each file that the split made and keeps `-out` (I-15).
@@ -43,11 +49,11 @@ use std::sync::Arc;
 use envelope_crypt::Canceled;
 use envelope_erasure::{Coder, ShardHasher};
 use envelope_filetxn::{OsError, Txn};
-use envelope_key::{IdentityFile, MacKey, RecipientSet, Set};
-use envelope_manifest::{Fields, MAC_SOURCE_SCALAR, Sealer, VERSION};
+use envelope_key::{BadRecipient, IdentityFile, MacKey, RecipientSet, Set};
+use envelope_manifest::{Fields, MAC_SOURCE_PIN, MAC_SOURCE_SCALAR, Sealer, VERSION, VERSION_PIN};
 
-use crate::error::{Error, Feature};
-use crate::keys::refuse_later_features;
+use crate::error::Error;
+use crate::keys::refuse_hybrid;
 use crate::{Cancel, Session};
 
 /// The mode of `-out`.
@@ -72,7 +78,8 @@ pub struct SplitOptions {
     pub out_dir: PathBuf,
     /// The recipient strings of `-recipient`, in the order given and as the
     /// operator gave them. They are public strings, never a parsed
-    /// recipient. An empty list encrypts to the identity.
+    /// recipient. An empty list encrypts to the identity of a bare file
+    /// identity (v1), or to the recorded set of a bundle (v2).
     pub recipients: Vec<OsString>,
     /// The number of data shards: `-k`.
     pub k: usize,
@@ -123,14 +130,24 @@ pub struct SplitReport {
     pub stripe_len: u64,
 }
 
-/// The keys of a v1 split: the MAC key of the identity and the recipient
-/// set of the identity.
-struct V1Keys {
-    mac_key: MacKey,
+/// The keys of one split: the recipient set, the set of the identity file,
+/// and the v1 MAC key. A v2 split has no MAC key here: step 7 gets it from
+/// the pin.
+struct SplitKeys {
     recipients: RecipientSet,
+    set: Set,
+    v1_mac_key: Option<MacKey>,
 }
 
-/// Splits `options.in_path` into a v1 shard set in `options.out_dir`.
+/// The MAC key of the manifest, and the fields that name its source.
+struct ManifestKey {
+    key: MacKey,
+    version: u32,
+    mac_source: u32,
+    mac_key_id: Vec<u8>,
+}
+
+/// Splits `options.in_path` into a v1 or a v2 shard set in `options.out_dir`.
 pub(crate) fn split(
     session: &Session,
     options: &SplitOptions,
@@ -142,7 +159,7 @@ pub(crate) fn split(
     if session.cancel().is_set() {
         return Err(Error::Canceled);
     }
-    let keys = v1_keys(session, &options.identity_path, &options.recipients)?;
+    let keys = split_keys(session, options, status)?;
 
     let out = &options.out_dir;
     refuse_occupied(out)?;
@@ -176,20 +193,29 @@ pub(crate) fn split(
     if let Some(at_ciphertext) = &session.deps().at_ciphertext {
         at_ciphertext(&buffer);
     }
+    // Step 7: after the payload encryption, before the first shard write.
+    let mac_key = match manifest_key(keys.v1_mac_key, &keys.set) {
+        Ok(key) => key,
+        Err(error) => {
+            // The split made no file yet, so the abort removes nothing.
+            let _ = txn.abort();
+            return Err(error);
+        }
+    };
     let digests = write_shards(session, &mut txn, out, &coder, &buffer, stripe)?;
     drop(buffer);
 
     let fields = Fields {
-        version: VERSION,
-        mac_source: MAC_SOURCE_SCALAR,
-        mac_key_id: Vec::new(),
+        version: mac_key.version,
+        mac_source: mac_key.mac_source,
+        mac_key_id: mac_key.mac_key_id,
         k: i64::try_from(k).expect("validate keeps k at or below 255"),
         n: i64::try_from(n).expect("validate keeps n at or below 256"),
         ciphertext_len: i64::try_from(ciphertext_len).expect("the buffer length fits in i64"),
         stripe_len: i64::try_from(stripe_len).expect("the stripe fits in i64"),
         digests,
     };
-    let mac_key = envelope_manifest::MacKey::new(keys.mac_key.as_bytes());
+    let mac_key = envelope_manifest::MacKey::new(mac_key.key.as_bytes());
     let sealed = envelope_manifest::seal(&fields, &mac_key, &SetSealer(&keys.recipients))
         .map_err(Error::Seal)?;
 
@@ -223,35 +249,134 @@ fn status_lines(ciphertext_len: u64, n: usize, out: &Path) -> Vec<u8> {
     .concat()
 }
 
-/// Reads the identity file one time and gives the keys of a v1 split.
+/// Reads the identity file one time, decides the manifest version, and
+/// gives the keys of the split (steps 1 to 3).
 ///
-/// A file that is not one bare X25519 identity gives the error of Go: the
-/// parse error of `Single`, else `ErrNoPin`. A bundle, a hybrid line and a
-/// plugin line give the text of a feature that is not built yet.
-///
-/// A `-recipient` set makes the split v2 (I-9), as in Go. The strings are
-/// parsed after the set is built, so a bad string gives the error of
-/// [`envelope_key::parse_recipients`]. A valid set gives
-/// [`Feature::SplitRecipient`].
-fn v1_keys(session: &Session, path: &Path, recipients: &[OsString]) -> Result<V1Keys, Error> {
-    let file = read_identity(session, path)?;
-    refuse_later_features(&file, Feature::SplitBundle)?;
+/// v1 if and only if the identity is a bare file identity and there is no
+/// `-recipient` (I-9). The boolean is decided before `-in` or `-out` is
+/// touched. The recipient strings are parsed after the set is built, as in
+/// Go.
+fn split_keys(
+    session: &Session,
+    options: &SplitOptions,
+    status: &mut dyn Write,
+) -> Result<SplitKeys, Error> {
+    let file = read_identity(session, &options.identity_path)?;
+    refuse_hybrid(&file)?;
     let cancel = Arc::clone(session.cancel().flag());
     let set = Set::from_files(std::slice::from_ref(&file), cancel)?;
+    let v1 = set.bare_file_identity() && options.recipients.is_empty();
+    let (recipients, v1_mac_key) = if v1 {
+        let [identity] = set.identities() else {
+            unreachable!("a bare file identity is one identity");
+        };
+        let mac_key = identity.manifest_mac_key()?;
+        (envelope_key::new_recipient_set(identity)?, Some(mac_key))
+    } else {
+        (v2_recipients(&file, &set, &options.recipients)?, None)
+    };
+    warn_disjoint(&options.recipients, set.recorded_recipients(), status);
+    Ok(SplitKeys {
+        recipients,
+        set,
+        v1_mac_key,
+    })
+}
+
+/// The recipient set of a v2 split: the `-recipient` set, else the recorded
+/// set of the bundle.
+///
+/// A file with no recorded set and no `-recipient` gives the error of Go:
+/// the parse error of `Single`, else `ErrNoPin`. A recorded plugin
+/// recipient gives [`Error::RecordedPluginRecipient`], because this build
+/// cannot encrypt to it (FR-RS-11). Each other refusal of a recorded string
+/// is the error of [`envelope_key::parse_recipients`], as in Go.
+fn v2_recipients(
+    file: &IdentityFile,
+    set: &Set,
+    recipients: &[OsString],
+) -> Result<RecipientSet, Error> {
     if !recipients.is_empty() {
-        envelope_key::parse_recipients(recipients)?;
-        return Err(Error::NotBuilt(Feature::SplitRecipient));
+        return Ok(envelope_key::parse_recipients(recipients)?);
     }
-    let [identity] = set.identities() else {
+    let recorded = set.recorded_recipients();
+    if recorded.is_empty() {
         return Err(file
             .single()
             .err()
             .map_or(Error::Key(envelope_key::Error::NoPin), Error::Key));
-    };
-    Ok(V1Keys {
-        mac_key: identity.manifest_mac_key()?,
-        recipients: envelope_key::new_recipient_set(identity)?,
+    }
+    envelope_key::parse_recipients(recorded).map_err(|error| match error {
+        envelope_key::Error::BadRecipient(BadRecipient::Plugin(_)) => {
+            Error::RecordedPluginRecipient(error)
+        }
+        other => Error::Key(other),
     })
+}
+
+/// The warning of Go `warnDisjointRecipients`.
+const DISJOINT_WARNING: &[u8] = b"recipient set shares no string with the bundle; a bundle \
+                                  identity will not restore this payload\n";
+
+/// Writes the warning for a `-recipient` set that shares no string with
+/// the recorded set. Go `warnDisjointRecipients`. The compare uses the
+/// strings as the operator gave them, before the trim, as in Go. A warning
+/// that cannot be written does not fail the split.
+fn warn_disjoint(chosen: &[OsString], recorded: &[String], status: &mut dyn Write) {
+    if chosen.is_empty() || recorded.is_empty() {
+        return;
+    }
+    let shares = chosen.iter().any(|string| {
+        recorded
+            .iter()
+            .any(|recorded| string.as_bytes() == recorded.as_bytes())
+    });
+    if !shares {
+        let _ = status.write_all(DISJOINT_WARNING);
+    }
+}
+
+/// Gives the MAC key of the manifest: the v1 key of the identity, else the
+/// key of the pin (step 7). The pin is unwrapped here, and only here. Go
+/// `KeyFor(2, 1)` and `KeyIDFor(2, 1)`.
+///
+/// # Errors
+///
+/// For v2: [`Error::Key`] with [`envelope_key::Error::PinCorrupt`],
+/// [`envelope_key::Error::NoPin`] or [`envelope_key::Error::AmbiguousPin`],
+/// and [`Error::Pin`] for each other error of the unwrap. Go `pinErr`.
+fn manifest_key(v1_mac_key: Option<MacKey>, set: &Set) -> Result<ManifestKey, Error> {
+    if let Some(key) = v1_mac_key {
+        return Ok(ManifestKey {
+            key,
+            version: VERSION,
+            mac_source: MAC_SOURCE_SCALAR,
+            mac_key_id: Vec::new(),
+        });
+    }
+    let key = set
+        .key_for(VERSION_PIN, MAC_SOURCE_PIN)
+        .map_err(pin_error)?;
+    let mac_key_id = set
+        .key_id_for(VERSION_PIN, MAC_SOURCE_PIN)
+        .map_err(pin_error)?;
+    Ok(ManifestKey {
+        key,
+        version: VERSION_PIN,
+        mac_source: MAC_SOURCE_PIN,
+        mac_key_id,
+    })
+}
+
+/// The error of a pin unwrap. Go `pinErr`: the three pin sentinels stay as
+/// they are, and each other error gets the prefix `identity bundle pin:`.
+fn pin_error(error: envelope_key::Error) -> Error {
+    use envelope_key::Error::{AmbiguousPin, NoPin, PinCorrupt};
+    if error.any(&|e| matches!(e, PinCorrupt(_) | NoPin | AmbiguousPin)) {
+        Error::Key(error)
+    } else {
+        Error::Pin(error)
+    }
 }
 
 /// Reads the identity file with one bounded read. Go `ReadIdentityFile`.

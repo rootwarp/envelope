@@ -69,30 +69,26 @@ builds each feature and removes its row.
 
 | Input | Go binary | Rust binary |
 |---|---|---|
-| `split` with an identity bundle, for example `fixtures/v2-hybrid/bundle.txt` | writes a v2 shard set to the recorded recipients, exit code 0 | `split with a bundle is not built yet`, exit code 1, no file changes |
-| `split -recipient` with a valid X25519 recipient and a file identity | `no identity bundle in this run; create one with envelope bind`, exit code 1, and an empty `-out` with mode 0700 | `split -recipient is not built yet`, exit code 1, no file changes |
-| `split -recipient` with a valid X25519 recipient and an identity bundle | encrypts to the `-recipient` set and writes a v2 shard set, exit code 0 | `split with a bundle is not built yet`, exit code 1, no file changes |
-| `split -identity bundle.txt -recipient <string>` with a string that is not a recipient | `-recipient: not an age recipient: "<string>"`, the usage line of `split`, exit code 2, no file changes | `split with a bundle is not built yet`, exit code 1, no file changes |
-| `bind` with a valid mode, for example `bind -identity id.txt -recipient age1... -out bundle.txt` | writes or updates the bundle, exit code 0 | `bind is not built yet`, exit code 1, no file changes |
-| `bind` with a valid mode and a `-recipient` or `-add-recipient` string that is not a recipient | `not an age recipient: "<string>"`, the usage lines of `bind`, exit code 2, no file changes | `bind is not built yet`, exit code 1, no file changes |
 | `split` with a hybrid identity, for example `fixtures/v2-hybrid/pq.identity.txt` | `identity is not an X25519 identity`, exit code 1, no file changes | `hybrid keys are not built yet`, exit code 1, no file changes |
-| `restore` and `split` with `fixtures/malformed/identity-plugin-malformed` (a plugin identity line with a bad checksum) | `identity file is invalid`, exit code 1, no file changes | `plugin identities are not built yet`, exit code 1, no file changes |
-| `split` with a valid plugin identity line, for example the `AGE-PLUGIN-` line of `fixtures/v2-plugin-and-native/bundle.txt` alone in a file | `identity file is invalid`, exit code 1, no file changes | `plugin identities are not built yet`, exit code 1, no file changes |
 | `restore` and `split` with `fixtures/malformed/identity-hybrid-corrupt` (a hybrid identity line with a bad checksum) | `identity file is invalid`, exit code 1, no file changes | `hybrid keys are not built yet`, exit code 1, no file changes |
-| `verify` with `fixtures/malformed/identity-plugin-malformed` | `identity file is invalid`, exit code 1, no report, no file changes | `plugin identities are not built yet`, exit code 1, no report, no file changes |
 | `verify` with `fixtures/malformed/identity-hybrid-corrupt` | `identity file is invalid`, exit code 1, no report, no file changes | `hybrid keys are not built yet`, exit code 1, no report, no file changes |
-| `verify -identity bundle.txt` of the v2 set `fixtures/v2-hybrid` | prints the report `result: healthy`, exit code 0, no file changes | `verify with a bundle is not built yet`, exit code 1, no report, no file changes |
-| `restore` or `verify` with `-identity id.txt -identity plug.txt`: the identity of the set and a valid plugin identity line (the plugin line of `fixtures/v2-plugin-and-native/bundle.txt`) | stderr `this run needs 2 plugin interactions, each of which may prompt`, exit code 0. `restore` writes `-out` and prints `restored <n> bytes to <out>`. `verify` prints the report `result: healthy` and changes no file | `plugin identities are not built yet`, exit code 1, no report, no file changes |
+| `split`, `restore`, `verify` or `recipient` with a hybrid bundle, for example `fixtures/v2-hybrid/bundle.txt`, also each malformed bundle of `fixtures/malformed` (each one holds a hybrid identity line) | `split` writes a v2 shard set, `restore` and `verify` of `fixtures/v2-hybrid` succeed, `recipient` prints the recorded set, each with exit code 0. Each malformed bundle gives its recorded Go text | `hybrid keys are not built yet`, exit code 1, no report, no file changes |
 | `restore` or `verify` with `-identity id.txt -identity pq.txt`: the identity of the set and a valid hybrid identity (`fixtures/v2-hybrid/pq.identity.txt`) | exit code 0. `restore` writes `-out` and prints `restored <n> bytes to <out>`. `verify` prints the report `result: healthy` and changes no file | `hybrid keys are not built yet`, exit code 1, no report, no file changes |
 | `split -recipient` with a malformed hybrid recipient: a bech32 string with a correct checksum and the human-readable part `age1pq`, for example `age1pq1kvzza2` | `-recipient: not an age recipient: "<string>"`, the usage line of `split`, exit code 2, no file changes | `hybrid keys are not built yet`, exit code 1, no file changes |
 | `split -identity id.txt -recipient` with a file identity and a hybrid recipient, for example the string of `fixtures/v2-hybrid/pq.recipient.txt` | `no identity bundle in this run; create one with envelope bind`, exit code 1, and an empty `-out` with mode 0700 | `hybrid keys are not built yet`, exit code 1, no file changes |
-| `split -identity bundle.txt -recipient` with an identity bundle and a hybrid recipient, for example `fixtures/v2-hybrid/bundle.txt` and the string of `fixtures/v2-hybrid/pq.recipient.txt` | encrypts to the `-recipient` set and writes a v2 shard set, exit code 0 | `split with a bundle is not built yet`, exit code 1, no file changes |
+| `split -identity bundle.txt -recipient` with an identity bundle and a hybrid recipient, for example `fixtures/v2-hybrid/bundle.txt`, or a bundle of X25519 identities, and the string of `fixtures/v2-hybrid/pq.recipient.txt` | encrypts to the `-recipient` set and writes a v2 shard set, exit code 0 | `hybrid keys are not built yet`, exit code 1, no file changes |
+| `bind -identity pq.txt -recipient <X25519> -out bundle.txt`: a hybrid identity line, for example `fixtures/v2-hybrid/pq.identity.txt` | writes the bundle, exit code 0 | `hybrid keys are not built yet`, exit code 1, no file changes |
+| `bind -identity id.txt -recipient <hybrid> -out bundle.txt`: a hybrid recipient, for example the string of `fixtures/v2-hybrid/pq.recipient.txt`, alone or with a hybrid identity line | writes the bundle, exit code 0 | `hybrid keys are not built yet`, exit code 1, no file changes |
+| `bind -bundle bundle.txt -add-recipient <hybrid>` with a bundle of X25519 recipients | `incompatible recipients: can't mix post-quantum and classic recipients, or the file would be vulnerable to quantum computers`, exit code 1, no file changes | `hybrid keys are not built yet`, exit code 1, no file changes |
+| `bind -bundle bundle.txt -replace-identity pq.txt` with a hybrid identity line | replaces the identity lines, exit code 0 | `hybrid keys are not built yet`, exit code 1, no file changes |
+| `bind -bundle bundle.txt -add-recipient <recipient>` with a hybrid bundle, for example `fixtures/v2-hybrid/bundle.txt` | with an X25519 recipient: `incompatible recipients: can't mix post-quantum and classic recipients, or the file would be vulnerable to quantum computers`, exit code 1, no file changes. With the recorded hybrid recipient: exit code 0 | `hybrid keys are not built yet`, exit code 1, no file changes |
+| `bind -bundle bundle.txt -replace-identity id.txt` with a hybrid bundle, for example `fixtures/v2-hybrid/bundle.txt` | replaces the identity lines, exit code 0 | `hybrid keys are not built yet`, exit code 1, no file changes |
 | `restore` or `verify` with `-identity pq.txt` only: a valid hybrid identity and a v1 set | `identity has no X25519 scalar`, exit code 1, no report, no file changes | `hybrid keys are not built yet`, exit code 1, no report, no file changes |
 
-The reason: the Rust binary checks the kind of each identity line before it
-parses the line. `verify` uses the same checks as `restore`. Thus an input of a
-later feature never gets a text that hides the feature, for example
-`identity file is invalid` for a valid plugin line.
+The reason: the Rust binary checks each identity line for the hybrid prefix
+before it parses the file, also in a bundle. `verify` uses the same checks as
+`restore`. Thus an input of a later feature never gets a text that hides the
+feature, for example `identity file is invalid` for a valid hybrid line.
 
 ## Recipient strings
 
@@ -105,7 +101,7 @@ and a recorded recipient of a bundle. These rows are different:
 |---|---|---|
 | A plugin recipient `age1<name>1…`, for example `age1envfixture1qy94xp7l` of `fixtures/v2-plugin-and-native/bundle.txt` | uses the recipient. The plugin `age-plugin-<name>` starts when the file key is wrapped | `ErrBadRecipient` with the text `not an age recipient: "<string>": this build has no plugin support (use envelope-legacy)`. No process starts |
 | A plugin recipient with a plugin name of more than 79 characters | uses the recipient, as in the row above | `ErrBadRecipient` with the text `not an age recipient: "<string>"`, with no plugin reason |
-| An identity file or an identity bundle with a plugin identity line whose plugin name has more than 71 characters, that is a human-readable part `AGE-PLUGIN-<name>-` of more than 83 characters | reads the file, and the plugin line is an identity of the run | `identity file is invalid` for the full file. No process starts. At this stage no command of the Rust binary reads a bundle or a plugin identity line |
+| An identity file or an identity bundle with a plugin identity line whose plugin name has more than 71 characters, that is a human-readable part `AGE-PLUGIN-<name>-` of more than 83 characters | reads the file, and the plugin line is an identity of the run | `identity file is invalid` for the full file. No process starts |
 | A string that holds the prefix of an identity line, in uppercase or in lowercase, for example an X25519 identity line in place of its recipient | `ErrBadRecipient` with the text `not an age recipient: "<the line>"` | `ErrBadRecipient` with the text `not an age recipient: the value is an identity line, which is secret` |
 
 The reasons:
@@ -117,6 +113,41 @@ The reasons:
   characters. The Go decoder has no limit.
 - No error text of the Rust binary holds an identity line (I-17). The Go
   binary quotes each string that it refuses.
+
+## Plugin identities and hardware recipients
+
+The Rust binary has no plugin support (FR-RS-11). It loads an `AGE-PLUGIN-`
+identity line, and starts no process. The attempt of that identity fails
+with the diagnosis `plugin identity cannot decrypt: this build has no
+plugin support (use envelope-legacy)`, and the other identities are still
+tried. The Go binary starts the plugin `age-plugin-<name>` and asks for a
+PIN on the terminal. Thus these rows are different. Each row of the Go
+binary is for a machine with the plugin and a terminal. The Rust row is the
+same on each machine.
+
+| Input | Go binary | Rust binary |
+|---|---|---|
+| `restore` or `verify` with `fixtures/v2-plugin-and-native/bundle.txt` alone: the only identity is a plugin stub | stderr `using <path of the plugin>`, then the plugin unwraps the pin and decrypts, exit code 0. With no terminal: `this identity needs a PIN and there is no terminal to ask on`, exit code 1 | `plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy): <in>/manifest.age`, exit code 1, no report, no file changes |
+| `restore` or `verify` with a bundle that holds a plugin stub and a native identity that opens the set, for example `-identity bundle.txt -identity paper.txt` of `fixtures/v2-plugin-and-native`, or `-identity id.txt -identity stub.txt` | stderr `this run needs <n> plugin interactions, each of which may prompt` before the other lines. Exit code 0 | the same exit code, files and stdout. stderr has no line about the plugin |
+| `split` with a bundle that records a plugin recipient and no `-recipient`, for example `fixtures/v2-plugin-and-native/bundle.txt` | the plugin wraps the file key, and the split writes a v2 shard set, exit code 0. With no plugin on `PATH`: `failed to wrap key for recipient #0: ...`, exit code 1, and an empty `-out` | `the identity bundle records a recipient that this build cannot encrypt to; give native recipients with -recipient: not an age recipient: "<string>": this build has no plugin support (use envelope-legacy)`, exit code 1. `-out` is not made |
+| `split -recipient <native>` with a bundle whose only identity is a plugin stub | the plugin unwraps the pin, and the split writes a v2 shard set, exit code 0. With no terminal: `this identity needs a PIN and there is no terminal to ask on`, exit code 1, and an empty `-out` | `identity bundle pin: plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy)`, exit code 1, and an empty `-out` with mode 0700 |
+| `bind -bundle bundle.txt -add-recipient <native>` with a bundle that records a plugin recipient | the plugin unwraps the pin, and the seed is wrapped to the larger set, exit code 0. With no terminal: `this identity needs a PIN and there is no terminal to ask on`, exit code 1 | `not an age recipient: "<string>": this build has no plugin support (use envelope-legacy)`, the usage lines of `bind`, exit code 2, no file changes |
+| A split to one plugin recipient | the warning `only one recipient (<string>): if that key is lost, ...` | no warning: the Rust binary refuses each plugin recipient before the split |
+
+The reasons:
+
+- The Rust binary has no plugin support, and it starts no process (I-13).
+  Each Rust text that is not a Go text names `envelope-legacy`, the Go
+  binary.
+- The Go lines about the plugin describe the plugin interactions. The Rust
+  binary has none.
+- A recorded plugin recipient cannot be the recipient set of a Rust split.
+  The text names `-recipient`, because `split -recipient` with native
+  recipients works with that bundle if a native identity unwraps the pin.
+- `bind -add-recipient` parses the full recipient set before the unwrap, as
+  Go does. The Rust parse refuses the recorded plugin recipient with
+  `ErrBadRecipient`, and the binary gives the usage error of Go `bindAction`
+  for that sentinel.
 
 ## The text of a cancel
 

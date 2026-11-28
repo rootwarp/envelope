@@ -138,6 +138,12 @@ jobs:
       - name: Interop (many-directory demo of P5)
         run: scripts/interop.sh multidir target/${{ matrix.target }}/release/envelope
 
+      # The demo of P6: bundles of X25519 keys and manifest v2 in both
+      # directions, and each binary reads and updates a bundle of the other.
+      # The release binary of the restore step runs.
+      - name: Interop (bundle and manifest v2 demo of P6)
+        run: scripts/interop.sh v2 target/${{ matrix.target }}/release/envelope
+
       - name: cargo deny
         if: runner.os == 'Linux'
         run: |

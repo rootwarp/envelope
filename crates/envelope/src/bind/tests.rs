@@ -226,13 +226,13 @@ fn test_bind_bad_recipient_is_a_usage_error() {
 #[test]
 fn test_bind_gives_the_other_pipeline_errors() {
     let got = record(&["-bundle", "b", "-replace-identity", "x"], || {
-        Some(envelope_pipeline::Error::NotBuilt(Feature::Bind))
+        Some(envelope_pipeline::Error::NotBuilt(Feature::HybridKeys))
     });
     assert!(
         matches!(
             got.result,
             Err(Error::Pipeline(envelope_pipeline::Error::NotBuilt(
-                Feature::Bind
+                Feature::HybridKeys
             )))
         ),
         "{:?}",
@@ -241,27 +241,35 @@ fn test_bind_gives_the_other_pipeline_errors() {
     assert_eq!(got.stderr, b"status line\n");
 }
 
-// The row calls the pipeline, and does not use the stub of the table.
+// The row calls the pipeline, and does not use the stub of the table. The
+// pipeline gives the Go text of the stat of a missing bundle.
 #[test]
 fn test_bind_handler_calls_the_pipeline() {
     let cancel = Arc::default();
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let missing = std::env::temp_dir().join(format!(
+        "envelope-bind-handler-{}/bundle.txt",
+        std::process::id()
+    ));
     let result = bind(
-        &invocation(&["-bundle", "b", "-add-recipient", "r"]),
+        &invocation(&[
+            "-bundle",
+            missing.to_str().expect("UTF-8"),
+            "-add-recipient",
+            "r",
+        ]),
         &mut Io {
             stdout: &mut stdout,
             stderr: &mut stderr,
             cancel: &cancel,
         },
     );
-    assert!(
-        matches!(
-            result,
-            Err(Error::Pipeline(envelope_pipeline::Error::NotBuilt(
-                Feature::Bind
-            )))
-        ),
-        "{result:?}"
+    let Err(Error::Pipeline(error)) = &result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(
+        error.to_string(),
+        format!("stat {}: no such file or directory", missing.display())
     );
     assert!(stdout.is_empty() && stderr.is_empty());
     assert!(matches!(BIND.action, Action::Run(_)));

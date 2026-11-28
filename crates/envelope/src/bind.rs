@@ -4,10 +4,8 @@
 //! flag of a mode can be required, so each flag is optional and the handler
 //! selects the mode. A command line that selects no mode, or more than one,
 //! is a usage error with the Go text and the three usage lines. A recipient
-//! string that the pipeline refuses is also a usage error, as in Go.
-//!
-//! The pipeline of `bind` comes with the bundles. Until then a valid command
-//! line gives `bind is not built yet`, exit code 1, and no file changes.
+//! string that the pipeline refuses is also a usage error, as in Go. A
+//! valid command line makes or updates the bundle and prints nothing.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -65,7 +63,8 @@ pub(crate) const BIND: Command = Command {
 fn bind(invocation: &Invocation, io: &mut Io<'_>) -> Result<(), Error> {
     let session = Session::new(Cancel::new(Arc::clone(io.cancel)));
     bind_with(invocation, io, |options, status| {
-        session.bind(options, status)
+        // bind prints nothing on success, as in Go.
+        session.bind(options, status).map(drop)
     })
 }
 

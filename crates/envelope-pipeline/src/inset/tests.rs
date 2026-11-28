@@ -270,7 +270,7 @@ mod multi {
     use envelope_manifest::{Fields, Manifest, Sealer};
 
     use crate::deps::Deps;
-    use crate::error::{Error, Feature};
+    use crate::error::Error;
     use crate::inset::{
         Candidate, ManifestGroup, Member, ShardSet, choose_manifest, gather_manifests,
         group_candidates, open_manifest, open_shard_set, resolve_in_dirs,
@@ -398,15 +398,8 @@ mod multi {
         scan_all: bool,
     ) -> (ShardSet, String) {
         let mut status = Vec::new();
-        let (shards, _) = open_shard_set(
-            session,
-            &[set.identity()],
-            dirs,
-            scan_all,
-            Feature::RestoreBundle,
-            &mut status,
-        )
-        .unwrap_or_else(|error| panic!("the shard set opens: {error}"));
+        let (shards, _) = open_shard_set(session, &[set.identity()], dirs, scan_all, &mut status)
+            .unwrap_or_else(|error| panic!("the shard set opens: {error}"));
         (shards, String::from_utf8(status).expect("UTF-8"))
     }
 
@@ -466,12 +459,8 @@ mod multi {
 
     /// Loads the identity set of `identity`.
     fn load(identity: &Path) -> envelope_key::Set {
-        crate::keys::load_set(
-            &[identity.to_path_buf()],
-            &Cancel::default(),
-            Feature::RestoreBundle,
-        )
-        .expect("load the identity")
+        crate::keys::load_set(&[identity.to_path_buf()], &Cancel::default())
+            .expect("load the identity")
     }
 
     /// The sealer of the tests: the recipient of one identity.
@@ -2239,12 +2228,7 @@ fn test_v2_manifest_with_a_bare_identity_gives_the_go_no_pin_text() {
 #[test]
 fn test_v2_manifest_with_the_scalar_source_gives_the_go_text() {
     let set = Copied::new("geometry/3-5");
-    let keys = crate::keys::load_set(
-        &[set.identity()],
-        &Cancel::default(),
-        Feature::RestoreBundle,
-    )
-    .expect("load");
+    let keys = crate::keys::load_set(&[set.identity()], &Cancel::default()).expect("load");
     let recipients = envelope_key::new_recipient_set(&keys.identities()[0]).expect("recipients");
     let digest = format!("\"{}\"", "A".repeat(43) + "=");
     let body = format!(

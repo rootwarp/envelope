@@ -1,5 +1,5 @@
-//! `verify`: the check of a v1 shard set from one or more directories. The
-//! Go source is `Verify` of `internal/pipeline/verify.go`.
+//! `verify`: the check of a v1 or a v2 shard set from one or more
+//! directories. The Go source is `Verify` of `internal/pipeline/verify.go`.
 //!
 //! `verify` is `restore` with a full scan and a sink that counts
 //! (architecture section 9.4):
@@ -23,7 +23,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use crate::Session;
-use crate::error::{Error, Feature};
+use crate::error::Error;
 use crate::inset::{ShardSet, open_shard_set, shard_name};
 use crate::restore::{decrypt_payload, payload_error, reconstruct, usable};
 
@@ -204,7 +204,6 @@ pub(crate) fn verify(
         &options.identity_paths,
         &options.in_dirs,
         true,
-        Feature::VerifyBundle,
         status,
     )?;
     let mut report = VerifyReport {

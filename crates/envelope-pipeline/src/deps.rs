@@ -49,6 +49,10 @@ pub(crate) type BeforeShardWrite = Box<dyn Fn(usize, &Cancel)>;
 /// `manifest.age.tmp` is made. An error stops the split there.
 pub(crate) type FailManifestWrite = Box<dyn Fn() -> Result<(), crate::Error>>;
 
+/// Runs in `bind` immediately before the cancel check of the commit.
+#[cfg(test)]
+pub(crate) type BeforeBundleCommit = Box<dyn Fn(&Cancel)>;
+
 /// The seams of one run. Each `None` is production.
 #[derive(Default)]
 pub(crate) struct Deps {
@@ -82,6 +86,11 @@ pub(crate) struct Deps {
     /// A test compares the two passes.
     #[cfg(test)]
     pub(crate) keep_every_shard: bool,
+    /// Runs in `bind` immediately before the cancel check of the commit: the
+    /// create of a new bundle, or the rename of an updated bundle. A test
+    /// sets the token there.
+    #[cfg(test)]
+    pub(crate) before_bundle_commit: Option<BeforeBundleCommit>,
     /// Runs in `split` after `manifest.age.tmp` is written and synced, and
     /// before the commit. A test cancels there.
     #[cfg(test)]

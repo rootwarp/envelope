@@ -5,14 +5,12 @@
 //!
 //! The handler checks `(k, n)` before it calls the pipeline, as the Go
 //! handler does. A bad geometry is a usage error with the Go text, and no
-//! file changes. The pipeline writes a v1 shard set, and its two status
+//! file changes. The pipeline writes a v1 or a v2 shard set, and its status
 //! lines go to stderr.
 //!
 //! The strings of `-recipient` go to the pipeline as the operator gave them.
 //! A string that the pipeline refuses is a usage error with the prefix
-//! `-recipient:`, as in Go. A valid set makes a v2 shard set, which comes
-//! with the bundles: until then the pipeline gives `split -recipient is not
-//! built yet`.
+//! `-recipient:`, as in Go. A valid set makes a v2 shard set.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -312,13 +310,13 @@ mod tests {
                 stderr: &mut stderr,
                 cancel: &cancel,
             },
-            |_, _| Err(envelope_pipeline::Error::NotBuilt(Feature::SplitBundle)),
+            |_, _| Err(envelope_pipeline::Error::NotBuilt(Feature::HybridKeys)),
         );
         assert!(
             matches!(
                 &result,
                 Err(Error::Pipeline(envelope_pipeline::Error::NotBuilt(
-                    Feature::SplitBundle
+                    Feature::HybridKeys
                 )))
             ),
             "{result:?}"

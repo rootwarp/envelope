@@ -4,8 +4,8 @@
 //!
 //! The tests call `run` in the process. Each expected text is the text of the
 //! Go binary of this tree, except the layout changes of the help pages that
-//! `known-differences.md` lists. The v2 split comes with the bundles, so a
-//! valid `-recipient` set gives `split -recipient is not built yet`.
+//! `known-differences.md` lists. A valid `-recipient` set with a file
+//! identity gives the Go ErrNoPin text.
 //! `tests/acceptance.rs` has the acceptance tests of the command against the
 //! built binary.
 
@@ -515,11 +515,13 @@ fn test_split_bad_recipient_is_a_usage_error() {
     }
 }
 
-// A valid -recipient set makes the split v2 (I-9), which comes with the
-// bundles. The split gives the text of the feature, exit code 1, and makes
-// no file. A hybrid recipient gives the text of the hybrid phase.
+// A valid -recipient set with a file identity makes the split v2 (I-9), as
+// in Go. The payload is encrypted, -out is made, and the pin is needed: a
+// file identity has none, so the split gives the Go ErrNoPin text, exit
+// code 1, and an empty -out with mode 0700. A hybrid recipient gives the
+// text of the hybrid phase and makes no file.
 #[test]
-fn test_split_valid_recipient_is_not_built_yet() {
+fn test_split_valid_recipient_with_a_file_identity_gives_err_no_pin() {
     let dir = RecipientDir::new();
     let valid = dir.recipient();
     let other = "age1u9u7dcqgefh2vn8hjwnly22nhz9v3493wcrkn0dfphnnz4u8w4wqecvtaj";
@@ -536,8 +538,17 @@ fn test_split_valid_recipient_is_not_built_yet() {
         ],
     ] {
         let name = format!("{extra:?}");
-        dir.split("id.txt", &extra)
-            .assert_failure(&name, "split -recipient is not built yet");
+        dir.split("id.txt", &extra).assert_failure(
+            &name,
+            "no identity bundle in this run; create one with envelope bind",
+        );
+        let shards = dir.path("shards");
+        assert_eq!(
+            fs::read_dir(&shards).expect("-out was made").count(),
+            0,
+            "{name}: a file in -out"
+        );
+        fs::remove_dir(&shards).expect("remove -out");
         dir.assert_unchanged(&name);
     }
     let hybrid = fs::read_to_string(

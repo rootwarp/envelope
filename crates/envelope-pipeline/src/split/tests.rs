@@ -17,7 +17,7 @@ use envelope_key::Set;
 use super::*;
 use crate::deps::Deps;
 use crate::keys::Bridge;
-use crate::tests::kit::{TempDir, fixture, sha256_hex, write_identity};
+use crate::tests::kit::{TempDir, fixture, plugin_stub, sha256_hex, write_identity};
 use crate::{Cancel, RestoreOptions, Session};
 
 /// Gives the erasure error of `validate_kn(k, n)`.
@@ -199,6 +199,11 @@ fn set_names(n: usize) -> Vec<String> {
     want.insert(0, "manifest.age".to_owned());
     want.sort();
     want
+}
+
+/// The bytes of the file at `path`. The files of a test are small.
+fn read_file(path: impl AsRef<Path>) -> Vec<u8> {
+    fs::read(path).expect("read the file")
 }
 
 fn mode(path: &Path) -> u32 {
@@ -655,8 +660,10 @@ fn test_split_missing_identity_is_the_open_error() {
     assert!(!options.out_dir.exists());
 }
 
-// TestSplitRejectsBadIdentity, and the features of a later phase: each
-// gives its text before -out is touched. The texts hold no identity line.
+// TestSplitRejectsBadIdentity, and a hybrid key of a later phase: each
+// gives its text before -out is touched. The texts hold no identity line. A
+// plugin line with no bundle is not one X25519 identity, so it gives the
+// error of Go Single. A bundle with no pin gives the Go parse error.
 #[test]
 fn test_split_refuses_a_bad_identity_before_out() {
     let scratch = Scratch::new();
@@ -676,11 +683,12 @@ fn test_split_refuses_a_bad_identity_before_out() {
         (hybrid, "hybrid keys are not built yet"),
         (
             "AGE-PLUGIN-X-1QQQQ\n".to_owned(),
-            "plugin identities are not built yet",
+            "identity file is invalid",
         ),
+        (format!("{}\n", plugin_stub()), "identity file is invalid"),
         (
             format!("# envelope-bundle: v1\n{line}\n"),
-            "split with a bundle is not built yet",
+            "identity bundle has an unknown or malformed field",
         ),
     ];
     for (content, want) in cases {
@@ -1241,28 +1249,41 @@ fn test_split_hybrid_recipient_is_not_built_yet() {
     assert!(!options.out_dir.exists(), "-out was made");
 }
 
-// A valid -recipient set is the v2 path (I-9), which a later phase builds.
-// The split gives the text of the feature and touches no file.
+// TestSplitFRYK05 with a file identity: a valid -recipient set is the v2
+// path (I-9). The payload is encrypted, and the pin is needed at step 7. A
+// file identity has no pin, so the split gives the Go ErrNoPin text, and
+// -out stays empty with mode 0700, as in Go.
 #[test]
-fn test_split_with_recipients_is_not_built_yet() {
+fn test_split_file_identity_with_recipients_gives_err_no_pin() {
     let scratch = Scratch::new();
     let valid = scratch.recipient();
     let options = with_recipients(scratch.options("out"), &[&valid, &format!(" {valid}\n")]);
-    let (result, status) = scratch.split(&options, Deps::default());
-    let error = result.expect_err("v2 is not built");
+    let encrypted = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&encrypted);
+    let deps = Deps {
+        at_ciphertext: Some(Box::new(move |_| seen.set(true))),
+        ..Deps::default()
+    };
+    let (result, status) = scratch.split(&options, deps);
+    let error = result.expect_err("no pin");
     assert!(
-        matches!(error, Error::NotBuilt(Feature::SplitRecipient)),
+        matches!(error, Error::Key(envelope_key::Error::NoPin)),
         "{error:?}"
     );
-    assert_eq!(error.to_string(), "split -recipient is not built yet");
+    assert_eq!(
+        error.to_string(),
+        "no identity bundle in this run; create one with envelope bind"
+    );
     assert!(!error.is_bad_recipient());
+    assert!(encrypted.get(), "the pin was needed before the encrypt");
     assert!(status.is_empty(), "{status}");
-    assert!(!options.out_dir.exists(), "-out was made");
+    assert!(names(&options.out_dir).is_empty(), "a file was made");
+    assert_eq!(mode(&options.out_dir), 0o700);
 }
 
 // The identity file is read and parsed before the recipient strings, as in
-// Go: an absent identity, an empty file, an invalid line and a bundle give
-// their own texts.
+// Go: an absent identity, an empty file, an invalid line and a bundle with
+// no pin give their own texts.
 #[test]
 fn test_split_reads_the_identity_before_the_recipients() {
     let scratch = Scratch::new();
@@ -1295,7 +1316,9 @@ fn test_split_reads_the_identity_before_the_recipients() {
     let (result, _) = scratch.split(&options, Deps::default());
     assert_eq!(
         result.expect_err("a bundle").to_string(),
-        "split with a bundle is not built yet"
+        "identity bundle has an unknown or malformed field"
     );
     assert!(!options.out_dir.exists(), "-out was made");
 }
+
+mod v2;

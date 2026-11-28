@@ -582,9 +582,10 @@ fn test_verify_with_no_directory_gives_the_go_text() {
     assert!(matches!(error, Error::NoInDirectory), "{error:?}");
 }
 
-// A bundle gives the verify text, after the manifest is read.
+// A hybrid bundle gives the text of the later phase, after the manifest is
+// read.
 #[test]
-fn test_verify_with_a_bundle_is_not_built_yet() {
+fn test_verify_with_a_hybrid_bundle_is_not_built_yet() {
     let set = Copied::new("geometry/3-5");
     let mut bundle = options(&set);
     bundle.identity_paths = vec![crate::tests::kit::fixture("v2-hybrid/bundle.txt")];
@@ -592,10 +593,10 @@ fn test_verify_with_a_bundle_is_not_built_yet() {
         .verify(&bundle, &mut Vec::new())
         .expect_err("a bundle");
     assert!(
-        matches!(error, Error::NotBuilt(Feature::VerifyBundle)),
+        matches!(error, Error::NotBuilt(Feature::HybridKeys)),
         "{error:?}"
     );
-    assert_eq!(error.to_string(), "verify with a bundle is not built yet");
+    assert_eq!(error.to_string(), "hybrid keys are not built yet");
 
     // The manifest is read first.
     fs::remove_file(set.shards().join("manifest.age")).expect("remove");

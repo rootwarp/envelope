@@ -40,7 +40,7 @@ use envelope_key::Set;
 use envelope_manifest::Manifest;
 
 use crate::deps::Deps;
-use crate::error::{Error, Feature, manifest_text, with_path};
+use crate::error::{Error, manifest_text, with_path};
 use crate::keys::{Bridge, identity_source, is_canceled, is_wrong_identity};
 use crate::{Cancel, Session};
 
@@ -156,9 +156,6 @@ pub(crate) struct ShardSet {
 ///    difference between `verify` (true) and `restore` (false), as ADR 0011
 ///    gives.
 ///
-/// An identity bundle gives [`Error::NotBuilt`] with `bundle`, the feature
-/// of the command.
-///
 /// # Errors
 ///
 /// [`Error::NoInDirectory`], the errors of [`resolve_in_dirs`], the
@@ -169,7 +166,6 @@ pub(crate) fn open_shard_set(
     identity_paths: &[PathBuf],
     in_dirs: &[PathBuf],
     scan_all: bool,
-    bundle: Feature,
     status: &mut dyn Write,
 ) -> Result<(ShardSet, Set), Error> {
     if in_dirs.is_empty() {
@@ -191,7 +187,7 @@ pub(crate) fn open_shard_set(
     }
     let (groups, order) = group_candidates(candidates);
 
-    let set = crate::keys::load_set(identity_paths, session.cancel(), bundle)?;
+    let set = crate::keys::load_set(identity_paths, session.cancel())?;
     crate::keys::probe_v1_key(&set)?;
     let identity_path = identity_source(&set, identity_paths);
     let manifest = choose_manifest(

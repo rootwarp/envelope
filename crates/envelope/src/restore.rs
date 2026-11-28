@@ -207,13 +207,13 @@ mod tests {
                 stderr: &mut stderr,
                 cancel: &cancel,
             },
-            |_, _| Err(envelope_pipeline::Error::NotBuilt(Feature::RestoreBundle)),
+            |_, _| Err(envelope_pipeline::Error::NotBuilt(Feature::HybridKeys)),
         );
         assert!(
             matches!(
                 &result,
                 Err(Error::Pipeline(envelope_pipeline::Error::NotBuilt(
-                    Feature::RestoreBundle
+                    Feature::HybridKeys
                 )))
             ),
             "{result:?}"

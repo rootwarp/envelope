@@ -137,31 +137,60 @@ fn assert_not_built(path: &Path, want: &str) {
     assert!(fs::read(path).expect("read") == before, "the file changed");
 }
 
-const BUNDLE: &str = "recipient with a bundle is not built yet";
 const HYBRID: &str = "hybrid keys are not built yet";
-const PLUGIN: &str = "plugin identities are not built yet";
 
-// A bundle gives the recorded set in Go. Before the bundle phase, the
-// command says that it is not built, also for a bundle with one X25519
-// identity line.
+// TestRecipientBundleOrder and TestRecipientBundlePluginZeroInteractions: a
+// bundle gives its recorded set, one string for each recipient, in bundle
+// order. The bundle of a plugin recipient gives the plugin string first, and
+// no process starts.
 #[test]
-fn test_recipient_with_a_bundle_is_not_built_yet() {
+fn test_recipient_of_a_bundle_is_the_recorded_set_in_bundle_order() {
+    let dir = kit::TempDir::new();
+    let (a, rec_a) = kit::native(&dir, "a.txt");
+    let (_, rec_b) = kit::native(&dir, "b.txt");
+    let bundle = dir.join("bundle.txt");
+    kit::bind_create(&[a], &[&rec_b, &rec_a, &rec_b], &bundle);
+    let got = session().recipient(&bundle).expect("recipient");
+    assert_eq!(got, [rec_b, rec_a]);
+    assert_no_identity_based(&got.join("\n"));
+
+    let got = session()
+        .recipient(&fixture("v2-plugin-and-native/bundle.txt"))
+        .expect("recipient");
+    assert_eq!(
+        got,
+        [
+            "age1envfixture1qy94xp7l",
+            "age1yet3lup5lmshnsq8nxgvslzwuctcmakdhupucdhwgevga40gvekqursj8w"
+        ]
+    );
+}
+
+// TestRecipientIncompleteBundle: a bundle with no key id and no pin gives
+// ErrBundleField, and another version gives ErrBundleVersion.
+#[test]
+fn test_recipient_of_an_incomplete_bundle_gives_the_go_errors() {
     let dir = TempDir::new();
     let line = new_line(&dir);
-    let native = format!(
-        "# envelope-bundle: v1\n# envelope-recipient: age1a\n# envelope-recipient: age1b\n{line}\n"
-    );
-    for content in [
-        native.clone(),
-        format!("\n \r\n\t # envelope-bundle: v1\n{line}\n"),
-        "# envelope-bundle: v2\n".to_owned(),
+    let path = dir.join("bundle.txt");
+    for (content, want) in [
+        (
+            "# envelope-bundle: v1\n".to_owned(),
+            "identity bundle has an unknown or malformed field",
+        ),
+        (
+            format!("\n \r\n\t # envelope-bundle: v1\n{line}\n"),
+            "identity bundle version is not supported",
+        ),
+        (
+            "# envelope-bundle: v2\n".to_owned(),
+            "identity bundle version is not supported",
+        ),
     ] {
-        let path = dir.join("bundle.txt");
         fs::write(&path, content).expect("write");
-        assert_not_built(&path, BUNDLE);
-    }
-    for file in ["v2-hybrid/bundle.txt", "v2-plugin-and-native/bundle.txt"] {
-        assert_not_built(&fixture(file), BUNDLE);
+        let error = session().recipient(&path).expect_err("refused");
+        assert_eq!(error.to_string(), want);
+        assert_no_identity_based(&error.to_string());
     }
 }
 
@@ -184,6 +213,7 @@ fn test_recipient_with_a_hybrid_key_is_not_built_yet() {
         "malformed/identity-hybrid-on-v1/pq.identity.txt",
         "malformed/identity-hybrid-corrupt/pq.identity.txt",
         "v2-hybrid/pq.identity.txt",
+        "v2-hybrid/bundle.txt",
     ] {
         assert_not_built(&fixture(file), HYBRID);
     }
@@ -196,16 +226,29 @@ fn test_recipient_with_a_hybrid_key_is_not_built_yet() {
     assert_not_built(&path, HYBRID);
 }
 
+// TestRecipientPluginStub: a plugin stub with no bundle has no public key.
+// The error is ErrNoLocalRecipient with the Go hint, and no process starts.
+// A malformed plugin line gives the error of Go Single.
 #[test]
-fn test_recipient_with_a_plugin_identity_is_not_built_yet() {
-    assert_not_built(
-        &fixture("malformed/identity-plugin-malformed/id.txt"),
-        PLUGIN,
-    );
+fn test_recipient_of_a_plugin_stub_gives_err_no_local_recipient() {
     let dir = TempDir::new();
-    let path = dir.join("identity.txt");
-    fs::write(&path, "# stub\r\nAGE-PLUGIN-X-1QQQQ\r\n").expect("write");
-    assert_not_built(&path, PLUGIN);
+    let path = dir.join("stub.txt");
+    fs::write(&path, format!("# stub\r\n{}\r\n", kit::plugin_stub())).expect("write");
+    let error = session().recipient(&path).expect_err("no recipient");
+    assert!(matches!(error, Error::NoLocalRecipient), "{error:?}");
+    assert_eq!(
+        error.to_string(),
+        "plugin identity has no local recipient string: record it with envelope bind, or get \
+         it from the plugin's own listing"
+    );
+    assert_no_identity_based(&error.to_string());
+    for path in [fixture("malformed/identity-plugin-malformed/id.txt"), {
+        fs::write(&path, "AGE-PLUGIN-X-1QQQQ\n").expect("write");
+        path.clone()
+    }] {
+        let error = session().recipient(&path).expect_err("invalid");
+        assert_eq!(error.to_string(), "identity file is invalid");
+    }
 }
 
 // A key prefix in a comment line or in the middle of a line is not a key
@@ -231,25 +274,10 @@ fn test_recipient_prefix_in_a_comment_is_not_a_key_line() {
 
 #[test]
 fn test_not_built_texts() {
-    for (feature, want) in [
-        (Feature::RecipientBundle, BUNDLE),
-        (Feature::HybridKeys, HYBRID),
-        (Feature::PluginIdentities, PLUGIN),
-        (
-            Feature::RestoreBundle,
-            "restore with a bundle is not built yet",
-        ),
-        (
-            Feature::VerifyBundle,
-            "verify with a bundle is not built yet",
-        ),
-        (Feature::SplitBundle, "split with a bundle is not built yet"),
-    ] {
-        let error = Error::NotBuilt(feature);
-        assert_eq!(error.to_string(), want);
-        assert_eq!(error.render(), want.as_bytes());
-        assert!(std::error::Error::source(&error).is_none());
-    }
+    let error = Error::NotBuilt(Feature::HybridKeys);
+    assert_eq!(error.to_string(), HYBRID);
+    assert_eq!(error.render(), HYBRID.as_bytes());
+    assert!(std::error::Error::source(&error).is_none());
 }
 
 // The production seams are empty, and their Debug output names only the
@@ -381,10 +409,53 @@ pub(crate) mod kit {
 
     /// Writes the identity of the fixture directory `set` to `path`.
     pub(crate) fn write_identity(set: &Path, path: &Path) {
-        let data =
-            fs::read_to_string(set.join("identity.bech32data")).expect("read the bech32 data");
+        write_split_identity(&set.join("identity.bech32data"), path);
+    }
+
+    /// Writes the identity of the bech32 data file `data` to `path`. The
+    /// prefix of the line is made at run time.
+    pub(crate) fn write_split_identity(data: &Path, path: &Path) {
+        let data = fs::read_to_string(data).expect("read the bech32 data");
         let prefix = format!("{}{}", "AGE-SECRET-KEY-", 1);
         fs::write(path, format!("{prefix}{}\n", data.trim_end())).expect("write the identity");
+    }
+
+    /// The plugin identity line of `fixtures/v2-plugin-and-native/bundle.txt`:
+    /// the stub of the fake plugin `envfixture`. It holds no key.
+    pub(crate) fn plugin_stub() -> String {
+        fs::read_to_string(fixture("v2-plugin-and-native/bundle.txt"))
+            .expect("read the bundle")
+            .lines()
+            .find(|line| line.starts_with("AGE-PLUGIN-"))
+            .expect("a plugin line")
+            .to_owned()
+    }
+
+    /// Makes the new identity `name` in `dir` and gives its path and its
+    /// recipient string. Go `mustNativeID`.
+    pub(crate) fn native(dir: &TempDir, name: &str) -> (PathBuf, String) {
+        let path = dir.join(name);
+        let session = crate::Session::new(crate::Cancel::default());
+        session.keygen(&path).expect("keygen");
+        let recipient = session.recipient(&path).expect("recipient").remove(0);
+        (path, recipient)
+    }
+
+    /// Makes the bundle `out` of the identity files `identities` and the
+    /// recipient strings `recipients`, with `bind` create.
+    pub(crate) fn bind_create(
+        identities: &[PathBuf],
+        recipients: &[&str],
+        out: &Path,
+    ) -> crate::BindReport {
+        let mode = crate::BindMode::Create {
+            identity_paths: identities.to_vec(),
+            recipients: recipients.iter().map(std::ffi::OsString::from).collect(),
+            out_path: out.to_path_buf(),
+        };
+        crate::Session::new(crate::Cancel::default())
+            .bind(&crate::BindOptions { mode }, &mut Vec::new())
+            .expect("bind create")
     }
 
     /// A copy of one Go-written shard set: `shards/`, `id.txt` and the output

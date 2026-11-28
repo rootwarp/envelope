@@ -1,15 +1,27 @@
 //! `bind`: make or update an identity bundle. The Go source is
-//! `BindOptions` and `Bind` of `internal/pipeline/bind.go`.
+//! `BindOptions`, `BindReport` and `Bind` of `internal/pipeline/bind.go`.
 //!
-//! The bundles come in a later phase of the port. This module has the
-//! options of the three modes, and [`bind`] is a stub that changes no file.
+//! - create reads the identity lines, parses the recipients, makes a new
+//!   bundle with a new seed, and writes it with `O_EXCL` and mode 0600.
+//! - add-recipient unwraps the pin with a native identity of the bundle and
+//!   wraps the same seed to the larger set. The MAC key id does not change.
+//! - replace-identity replaces the identity lines and keeps the pin byte for
+//!   byte.
+//!
+//! The two update modes write `<bundle>.tmp` and commit it by rename. The
+//! cancel token is read immediately before the rename. create reads the
+//! token immediately before the create of `-out`. Only create makes a seed.
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::PathBuf;
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use envelope_key::{Bundle, IdentityFile, Set, new_bundle, parse_recipients};
 
 use crate::Session;
-use crate::error::{Error, Feature};
+use crate::error::Error;
 
 /// The options of [`Session::bind`]. The Go source is `BindOptions` in
 /// `internal/pipeline/bind.go`, with no `Terminal`: the Rust binary starts
@@ -53,15 +65,197 @@ pub enum BindMode {
     },
 }
 
-/// Makes or updates the bundle of `options`. The command is not built yet:
-/// it gives [`Feature::Bind`], writes no status line and changes no file.
+/// What a bind wrote. It holds public values only: no seed and no identity
+/// line. Go `BindReport`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindReport {
+    /// The bundle that the bind wrote.
+    pub path: PathBuf,
+    /// The recorded recipients, in bundle order.
+    pub recipients: Vec<String>,
+    /// The public MAC key id, as 32 lowercase hex characters.
+    pub mac_key_id: String,
+    /// The number of identity lines.
+    pub identities: usize,
+}
+
+/// Makes or updates the bundle of `options`. Go `Bind`. The command writes
+/// no status line.
 pub(crate) fn bind(
     session: &Session,
     options: &BindOptions,
     status: &mut dyn Write,
-) -> Result<(), Error> {
-    let _ = (session, options, status);
-    Err(Error::NotBuilt(Feature::Bind))
+) -> Result<BindReport, Error> {
+    if session.cancel().is_set() {
+        return Err(Error::Canceled);
+    }
+    let _ = status;
+    match &options.mode {
+        BindMode::Create {
+            identity_paths,
+            recipients,
+            out_path,
+        } => create(session, identity_paths, recipients, out_path),
+        BindMode::AddRecipient {
+            bundle_path,
+            recipients,
+        } => add_recipient(session, bundle_path, recipients),
+        BindMode::ReplaceIdentity {
+            bundle_path,
+            identity_paths,
+        } => replace_identity(session, bundle_path, identity_paths),
+    }
+}
+
+/// Makes a new bundle at `out`. Go `bindCreate`.
+fn create(
+    session: &Session,
+    identity_paths: &[PathBuf],
+    recipients: &[OsString],
+    out: &Path,
+) -> Result<BindReport, Error> {
+    let lines = identity_lines(identity_paths)?;
+    let recipients = parse_recipients(recipients)?;
+    // Go NewBundle refuses an empty set before it checks the lines, so an
+    // empty set wins over a line that is not UTF-8.
+    if recipients.is_empty() {
+        return Err(envelope_key::Error::BundleNoRecipient { listing: true }.into());
+    }
+    let mut bundle = new_bundle(&as_strs(&lines)?, &recipients)?;
+    before_commit(session);
+    // The O_EXCL create of write_new is the commit. A cancel seen here
+    // returns before -out exists.
+    if session.cancel().is_set() {
+        return Err(Error::Canceled);
+    }
+    bundle.write_new(out)?;
+    Ok(report(out, &bundle))
+}
+
+/// Wraps the same seed to the recorded set and `recipients`. Go
+/// `bindAddRecipient`.
+fn add_recipient(
+    session: &Session,
+    path: &Path,
+    recipients: &[OsString],
+) -> Result<BindReport, Error> {
+    // One read. The stat comes first, so a missing bundle gives "stat …",
+    // and the unwrap cannot see a file that replaced this one.
+    let file = IdentityFile::read_bundle_file(path)?;
+    let mut bundle = file.bundle()?;
+    let extra = parse_recipients(recipients)?;
+    if extra.is_empty() {
+        return Err(envelope_key::Error::BundleNoRecipient { listing: false }.into());
+    }
+    // The full set is parsed before the set is loaded, as in Go. A recorded
+    // plugin recipient is refused here, because this build cannot wrap to
+    // it.
+    let all: Vec<&str> = bundle
+        .recipients()
+        .iter()
+        .chain(extra.strings())
+        .map(String::as_str)
+        .collect();
+    parse_recipients(&all)?;
+    let set = Set::from_files(
+        std::slice::from_ref(&file),
+        Arc::clone(session.cancel().flag()),
+    )?;
+    bundle.add_recipients(&set, &extra)?;
+    commit(session, &mut bundle, path)
+}
+
+/// Replaces the identity lines of the bundle at `path`. Go
+/// `bindReplaceIdentity`. The pin is not unwrapped.
+fn replace_identity(
+    session: &Session,
+    path: &Path,
+    identity_paths: &[PathBuf],
+) -> Result<BindReport, Error> {
+    let mut bundle = Bundle::read(path)?;
+    let lines = identity_lines(identity_paths)?;
+    bundle.replace_identities(&as_strs(&lines)?)?;
+    commit(session, &mut bundle, path)
+}
+
+/// Writes the updated bundle to `<path>.tmp` and commits it by rename onto
+/// `path`. The rename reads the cancel token of the session immediately
+/// before it runs, so a cancel changes nothing.
+fn commit(session: &Session, bundle: &mut Bundle, path: &Path) -> Result<BindReport, Error> {
+    before_commit(session);
+    bundle
+        .replace(session.cancel().flag(), path, session.deps().txn_options())
+        .map_err(|error| match error {
+            // Go gives context.Canceled itself.
+            envelope_key::Error::File(envelope_filetxn::Error::Canceled) => Error::Canceled,
+            other => Error::Key(other),
+        })?;
+    Ok(report(path, bundle))
+}
+
+/// Runs the seam `before_bundle_commit`. A test sets the token there.
+fn before_commit(session: &Session) {
+    #[cfg(test)]
+    if let Some(before) = &session.deps().before_bundle_commit {
+        before(session.cancel());
+    }
+    #[cfg(not(test))]
+    let _ = session;
+}
+
+/// The report of the bundle at `path`. Go `bindReport`.
+fn report(path: &Path, bundle: &Bundle) -> BindReport {
+    BindReport {
+        path: path.to_path_buf(),
+        recipients: bundle.recipients().to_vec(),
+        mac_key_id: bundle
+            .mac_key_id()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+        identities: bundle.identity_lines().len(),
+    }
+}
+
+/// Reads the identity lines of each file of `paths`, in path order. Go
+/// `readIdentityLines`. Each line is cleared on drop. The crate graph does
+/// not let this crate name the type of `envelope-key` that clears it (D2).
+///
+/// # Errors
+///
+/// - [`envelope_key::Error::InvalidIdentity`] for no path, and for a file
+///   with no identity line.
+/// - The errors of [`IdentityFile::read`] and [`IdentityFile::lines`].
+fn identity_lines(paths: &[PathBuf]) -> Result<Vec<impl Deref<Target = Vec<u8>>>, Error> {
+    if paths.is_empty() {
+        return Err(envelope_key::Error::InvalidIdentity.into());
+    }
+    let mut lines = Vec::new();
+    for path in paths {
+        let got = IdentityFile::read(path)?.lines()?;
+        if got.is_empty() {
+            return Err(envelope_key::Error::InvalidIdentity.into());
+        }
+        lines.extend(got);
+    }
+    Ok(lines)
+}
+
+/// Borrows each line as a `&str`, with no copy of a secret. Go refuses a
+/// line that is not UTF-8 at this point: in `normalizeIdentityLines`, after
+/// the recipients are parsed.
+///
+/// # Errors
+///
+/// [`envelope_key::Error::InvalidIdentity`] for a line that is not UTF-8.
+/// The error holds no part of the line.
+fn as_strs(lines: &[impl Deref<Target = Vec<u8>>]) -> Result<Vec<&str>, Error> {
+    lines
+        .iter()
+        .map(|line| {
+            std::str::from_utf8(line).map_err(|_| envelope_key::Error::InvalidIdentity.into())
+        })
+        .collect()
 }
 
 #[cfg(test)]

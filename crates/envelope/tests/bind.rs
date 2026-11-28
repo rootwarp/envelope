@@ -4,8 +4,7 @@
 //!
 //! The tests call `run` in the process. Each expected text is the text of the
 //! Go binary of this tree, except the layout changes of the help pages that
-//! `known-differences.md` lists. The pipeline of `bind` comes with the
-//! bundles, so a valid command line gives `bind is not built yet`.
+//! `known-differences.md` lists. A valid command line reaches the pipeline.
 //! `tests/acceptance.rs` has the acceptance tests of the command against the
 //! built binary.
 
@@ -45,8 +44,12 @@ envelope bind    -bundle bundle.txt -replace-identity stub.txt";
 const BIND_FLAGS: &str = "bind needs exactly one of -identity/-out, -bundle/-add-recipient, or \
                           -bundle/-replace-identity";
 
-/// The text of the stub of the pipeline.
-const NOT_BUILT: &str = "bind is not built yet";
+/// The Go text of a create with no recipient.
+const NO_RECIPIENT: &str = "identity bundle requires at least one recipient: get the public \
+                            recipient from the plugin's own listing";
+
+/// The Go text of a bundle with no key id and no pin.
+const BUNDLE_FIELD: &str = "identity bundle has an unknown or malformed field";
 
 /// The usage text of the production table at this phase.
 const PRODUCTION_USAGE: &str = "\
@@ -465,9 +468,35 @@ fn test_bind_empty_flags() {
 }
 
 // A command line of each mode passes the mode check and calls the pipeline.
-// The pipeline of bind comes with the bundles, so each one gives the stub
-// text and exit code 1, and no file changes. Go treats create with no
-// -recipient as create, and its pipeline refuses it.
+// Each create with a recipient writes -out and prints nothing. Go treats
+// create with no -recipient as create, and its pipeline refuses it. The
+// bundle of the update modes has no key id and no pin, so the pipeline
+// refuses it with the Go parse error, and no file changes.
+// An identity file with a line that is not UTF-8: as in Go, a bad
+// recipient string gives the usage error and exit code 2 first. With a
+// valid recipient, the line gives `identity file is invalid` and exit code
+// 1. The Go binary of this tree gave each stderr.
+#[test]
+fn test_bind_line_that_is_not_utf8_comes_after_the_recipients() {
+    let dir = BindDir::new();
+    let bad = dir.path("bad.txt");
+    fs::write(&bad, b"\xff\n").expect("write the identity file");
+    let out = dir.path("never.txt");
+    run(&[
+        "bind",
+        "-identity",
+        &bad,
+        "-recipient",
+        "bogus",
+        "-out",
+        &out,
+    ])
+    .assert_usage("bogus", r#"not an age recipient: "bogus""#);
+    run(&["bind", "-identity", &bad, "-recipient", REC, "-out", &out])
+        .assert_failure("valid", "identity file is invalid");
+    assert!(!Path::new(&out).exists(), "bind made -out");
+}
+
 #[test]
 fn test_bind_valid_modes_reach_the_pipeline() {
     let dir = BindDir::new();
@@ -478,6 +507,7 @@ fn test_bind_valid_modes_reach_the_pipeline() {
         dir.path("never.txt"),
     );
     let (identity_eq, out_eq) = (format!("--identity={id}"), format!("-out={out}"));
+    let recipient_eq = format!("--recipient={REC}");
     let before = dir.files();
     let rows: Vec<(&str, Vec<&str>)> = vec![
         (
@@ -502,7 +532,7 @@ fn test_bind_valid_modes_reach_the_pipeline() {
         ),
         (
             "create in the = forms",
-            vec!["bind", &identity_eq, "--recipient=age1x", &out_eq],
+            vec!["bind", &identity_eq, &recipient_eq, &out_eq],
         ),
         (
             "create with no recipient",
@@ -546,7 +576,18 @@ fn test_bind_valid_modes_reach_the_pipeline() {
         ),
     ];
     for (name, list) in rows {
-        run(&list).assert_failure(name, NOT_BUILT);
+        let got = run(&list);
+        if name.starts_with("create") && name != "create with no recipient" {
+            assert_eq!(got.code, EXIT_OK, "{name}: {got:?}");
+            assert!(got.stdout.is_empty() && got.stderr.is_empty(), "{name}");
+            let made = fs::read_to_string(&out).expect("read -out");
+            assert!(made.starts_with("# envelope-bundle: v1\n"), "{name}");
+            fs::remove_file(&out).expect("remove -out");
+        } else if name.starts_with("create") {
+            got.assert_failure(name, NO_RECIPIENT);
+        } else {
+            got.assert_failure(name, BUNDLE_FIELD);
+        }
         assert_eq!(dir.files(), before, "{name}: a file changed");
     }
 }
