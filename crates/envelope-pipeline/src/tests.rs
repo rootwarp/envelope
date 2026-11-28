@@ -207,23 +207,60 @@ fn test_recipient_bundle_header_after_a_comment_is_not_a_bundle() {
     );
 }
 
+// A hybrid bundle is not built yet. A bare file with a hybrid line gives
+// the Go texts of Single, as Go `Recipient` gives them: one hybrid identity
+// is ErrNotX25519, two identities are ErrNotSingleIdentity, and a line that
+// Go does not parse is ErrInvalidIdentity. The Go binary gives each text.
 #[test]
-fn test_recipient_with_a_hybrid_key_is_not_built_yet() {
-    for file in [
-        "malformed/identity-hybrid-on-v1/pq.identity.txt",
-        "malformed/identity-hybrid-corrupt/pq.identity.txt",
-        "v2-hybrid/pq.identity.txt",
-        "v2-hybrid/bundle.txt",
-    ] {
-        assert_not_built(&fixture(file), HYBRID);
-    }
+fn test_recipient_with_a_hybrid_key() {
+    assert_not_built(&fixture("v2-hybrid/bundle.txt"), HYBRID);
     let dir = TempDir::new();
     let line = new_line(&dir);
-    let path = dir.join("identity.txt");
-    // A hybrid line after an X25519 line.
     let hybrid = fs::read_to_string(fixture("v2-hybrid/pq.identity.txt")).expect("read");
-    fs::write(&path, format!("{line}\n{hybrid}")).expect("write");
-    assert_not_built(&path, HYBRID);
+    let both = dir.join("both.txt");
+    fs::write(&both, format!("{line}\n{hybrid}")).expect("write");
+    let garbage = dir.join("garbage.txt");
+    fs::write(&garbage, format!("{hybrid}garbage\n")).expect("write");
+    let stub = dir.join("stub.txt");
+    fs::write(&stub, format!("{hybrid}{}\n", kit::plugin_stub())).expect("write");
+    for (name, path, want) in [
+        (
+            "on v1",
+            fixture("malformed/identity-hybrid-on-v1/pq.identity.txt"),
+            "identity is not an X25519 identity",
+        ),
+        (
+            "v2-hybrid",
+            fixture("v2-hybrid/pq.identity.txt"),
+            "identity is not an X25519 identity",
+        ),
+        (
+            "corrupt",
+            fixture("malformed/identity-hybrid-corrupt/pq.identity.txt"),
+            "identity file is invalid",
+        ),
+        ("garbage", garbage, "identity file is invalid"),
+        (
+            "both",
+            both,
+            "identity file must contain exactly one identity",
+        ),
+        (
+            "plugin stub",
+            stub,
+            "plugin identity has no local recipient string: record it with envelope bind, or get \
+             it from the plugin's own listing",
+        ),
+    ] {
+        let before = fs::read(&path).expect("read");
+        let error = session().recipient(&path).expect_err("refused");
+        assert!(!matches!(error, Error::NotBuilt(_)), "{name}: {error:?}");
+        assert_eq!(error.to_string(), want, "{name}");
+        assert!(
+            fs::read(&path).expect("read") == before,
+            "{name}: the file changed"
+        );
+    }
 }
 
 // TestRecipientPluginStub: a plugin stub with no bundle has no public key.

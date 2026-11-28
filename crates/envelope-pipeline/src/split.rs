@@ -4,7 +4,11 @@
 //! The steps (architecture section 9.2):
 //!
 //! 1. Check `(k, n)`. Read the identity file one time, and build the set.
-//!    A hybrid line gives the text of a feature that is not built yet.
+//!    A bare file with a hybrid line gives the error of the Go load, or it
+//!    has no set in this phase: it is then the v2 path with no pin. A bundle
+//!    with a hybrid line gives the text of a feature that is not built yet,
+//!    but a mixed `-recipient` set is refused as in Go if the bundle loads
+//!    in Go.
 //! 2. Decide v1 or v2 from one boolean: v1 if and only if the identity is a
 //!    bare file identity and there is no `-recipient` (I-9).
 //! 3. Resolve the recipient set: for v1 the recipient of the identity, for
@@ -12,7 +16,12 @@
 //!    string, and a recorded plugin recipient, fail here, before `-out` is
 //!    touched. A `-recipient` set that shares no string with the recorded
 //!    set gives a warning on the status writer.
-//! 4. Check that `-out` is absent or empty. Make it with mode 0700.
+//! 4. Check that `-out` is absent or empty. Then the label rule of age
+//!    refuses a mixed set, and a set of hybrid recipients. Go refuses a
+//!    mixed set at the encrypt, after it makes `-out` and opens `-in`. The
+//!    port makes no file: it gives the Go error of these two steps if a
+//!    check with no change finds it, and then the label error. Make `-out`
+//!    with mode 0700.
 //! 5. Seal the header. Size the ciphertext buffer one time to `k · stripe`
 //!    from the header length and the size of the input file.
 //! 6. Encrypt the input into the buffer. Check the token. Pad with zeros.
@@ -132,10 +141,11 @@ pub struct SplitReport {
 
 /// The keys of one split: the recipient set, the set of the identity file,
 /// and the v1 MAC key. A v2 split has no MAC key here: step 7 gets it from
-/// the pin.
+/// the pin. A bare file of a hybrid identity has no set in this phase, and
+/// no pin: step 7 gives `ErrNoPin`, as in Go.
 struct SplitKeys {
     recipients: RecipientSet,
-    set: Set,
+    set: Option<Set>,
     v1_mac_key: Option<MacKey>,
 }
 
@@ -163,6 +173,9 @@ pub(crate) fn split(
 
     let out = &options.out_dir;
     refuse_occupied(out)?;
+    if let Err(error) = keys.recipients.check_labels() {
+        return Err(refused_set(out, &options.in_path, error));
+    }
     mkdir_all_durable(out, session)?;
     // 0700 under each realistic umask. The chmod is a second guard, kept for
     // symmetry with the 0644 writes that a umask can change.
@@ -194,7 +207,7 @@ pub(crate) fn split(
         at_ciphertext(&buffer);
     }
     // Step 7: after the payload encryption, before the first shard write.
-    let mac_key = match manifest_key(keys.v1_mac_key, &keys.set) {
+    let mac_key = match manifest_key(keys.v1_mac_key, keys.set.as_ref()) {
         Ok(key) => key,
         Err(error) => {
             // The split made no file yet, so the abort removes nothing.
@@ -255,14 +268,20 @@ fn status_lines(ciphertext_len: u64, n: usize, out: &Path) -> Vec<u8> {
 /// v1 if and only if the identity is a bare file identity and there is no
 /// `-recipient` (I-9). The boolean is decided before `-in` or `-out` is
 /// touched. The recipient strings are parsed after the set is built, as in
-/// Go.
+/// Go. The caller checks the label rule of age.
 fn split_keys(
     session: &Session,
     options: &SplitOptions,
     status: &mut dyn Write,
 ) -> Result<SplitKeys, Error> {
     let file = read_identity(session, &options.identity_path)?;
-    refuse_hybrid(&file)?;
+    if let Some(load) = file.bare_hybrid() {
+        load?;
+        return bare_hybrid_keys(&file, &options.recipients);
+    }
+    if let Err(error) = refuse_hybrid(&file) {
+        return hybrid_bundle_keys(&file, &options.recipients, status, error);
+    }
     let cancel = Arc::clone(session.cancel().flag());
     let set = Set::from_files(std::slice::from_ref(&file), cancel)?;
     let v1 = set.bare_file_identity() && options.recipients.is_empty();
@@ -278,9 +297,91 @@ fn split_keys(
     warn_disjoint(&options.recipients, set.recorded_recipients(), status);
     Ok(SplitKeys {
         recipients,
-        set,
+        set: Some(set),
         v1_mac_key,
     })
+}
+
+/// The keys of a bare file of a hybrid identity that Go parses. Go loads the
+/// identity with no scalar, so the split is v2 and Go `Single` gives its
+/// error with no `-recipient`. With a `-recipient` set, the split runs to
+/// step 7 and gives `ErrNoPin`, because the file has no pin. The set of this
+/// phase cannot hold a hybrid identity, so the split has no set.
+///
+/// # Errors
+///
+/// - The error of [`IdentityFile::single`] with no `-recipient`: one hybrid
+///   identity gives [`envelope_key::Error::NotX25519`].
+/// - The errors of [`envelope_key::parse_recipients`] for the `-recipient`
+///   set.
+fn bare_hybrid_keys(file: &IdentityFile, recipients: &[OsString]) -> Result<SplitKeys, Error> {
+    if recipients.is_empty() {
+        return Err(file
+            .single()
+            .err()
+            .map_or(Error::Key(envelope_key::Error::NoPin), Error::Key));
+    }
+    Ok(SplitKeys {
+        recipients: envelope_key::parse_recipients(recipients)?,
+        set: None,
+        v1_mac_key: None,
+    })
+}
+
+/// The keys of a bundle with a hybrid line, for a `-recipient` set with a
+/// hybrid recipient. Go loads the bundle if each field and each line is
+/// valid. Go then parses the strings, writes the disjoint warning, and
+/// refuses a mixed set at the encrypt. The keys have no set: the label
+/// check of the caller refuses the set before the pin step, with the text of
+/// the mixed set or of the hybrid keys.
+///
+/// # Errors
+///
+/// - `not_built` for a bundle that Go does not load, for no `-recipient`,
+///   and for a `-recipient` set of X25519 recipients only. Each one needs
+///   the hybrid identity of a later phase.
+/// - The errors of [`envelope_key::parse_recipients`] for the `-recipient`
+///   set of a bundle that Go loads.
+fn hybrid_bundle_keys(
+    file: &IdentityFile,
+    recipients: &[OsString],
+    status: &mut dyn Write,
+    not_built: Error,
+) -> Result<SplitKeys, Error> {
+    let Some(Ok(recorded)) = file.hybrid_bundle_recipients() else {
+        return Err(not_built);
+    };
+    if recipients.is_empty() {
+        return Err(not_built);
+    }
+    let set = envelope_key::parse_recipients(recipients)?;
+    // A set that the label check passes needs the pin of the hybrid bundle.
+    if set.check_labels().is_ok() {
+        return Err(not_built);
+    }
+    warn_disjoint(recipients, &recorded, status);
+    Ok(SplitKeys {
+        recipients: set,
+        set: None,
+        v1_mac_key: None,
+    })
+}
+
+/// The error of a split whose recipient set the label rule refuses. Go
+/// refuses the set at the encrypt, after it makes `-out` and opens `-in`.
+/// The port makes no file. It gives the Go error of the mkdir that comes
+/// before the first directory is made, then the Go error of the open of
+/// `-in`, and then `error`.
+fn refused_set(out: &Path, in_path: &Path, error: envelope_key::Error) -> Error {
+    // The stat of `out` finds each error of mkdir_all_durable that comes
+    // before a mkdir: a parent that is a file makes the stat of `out` fail.
+    if let Err(mkdir) = missing_dir(out) {
+        return mkdir;
+    }
+    if let Err(open) = File::open(in_path) {
+        return OsError::new("open", in_path, open).into();
+    }
+    Error::Key(error)
 }
 
 /// The recipient set of a v2 split: the `-recipient` set, else the recorded
@@ -345,7 +446,7 @@ fn warn_disjoint(chosen: &[OsString], recorded: &[String], status: &mut dyn Writ
 /// For v2: [`Error::Key`] with [`envelope_key::Error::PinCorrupt`],
 /// [`envelope_key::Error::NoPin`] or [`envelope_key::Error::AmbiguousPin`],
 /// and [`Error::Pin`] for each other error of the unwrap. Go `pinErr`.
-fn manifest_key(v1_mac_key: Option<MacKey>, set: &Set) -> Result<ManifestKey, Error> {
+fn manifest_key(v1_mac_key: Option<MacKey>, set: Option<&Set>) -> Result<ManifestKey, Error> {
     if let Some(key) = v1_mac_key {
         return Ok(ManifestKey {
             key,
@@ -354,6 +455,8 @@ fn manifest_key(v1_mac_key: Option<MacKey>, set: &Set) -> Result<ManifestKey, Er
             mac_key_id: Vec::new(),
         });
     }
+    // A file with no set has no pin: Go `KeyFor(2, 1)` gives ErrNoPin.
+    let set = set.ok_or(Error::Key(envelope_key::Error::NoPin))?;
     let key = set
         .key_for(VERSION_PIN, MAC_SOURCE_PIN)
         .map_err(pin_error)?;
@@ -409,20 +512,9 @@ fn refuse_occupied(out: &Path) -> Result<(), Error> {
 /// parent of each directory that it makes. Go `mkdirAllDurable`. The texts
 /// name the cleaned path, as in Go.
 fn mkdir_all_durable(path: &Path, session: &Session) -> Result<(), Error> {
-    // An empty element is ignored: this is Go filepath.Clean.
-    let path = envelope_filetxn::join(path, "");
-    if path.as_os_str().is_empty() || path == Path::new(".") {
+    let Some(path) = missing_dir(path)? else {
         return Ok(());
-    }
-    match fs::metadata(&path) {
-        Ok(metadata) if metadata.is_dir() => return Ok(()),
-        Ok(_) => {
-            let error = io::Error::new(io::ErrorKind::NotADirectory, "not a directory");
-            return Err(OsError::new("mkdir", &path, error).into());
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(OsError::new("stat", &path, error).into()),
-    }
+    };
     let parent = envelope_filetxn::dir(&path);
     if parent != path {
         mkdir_all_durable(&parent, session)?;
@@ -436,6 +528,30 @@ fn mkdir_all_durable(path: &Path, session: &Session) -> Result<(), Error> {
     envelope_filetxn::begin(parent, session.deps().txn_options())
         .sync_dir()
         .map_err(Error::Txn)
+}
+
+/// The first step of [`mkdir_all_durable`] for `path`: the cleaned path if
+/// it is missing, and `None` for a directory or for no path. An empty
+/// element is ignored: this is Go filepath.Clean.
+///
+/// # Errors
+///
+/// The Go text `mkdir <path>: not a directory` for a path that is not a
+/// directory, and the error of the stat for each other failure.
+fn missing_dir(path: &Path) -> Result<Option<PathBuf>, Error> {
+    let path = envelope_filetxn::join(path, "");
+    if path.as_os_str().is_empty() || path == Path::new(".") {
+        return Ok(None);
+    }
+    match fs::metadata(&path) {
+        Ok(metadata) if metadata.is_dir() => Ok(None),
+        Ok(_) => {
+            let error = io::Error::new(io::ErrorKind::NotADirectory, "not a directory");
+            Err(OsError::new("mkdir", &path, error).into())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Some(path)),
+        Err(error) => Err(OsError::new("stat", &path, error).into()),
+    }
 }
 
 /// Aborts the transaction if the token is set, and gives the cancel. The

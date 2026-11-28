@@ -560,6 +560,46 @@ fn test_split_valid_recipient_with_a_file_identity_gives_err_no_pin() {
     dir.assert_unchanged("hybrid");
 }
 
+/// The Go text of a mixed recipient set: the label error of age v1.3.1.
+const MIXED: &str = "incompatible recipients: can't mix post-quantum and classic recipients, or \
+                     the file would be vulnerable to quantum computers";
+
+// A mixed -recipient set, in each order: the Go text, exit code 1 and no
+// usage line, as in Go. Go makes -out before the encrypt refuses the set.
+// The port makes no file (known-differences.md). A string that is not a
+// recipient wins over the mixed set, with the usage error.
+#[test]
+fn test_split_refuses_a_mixed_recipient_set() {
+    let dir = RecipientDir::new();
+    let valid = dir.recipient();
+    let hybrid = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/v2-hybrid/pq.recipient.txt"),
+    )
+    .expect("read the hybrid recipient");
+    let hybrid = hybrid.trim_end();
+    for extra in [
+        vec!["-recipient", &valid, "-recipient", hybrid],
+        vec!["-recipient", hybrid, "--recipient", &valid],
+    ] {
+        let name = format!("{:?}", &extra[..2]);
+        dir.split("id.txt", &extra).assert_failure(&name, MIXED);
+        dir.assert_unchanged(&name);
+    }
+    dir.split(
+        "id.txt",
+        &[
+            "-recipient",
+            &valid,
+            "-recipient",
+            hybrid,
+            "-recipient",
+            "bogus",
+        ],
+    )
+    .assert_usage("bogus", r#"-recipient: not an age recipient: "bogus""#);
+    dir.assert_unchanged("bogus");
+}
+
 // The identity file is read and parsed before the -recipient strings, as in
 // Go: an absent, empty or invalid identity file gives its own text and exit
 // code 1, not the usage error. The Go binary gives each text.

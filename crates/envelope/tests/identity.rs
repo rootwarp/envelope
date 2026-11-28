@@ -436,20 +436,30 @@ fn assert_recipient_not_built(path: &Path, want: &str) {
     );
 }
 
-// A hybrid key of a later phase gives "hybrid keys are not built yet" and
-// exit code 1 (architecture section 17), also in a bundle. The Go binary
-// prints the recorded set of the hybrid bundle, so the Rust binary must not
-// print one line of its own. A malformed plugin line gives the Go text.
+// A hybrid bundle of a later phase gives "hybrid keys are not built yet"
+// and exit code 1 (architecture section 17). The Go binary prints the
+// recorded set of the hybrid bundle, so the Rust binary must not print one
+// line of its own. A bare hybrid identity gives the Go text of Single, and
+// a malformed plugin line gives the Go text.
 #[test]
 fn test_recipient_features_that_are_not_built_yet() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
-    for file in [
-        "v2-hybrid/bundle.txt",
-        "v2-hybrid/pq.identity.txt",
-        "malformed/identity-hybrid-on-v1/pq.identity.txt",
-        "malformed/identity-hybrid-corrupt/pq.identity.txt",
+    for (file, want) in [
+        ("v2-hybrid/bundle.txt", "hybrid keys are not built yet"),
+        (
+            "v2-hybrid/pq.identity.txt",
+            "identity is not an X25519 identity",
+        ),
+        (
+            "malformed/identity-hybrid-on-v1/pq.identity.txt",
+            "identity is not an X25519 identity",
+        ),
+        (
+            "malformed/identity-hybrid-corrupt/pq.identity.txt",
+            "identity file is invalid",
+        ),
     ] {
-        assert_recipient_not_built(&fixtures.join(file), "hybrid keys are not built yet");
+        assert_recipient_not_built(&fixtures.join(file), want);
     }
     assert_recipient_not_built(
         &fixtures.join("malformed/identity-plugin-malformed/id.txt"),

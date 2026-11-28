@@ -43,7 +43,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use envelope_key::{IdentityFile, Kind, Set};
+use envelope_key::{IdentityFile, Kind, LineKind, Set};
 
 mod bind;
 mod deps;
@@ -156,13 +156,17 @@ impl Session {
     /// - The errors of [`IdentityFile::read`] and [`IdentityFile::single`],
     ///   and of the parse of a bundle. No error holds a part of an identity
     ///   line.
-    /// - [`Error::NotBuilt`] for a file with a hybrid identity line, after
-    ///   the read and before the parse.
+    /// - [`Error::NotBuilt`] for a bundle with a hybrid identity line, after
+    ///   the read and before the parse. A bare file with a hybrid line gives
+    ///   the error of [`IdentityFile::single`], as in Go: one hybrid
+    ///   identity is [`envelope_key::Error::NotX25519`].
     /// - [`Error::NoLocalRecipient`] for a plugin identity that is not in a
     ///   bundle: the stub holds no public key.
     pub fn recipient(&self, identity_path: &Path) -> Result<Vec<String>, Error> {
         let file = IdentityFile::read(identity_path)?;
-        keys::refuse_hybrid(&file)?;
+        if file.bare_hybrid().is_none() {
+            keys::refuse_hybrid(&file)?;
+        }
         if file.is_bundle() {
             return Ok(file.bundle()?.recipients().to_vec());
         }
@@ -172,7 +176,15 @@ impl Session {
             Err(error) => return Err(error.into()),
         };
         // single refuses a plugin line. The set parses it, and starts no
-        // process. A set that does not load gives the error of single.
+        // process. A set that does not load gives the error of single. The
+        // set of this phase cannot hold a hybrid identity: the Go load of a
+        // bare hybrid file gives the answer.
+        if let Some(load) = file.bare_hybrid() {
+            if load.is_ok() && file.line_kinds().contains(&LineKind::Plugin) {
+                return Err(Error::NoLocalRecipient);
+            }
+            return Err(error.into());
+        }
         let flag = Arc::clone(self.cancel.flag());
         if let Ok(set) = Set::from_files(std::slice::from_ref(&file), flag)
             && set
@@ -233,12 +245,17 @@ impl Session {
     /// - [`Error::Erasure`] for a bad `(k, n)`, and [`Error::Canceled`] for
     ///   a set token, before any file is read.
     /// - The identity errors, and [`Error::NotBuilt`] with
-    ///   [`Feature::HybridKeys`], before `-out` is touched.
+    ///   [`Feature::HybridKeys`], before `-out` is touched. A bare file of
+    ///   hybrid identities gives the Go results: the error of Go `Single`
+    ///   with no `-recipient`, and `ErrNoPin` at the pin step with one.
     /// - After the identity file and before `-out` is touched: the errors of
     ///   [`envelope_key::parse_recipients`], for which
-    ///   [`Error::is_bad_recipient`] can be true, and
+    ///   [`Error::is_bad_recipient`] can be true,
     ///   [`Error::RecordedPluginRecipient`] for a recorded plugin recipient
-    ///   with no `-recipient`.
+    ///   with no `-recipient`, and the errors of
+    ///   [`envelope_key::RecipientSet::check_labels`]. A mixed set gives
+    ///   [`envelope_key::Error::IncompatibleRecipients`], also for a file
+    ///   with a hybrid line.
     /// - For v2, after the encrypt and before the first shard write: the
     ///   error of the pin unwrap. No shard and no manifest is written.
     /// - [`Error::OutDirNotEmpty`] for an `-out` with an entry.

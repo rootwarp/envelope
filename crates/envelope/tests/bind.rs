@@ -592,6 +592,99 @@ fn test_bind_valid_modes_reach_the_pipeline() {
     }
 }
 
+/// The Go text of a mixed recipient set: the label error of age v1.3.1.
+const MIXED: &str = "incompatible recipients: can't mix post-quantum and classic recipients, or \
+                     the file would be vulnerable to quantum computers";
+
+/// The hybrid recipient string of `fixtures/v2-hybrid`.
+fn hybrid_recipient() -> String {
+    fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/v2-hybrid/pq.recipient.txt"),
+    )
+    .expect("read the hybrid recipient")
+    .trim_end()
+    .to_owned()
+}
+
+// A mixed recipient set on bind -recipient and on bind -add-recipient, in
+// each order: the Go text, exit code 1 and no usage line, as in Go. No file
+// is made or changed. The Go binary gives each text.
+#[test]
+fn test_bind_refuses_a_mixed_recipient_set() {
+    let dir = BindDir::new();
+    let (id, out, bundle) = (
+        dir.path("id.txt"),
+        dir.path("never.txt"),
+        dir.path("x25519.txt"),
+    );
+    // The bundle records the recipient of its identity, so the pin unwraps.
+    let own = run(&["recipient", "-identity", &id]);
+    assert_eq!(own.code, EXIT_OK, "recipient: {own:?}");
+    let own = own.out_text().trim_end().to_owned();
+    let made = run(&[
+        "bind",
+        "-identity",
+        &id,
+        "-recipient",
+        &own,
+        "-out",
+        &bundle,
+    ]);
+    assert_eq!(made.code, EXIT_OK, "bind create: {made:?}");
+    let hybrid = hybrid_recipient();
+    let before = dir.files();
+    let rows: Vec<(&str, Vec<&str>)> = vec![
+        (
+            "create, X25519 first",
+            vec![
+                "bind",
+                "-identity",
+                &id,
+                "-recipient",
+                REC,
+                "-recipient",
+                &hybrid,
+                "-out",
+                &out,
+            ],
+        ),
+        (
+            "create, hybrid first",
+            vec![
+                "bind",
+                "-identity",
+                &id,
+                "-recipient",
+                &hybrid,
+                "-recipient",
+                REC,
+                "-out",
+                &out,
+            ],
+        ),
+        (
+            "add-recipient",
+            vec!["bind", "-bundle", &bundle, "-add-recipient", &hybrid],
+        ),
+        (
+            "add-recipient, two",
+            vec![
+                "bind",
+                "-bundle",
+                &bundle,
+                "-add-recipient",
+                REC2,
+                "-add-recipient",
+                &hybrid,
+            ],
+        ),
+    ];
+    for (name, list) in rows {
+        run(&list).assert_failure(name, MIXED);
+        assert_eq!(dir.files(), before, "{name}: a file changed");
+    }
+}
+
 #[test]
 fn test_help_bind() {
     for list in [

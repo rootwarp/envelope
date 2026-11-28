@@ -41,7 +41,8 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 use crate::error::Error;
 use crate::identity::{self, IDENTITY_MODE, Seams};
 use crate::identity_file::{
-    HYBRID_HRP, IdentityFile, LineKind, Lines, line_kind, parse_line, plugin_name, trim_end_cr,
+    IdentityFile, LineKind, Lines, is_hybrid_identity, line_kind, parse_line, plugin_name,
+    trim_end_cr,
 };
 use crate::mac::{MAC_KEY_ID_LEN, SEED_LEN, derive_pin_mac_key_id};
 use crate::recipients::{RecipientSet, parse_recipients};
@@ -172,9 +173,12 @@ impl fmt::Debug for Bundle {
 ///   cannot split and `recipient` has nothing to print.
 /// - [`Error::InvalidIdentity`] for an empty list, or a line that is empty,
 ///   holds a newline or is not an identity line. [`Error::HybridKeys`] for a
-///   hybrid identity line.
-/// - [`Error::Random`] if the random source fails, and [`Error::Crypt`] if
-///   the pin cannot be encrypted.
+///   hybrid identity line, but [`Error::IncompatibleRecipients`] if the set
+///   is also mixed, as in Go.
+/// - [`Error::Random`] if the random source fails.
+/// - The errors of [`RecipientSet::encrypt_bytes`] if the pin cannot be
+///   encrypted, for example [`Error::IncompatibleRecipients`] for a mixed
+///   set.
 pub fn new_bundle<S: AsRef<str>>(
     identity_lines: &[S],
     recipients: &RecipientSet,
@@ -182,7 +186,15 @@ pub fn new_bundle<S: AsRef<str>>(
     if recipients.is_empty() {
         return Err(Error::BundleNoRecipient { listing: true });
     }
-    let identities = normalize_identity_lines(identity_lines)?;
+    let identities = match normalize_identity_lines(identity_lines) {
+        // Go parses a hybrid line and refuses a mixed set at the encrypt of
+        // the pin. Thus the label error comes before the hybrid text.
+        Err(Error::HybridKeys) => {
+            recipients.check_labels()?;
+            return Err(Error::HybridKeys);
+        }
+        other => other?,
+    };
     let seed = Seed::generate()?;
     let mac_key_id = derive_pin_mac_key_id(seed.as_bytes());
     let pin = recipients.encrypt_bytes(seed.as_bytes())?;
@@ -234,84 +246,10 @@ impl Bundle {
     /// - [`Error::BundleNoRecipient`] for no recipient.
     /// - [`Error::HybridKeys`] for a hybrid identity line.
     pub fn parse(data: &[u8]) -> Result<Bundle, Error> {
-        if data.len() > BUNDLE_MAX_BYTES {
-            return Err(Error::BundleTooLarge);
+        match parse_bundle(data)? {
+            (_, true) => Err(Error::HybridKeys),
+            (bundle, false) => Ok(bundle),
         }
-        if str::from_utf8(data).is_err() {
-            return Err(Error::InvalidIdentity);
-        }
-        let mut saw_header = false;
-        let mut mac_key_id = None;
-        let mut recipients = Vec::new();
-        let mut seen = HashSet::new();
-        let mut pin = None;
-        let mut identities = Vec::new();
-        for line in Lines::new(data) {
-            let Some(line) = line else {
-                return Err(Error::BundleTooLarge);
-            };
-            // The bytes are UTF-8, and a line ends at an ASCII byte.
-            let line = str::from_utf8(trim_end_cr(line)).map_err(|_| Error::InvalidIdentity)?;
-            if line.is_empty() {
-                continue;
-            }
-            if !saw_header {
-                if line != BUNDLE_HEADER {
-                    return Err(Error::BundleVersion);
-                }
-                saw_header = true;
-                continue;
-            }
-            if line.starts_with([' ', '\t']) {
-                return Err(Error::BundleField);
-            }
-            if line.starts_with('#') {
-                let Some(rest) = line.strip_prefix(FIELD_PREFIX) else {
-                    continue;
-                };
-                let (key, value) = parse_field(rest).ok_or(Error::BundleField)?;
-                match key {
-                    MAC_KEY_ID_FIELD if mac_key_id.is_none() => {
-                        mac_key_id = Some(parse_mac_key_id(value)?);
-                    }
-                    RECIPIENT_FIELD => {
-                        let recipient = value.trim();
-                        if recipient.is_empty() {
-                            return Err(Error::BundleField);
-                        }
-                        if seen.insert(recipient) {
-                            recipients.push(recipient.to_owned());
-                        }
-                    }
-                    PIN_FIELD if pin.is_none() => pin = Some(decode_pin(value)?),
-                    // A second header, a second key id or pin, or a key that
-                    // this version does not know.
-                    _ => return Err(Error::BundleField),
-                }
-                continue;
-            }
-            validate_identity_line(line)?;
-            identities.push(Zeroizing::new(line.to_owned()));
-        }
-        if !saw_header {
-            return Err(Error::BundleVersion);
-        }
-        let (Some(mac_key_id), Some(pin)) = (mac_key_id, pin) else {
-            return Err(Error::BundleField);
-        };
-        if recipients.is_empty() {
-            return Err(Error::BundleNoRecipient { listing: false });
-        }
-        if identities.is_empty() {
-            return Err(Error::InvalidIdentity);
-        }
-        Ok(Bundle {
-            path: None,
-            mac_key_id,
-            recipients,
-            pin,
-            identities,
-        })
     }
 
     /// The path that the bundle was read from or written to, or `None` for a
@@ -392,7 +330,9 @@ impl Bundle {
     ///   it.
     /// - [`Error::PinCorrupt`] if no identity of `set` unwraps the pin, or if
     ///   the seed does not derive the recorded key id.
-    /// - [`Error::Crypt`] if the new pin cannot be encrypted.
+    /// - The errors of [`RecipientSet::encrypt_bytes`] if the new pin cannot
+    ///   be encrypted, after the unwrap, as in Go. A mixed set gives
+    ///   [`Error::IncompatibleRecipients`].
     pub fn add_recipients(&mut self, set: &Set, extra: &RecipientSet) -> Result<(), Error> {
         if extra.is_empty() {
             return Err(Error::BundleNoRecipient { listing: true });
@@ -567,6 +507,25 @@ impl IdentityFile {
         bundle.path = Some(self.path().to_path_buf());
         Ok(bundle)
     }
+
+    /// Gives the recorded recipients of a bundle that holds a hybrid
+    /// identity line, if the bundle loads in Go: each field and each line
+    /// is valid, and each hybrid line is a hybrid identity that Go parses.
+    /// `None` for a file that is not a bundle, or that holds no line of
+    /// [`LineKind::Hybrid`].
+    ///
+    /// The bundle of this phase cannot hold a hybrid identity. A split uses
+    /// this function to give the Go result for a mixed `-recipient` set.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Bundle::parse`] that come before the hybrid text.
+    pub fn hybrid_bundle_recipients(&self) -> Option<Result<Vec<String>, Error>> {
+        if !self.is_bundle() || !self.line_kinds().contains(&LineKind::Hybrid) {
+            return None;
+        }
+        Some(parse_bundle(self.data()).map(|(bundle, _)| bundle.recipients))
+    }
 }
 
 /// Unwraps the pin with `set` and checks that the seed derives `want_id`.
@@ -662,21 +621,122 @@ fn decode_pin(value: &str) -> Result<Vec<u8>, Error> {
     }
 }
 
+/// Parses a bundle as Go `parseBundle` does, and tells if it holds a hybrid
+/// identity line that Go parses. Go parses the hybrid line, so each error
+/// of a later line or field comes before the hybrid text.
+fn parse_bundle(data: &[u8]) -> Result<(Bundle, bool), Error> {
+    if data.len() > BUNDLE_MAX_BYTES {
+        return Err(Error::BundleTooLarge);
+    }
+    if str::from_utf8(data).is_err() {
+        return Err(Error::InvalidIdentity);
+    }
+    let mut saw_header = false;
+    let mut mac_key_id = None;
+    let mut recipients = Vec::new();
+    let mut seen = HashSet::new();
+    let mut pin = None;
+    let mut identities = Vec::new();
+    let mut hybrid = false;
+    for line in Lines::new(data) {
+        let Some(line) = line else {
+            return Err(Error::BundleTooLarge);
+        };
+        // The bytes are UTF-8, and a line ends at an ASCII byte.
+        let line = str::from_utf8(trim_end_cr(line)).map_err(|_| Error::InvalidIdentity)?;
+        if line.is_empty() {
+            continue;
+        }
+        if !saw_header {
+            if line != BUNDLE_HEADER {
+                return Err(Error::BundleVersion);
+            }
+            saw_header = true;
+            continue;
+        }
+        if line.starts_with([' ', '\t']) {
+            return Err(Error::BundleField);
+        }
+        if line.starts_with('#') {
+            let Some(rest) = line.strip_prefix(FIELD_PREFIX) else {
+                continue;
+            };
+            let (key, value) = parse_field(rest).ok_or(Error::BundleField)?;
+            match key {
+                MAC_KEY_ID_FIELD if mac_key_id.is_none() => {
+                    mac_key_id = Some(parse_mac_key_id(value)?);
+                }
+                RECIPIENT_FIELD => {
+                    let recipient = value.trim();
+                    if recipient.is_empty() {
+                        return Err(Error::BundleField);
+                    }
+                    if seen.insert(recipient) {
+                        recipients.push(recipient.to_owned());
+                    }
+                }
+                PIN_FIELD if pin.is_none() => pin = Some(decode_pin(value)?),
+                // A second header, a second key id or pin, or a key that
+                // this version does not know.
+                _ => return Err(Error::BundleField),
+            }
+            continue;
+        }
+        match validate_identity_line(line) {
+            Ok(()) => {}
+            Err(Error::HybridKeys) => hybrid = true,
+            Err(error) => return Err(error),
+        }
+        identities.push(Zeroizing::new(line.to_owned()));
+    }
+    if !saw_header {
+        return Err(Error::BundleVersion);
+    }
+    let (Some(mac_key_id), Some(pin)) = (mac_key_id, pin) else {
+        return Err(Error::BundleField);
+    };
+    if recipients.is_empty() {
+        return Err(Error::BundleNoRecipient { listing: false });
+    }
+    if identities.is_empty() {
+        return Err(Error::InvalidIdentity);
+    }
+    let bundle = Bundle {
+        path: None,
+        mac_key_id,
+        recipients,
+        pin,
+        identities,
+    };
+    Ok((bundle, hybrid))
+}
+
 /// Checks each identity line of a new bundle and copies it into a value that
 /// is cleared on drop. A trailing carriage return is removed. Go
 /// `normalizeIdentityLines`.
+///
+/// Go parses a hybrid line, so a line after it that Go refuses gives its
+/// error. [`Error::HybridKeys`] comes only after each line is checked.
 fn normalize_identity_lines<S: AsRef<str>>(lines: &[S]) -> Result<Vec<Zeroizing<String>>, Error> {
     let mut out = Vec::with_capacity(lines.len());
+    let mut hybrid = false;
     for line in lines {
         let line = line.as_ref().trim_end_matches('\r');
         if line.contains('\n') {
             return Err(Error::InvalidIdentity);
         }
-        validate_identity_line(line)?;
+        match validate_identity_line(line) {
+            Ok(()) => {}
+            Err(Error::HybridKeys) => hybrid = true,
+            Err(error) => return Err(error),
+        }
         out.push(Zeroizing::new(line.to_owned()));
     }
     if out.is_empty() {
         return Err(Error::InvalidIdentity);
+    }
+    if hybrid {
+        return Err(Error::HybridKeys);
     }
     Ok(out)
 }
@@ -686,13 +746,14 @@ fn normalize_identity_lines<S: AsRef<str>>(lines: &[S]) -> Result<Vec<Zeroizing<
 /// A plugin line must be a plugin identity, as Go `plugin.ParseIdentity`
 /// gives: its bech32 human-readable part is `AGE-PLUGIN-<name>-`, with a
 /// valid plugin name. Each other line must be an X25519 identity, as
-/// `ParseIdentities` of the Go library parses it. A hybrid line gives the
-/// text of the hybrid keys. No error holds a part of the line (I-17).
+/// `ParseIdentities` of the Go library parses it. A hybrid line that the Go
+/// library parses gives the text of the hybrid keys, and each other hybrid
+/// line is invalid. No error holds a part of the line (I-17).
 fn validate_identity_line(line: &str) -> Result<(), Error> {
     match line_kind(line.as_bytes()) {
         LineKind::Plugin => validate_plugin_line(line),
         LineKind::X25519 => parse_line(line.as_bytes()).map(drop),
-        LineKind::Hybrid if line[HYBRID_HRP.len()..].starts_with('1') => Err(Error::HybridKeys),
+        LineKind::Hybrid if is_hybrid_identity(line.as_bytes()) => Err(Error::HybridKeys),
         LineKind::Hybrid | LineKind::Other => Err(Error::InvalidIdentity),
     }
 }

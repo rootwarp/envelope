@@ -587,19 +587,78 @@ fn test_parse_size_limit_is_64_kib() {
     );
 }
 
-// A hybrid identity line is refused with the text of the hybrid keys, as
-// each hybrid input of this phase. The hybrid bundle comes later.
+/// A hybrid identity line that age parses, made at run time.
+fn hybrid_identity_line(seed: u8) -> String {
+    bech32(&format!("{IDENTITY_HRP}PQ-"), &[seed; 32])
+}
+
+// A hybrid identity line that age parses is refused with the text of the
+// hybrid keys, after the full parse, so that each error of Go comes first.
+// A hybrid line that age does not parse is ErrInvalidIdentity, as in Go.
+// The hybrid bundle comes later.
 #[test]
 fn test_parse_hybrid_identity_line_is_not_built() {
     let p = Parts::new();
-    let hybrid = format!("{IDENTITY_HRP}PQ-1QQQQ");
+    let hybrid = hybrid_identity_line(7);
     let error = Bundle::parse(&join(&[BUNDLE_HEADER, &p.mac, &p.rec, &p.pin, &hybrid]))
         .expect_err("hybrid");
     assert!(matches!(error, Error::HybridKeys), "{error:?}");
-    let other = format!("{IDENTITY_HRP}PQ-XQQQQ");
-    let error =
-        Bundle::parse(&join(&[BUNDLE_HEADER, &p.mac, &p.rec, &p.pin, &other])).expect_err("other");
-    assert!(matches!(error, Error::InvalidIdentity), "{error:?}");
+    for (name, other) in [
+        ("short", format!("{IDENTITY_HRP}PQ-1QQQQ")),
+        ("no separator", format!("{IDENTITY_HRP}PQ-XQQQQ")),
+    ] {
+        let error = Bundle::parse(&join(&[BUNDLE_HEADER, &p.mac, &p.rec, &p.pin, &other]))
+            .expect_err("other");
+        assert!(matches!(error, Error::InvalidIdentity), "{name}: {error:?}");
+    }
+    // An error after the hybrid line wins, as Go parses the hybrid line.
+    for (name, tail, want) in [
+        ("garbage", "garbage", "invalid identity"),
+        ("field", "# envelope-unknown: x", "field"),
+    ] {
+        let error = Bundle::parse(&join(&[
+            BUNDLE_HEADER,
+            &p.mac,
+            &p.rec,
+            &p.pin,
+            &hybrid,
+            tail,
+        ]))
+        .expect_err("after");
+        assert_eq!(sentinel(&error), want, "{name}");
+    }
+}
+
+// The recorded recipients of a bundle with a hybrid line that Go loads. A
+// bundle that Go does not load gives the Go error. A file with no hybrid
+// line, and a file that is not a bundle, give None.
+#[test]
+fn test_hybrid_bundle_recipients() {
+    let go = IdentityFile::read(&fixtures().join("v2-hybrid/bundle.txt")).expect("read");
+    let pq =
+        String::from_utf8(read(&fixtures().join("v2-hybrid/pq.recipient.txt"))).expect("UTF-8");
+    let got = go.hybrid_bundle_recipients().expect("a hybrid bundle");
+    assert_eq!(got.expect("loads"), [pq.trim_end()]);
+    let p = Parts::new();
+    let dir = TempDir::new();
+    let path = dir.join("bad.txt");
+    let bad = join(&[BUNDLE_HEADER, &p.mac, &p.rec, &hybrid_identity_line(7)]);
+    fs::write(&path, bad).expect("write");
+    let file = IdentityFile::read(&path).expect("read");
+    let error = file.hybrid_bundle_recipients().expect("a hybrid bundle");
+    assert_eq!(sentinel(&error.expect_err("no pin")), "field");
+    let (_, line) = new_identity();
+    for (name, data) in [
+        (
+            "x25519 bundle",
+            join(&[BUNDLE_HEADER, &p.mac, &p.rec, &p.pin, &line]),
+        ),
+        ("bare hybrid", hybrid_identity_line(7).into_bytes()),
+    ] {
+        fs::write(&path, data).expect("write");
+        let file = IdentityFile::read(&path).expect("read");
+        assert!(file.hybrid_bundle_recipients().is_none(), "{name}");
+    }
 }
 
 // Go `plugin.ParseIdentity`: a bech32 line whose human-readable part is
@@ -743,7 +802,7 @@ fn test_new_bundle_checks_each_identity_line() {
     assert!(bundle.identity_lines().eq([line.as_str()]));
     let plugin = new_bundle(&[fixture_plugin_line()], &set).expect("a plugin line");
     assert!(plugin.identity_lines().eq([fixture_plugin_line().as_str()]));
-    let hybrid = format!("{IDENTITY_HRP}PQ-1QQQQ");
+    let hybrid = hybrid_identity_line(7);
     for (lines, want) in [
         (Vec::new(), "invalid identity"),
         (vec![String::new()], "invalid identity"),
@@ -753,11 +812,54 @@ fn test_new_bundle_checks_each_identity_line() {
         (vec![format!("# {line}")], "invalid identity"),
         (vec![line.clone(), "garbage".to_owned()], "invalid identity"),
         (vec![format!(" {line}")], "invalid identity"),
-        (vec![hybrid], "hybrid"),
+        (vec![hybrid.clone()], "hybrid"),
+        (vec![format!("{IDENTITY_HRP}PQ-1QQQQ")], "invalid identity"),
+        (
+            vec![hybrid.clone(), "garbage".to_owned()],
+            "invalid identity",
+        ),
+        (vec!["garbage".to_owned(), hybrid], "invalid identity"),
     ] {
         let error = new_bundle(&lines, &set).expect_err("refused");
         assert_no_identity_prefix(&error);
         assert_eq!(sentinel(&error), want);
+    }
+}
+
+// A mixed recipient set: Go checks the identity lines, then refuses the set
+// at the encrypt of the pin. A hybrid identity line is a line that Go
+// parses, so the label error wins over the hybrid text. A set of hybrid
+// recipients only gives the hybrid text. No bundle is made.
+#[test]
+fn test_new_bundle_with_a_mixed_set_gives_the_label_error() {
+    let (identity, line) = new_identity();
+    let hybrid_recipient = crate::recipients::tests::hybrid_string(1);
+    let mixed = parse_recipients(&[recipient(&identity), hybrid_recipient.clone()])
+        .expect("a mixed set parses");
+    let hybrid_only = parse_recipients(&[hybrid_recipient]).expect("a hybrid set parses");
+    let x25519 = new_recipient_set(&identity).expect("the set");
+    let hybrid_line = hybrid_identity_line(7);
+    for (lines, set, want) in [
+        (vec![line.clone()], &mixed, "mixed"),
+        (vec![hybrid_line.clone()], &mixed, "mixed"),
+        // A line that Go does not parse wins over the mixed set.
+        (
+            vec![hybrid_line.clone(), "garbage".to_owned()],
+            &mixed,
+            "invalid identity",
+        ),
+        (vec!["garbage".to_owned()], &mixed, "invalid identity"),
+        (vec![line.clone()], &hybrid_only, "hybrid"),
+        (vec![hybrid_line.clone()], &hybrid_only, "hybrid"),
+        (vec![hybrid_line], &x25519, "hybrid"),
+    ] {
+        let error = new_bundle(&lines, set).expect_err("refused");
+        assert_no_identity_prefix(&error);
+        let got = match error {
+            Error::IncompatibleRecipients => "mixed",
+            ref other => sentinel(other),
+        };
+        assert_eq!(got, want, "{error:?}");
     }
 }
 
@@ -922,6 +1024,22 @@ fn test_add_recipients_with_a_failed_wrap_changes_nothing() {
     let error = bundle.add_recipients(&set, &extra).expect_err("low order");
     assert!(matches!(error, Error::Crypt(_)), "{error:?}");
     assert_eq!(set.entries(), 1, "the unwrap comes before the wrap");
+    assert!(bundle.marshal() == before, "the bundle changed");
+}
+
+// A hybrid recipient added to a set of X25519 recipients: Go unwraps the
+// pin, then refuses the mixed set at the encrypt. The bundle does not
+// change.
+#[test]
+fn test_add_recipients_of_a_mixed_set_changes_nothing() {
+    let (mut bundle, identity) = native_bundle();
+    let before = bundle.marshal();
+    let hybrid = crate::recipients::tests::hybrid_string(1);
+    let extra = parse_recipients(&[hybrid.as_str()]).expect("a hybrid string parses");
+    let set = set_of(identity);
+    let error = bundle.add_recipients(&set, &extra).expect_err("mixed");
+    assert!(matches!(error, Error::IncompatibleRecipients), "{error:?}");
+    assert_eq!(set.entries(), 1, "the unwrap comes before the encrypt");
     assert!(bundle.marshal() == before, "the bundle changed");
 }
 

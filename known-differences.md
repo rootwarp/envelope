@@ -69,17 +69,15 @@ builds each feature and removes its row.
 
 | Input | Go binary | Rust binary |
 |---|---|---|
-| `split` with a hybrid identity, for example `fixtures/v2-hybrid/pq.identity.txt` | `identity is not an X25519 identity`, exit code 1, no file changes | `hybrid keys are not built yet`, exit code 1, no file changes |
-| `restore` and `split` with `fixtures/malformed/identity-hybrid-corrupt` (a hybrid identity line with a bad checksum) | `identity file is invalid`, exit code 1, no file changes | `hybrid keys are not built yet`, exit code 1, no file changes |
+| `restore` with `fixtures/malformed/identity-hybrid-corrupt` (a hybrid identity line with a bad checksum) | `identity file is invalid`, exit code 1, no file changes | `hybrid keys are not built yet`, exit code 1, no file changes |
 | `verify` with `fixtures/malformed/identity-hybrid-corrupt` | `identity file is invalid`, exit code 1, no report, no file changes | `hybrid keys are not built yet`, exit code 1, no report, no file changes |
 | `split`, `restore`, `verify` or `recipient` with a hybrid bundle, for example `fixtures/v2-hybrid/bundle.txt`, also each malformed bundle of `fixtures/malformed` (each one holds a hybrid identity line) | `split` writes a v2 shard set, `restore` and `verify` of `fixtures/v2-hybrid` succeed, `recipient` prints the recorded set, each with exit code 0. Each malformed bundle gives its recorded Go text | `hybrid keys are not built yet`, exit code 1, no report, no file changes |
 | `restore` or `verify` with `-identity id.txt -identity pq.txt`: the identity of the set and a valid hybrid identity (`fixtures/v2-hybrid/pq.identity.txt`) | exit code 0. `restore` writes `-out` and prints `restored <n> bytes to <out>`. `verify` prints the report `result: healthy` and changes no file | `hybrid keys are not built yet`, exit code 1, no report, no file changes |
-| `split -recipient` with a malformed hybrid recipient: a bech32 string with a correct checksum and the human-readable part `age1pq`, for example `age1pq1kvzza2` | `-recipient: not an age recipient: "<string>"`, the usage line of `split`, exit code 2, no file changes | `hybrid keys are not built yet`, exit code 1, no file changes |
-| `split -identity id.txt -recipient` with a file identity and a hybrid recipient, for example the string of `fixtures/v2-hybrid/pq.recipient.txt` | `no identity bundle in this run; create one with envelope bind`, exit code 1, and an empty `-out` with mode 0700 | `hybrid keys are not built yet`, exit code 1, no file changes |
+| `split -recipient`, `bind -recipient` or `bind -add-recipient` with a hybrid recipient whose key has the length of a hybrid key, 1216 bytes, but which the hybrid KEM of Go refuses, alone or with an X25519 recipient. A key of another length, for example `age1pq1kvzza2`, gives the Go text in both binaries | `not an age recipient: "<string>"`, the usage line, exit code 2, no file changes. `split` adds the prefix `-recipient:` | alone: `hybrid keys are not built yet`. With an X25519 recipient: `incompatible recipients: can't mix post-quantum and classic recipients, or the file would be vulnerable to quantum computers`. Exit code 1, no file changes |
+| `split -identity id.txt -recipient` with a file identity and a hybrid recipient, for example the string of `fixtures/v2-hybrid/pq.recipient.txt`. The file identity is an X25519 identity or a bare hybrid identity, for example `fixtures/v2-hybrid/pq.identity.txt` | `no identity bundle in this run; create one with envelope bind`, exit code 1, and an empty `-out` with mode 0700 | `hybrid keys are not built yet`, exit code 1, no file changes |
 | `split -identity bundle.txt -recipient` with an identity bundle and a hybrid recipient, for example `fixtures/v2-hybrid/bundle.txt`, or a bundle of X25519 identities, and the string of `fixtures/v2-hybrid/pq.recipient.txt` | encrypts to the `-recipient` set and writes a v2 shard set, exit code 0 | `hybrid keys are not built yet`, exit code 1, no file changes |
 | `bind -identity pq.txt -recipient <X25519> -out bundle.txt`: a hybrid identity line, for example `fixtures/v2-hybrid/pq.identity.txt` | writes the bundle, exit code 0 | `hybrid keys are not built yet`, exit code 1, no file changes |
 | `bind -identity id.txt -recipient <hybrid> -out bundle.txt`: a hybrid recipient, for example the string of `fixtures/v2-hybrid/pq.recipient.txt`, alone or with a hybrid identity line | writes the bundle, exit code 0 | `hybrid keys are not built yet`, exit code 1, no file changes |
-| `bind -bundle bundle.txt -add-recipient <hybrid>` with a bundle of X25519 recipients | `incompatible recipients: can't mix post-quantum and classic recipients, or the file would be vulnerable to quantum computers`, exit code 1, no file changes | `hybrid keys are not built yet`, exit code 1, no file changes |
 | `bind -bundle bundle.txt -replace-identity pq.txt` with a hybrid identity line | replaces the identity lines, exit code 0 | `hybrid keys are not built yet`, exit code 1, no file changes |
 | `bind -bundle bundle.txt -add-recipient <recipient>` with a hybrid bundle, for example `fixtures/v2-hybrid/bundle.txt` | with an X25519 recipient: `incompatible recipients: can't mix post-quantum and classic recipients, or the file would be vulnerable to quantum computers`, exit code 1, no file changes. With the recorded hybrid recipient: exit code 0 | `hybrid keys are not built yet`, exit code 1, no file changes |
 | `bind -bundle bundle.txt -replace-identity id.txt` with a hybrid bundle, for example `fixtures/v2-hybrid/bundle.txt` | replaces the identity lines, exit code 0 | `hybrid keys are not built yet`, exit code 1, no file changes |
@@ -89,6 +87,18 @@ The reason: the Rust binary checks each identity line for the hybrid prefix
 before it parses the file, also in a bundle. `verify` uses the same checks as
 `restore`. Thus an input of a later feature never gets a text that hides the
 feature, for example `identity file is invalid` for a valid hybrid line.
+`split` and `recipient` have these exceptions, and each one gives the Go
+result:
+
+- A bare file with a hybrid line gives the error of the Go load if Go does
+  not load it, for example `identity file is invalid`.
+- A bare file of hybrid identities that Go loads gives the error of Go
+  `Single` with no `-recipient`, for example `identity is not an X25519
+  identity`. With an X25519 `-recipient` set, `split` gives `no identity
+  bundle in this run; create one with envelope bind`.
+- A hybrid bundle that Go loads, with a mixed `-recipient` set, gives the
+  disjoint warning and the text of the mixed set, and a bad string gives the
+  usage error.
 
 ## Recipient strings
 
@@ -103,6 +113,8 @@ and a recorded recipient of a bundle. These rows are different:
 | A plugin recipient with a plugin name of more than 79 characters | uses the recipient, as in the row above | `ErrBadRecipient` with the text `not an age recipient: "<string>"`, with no plugin reason |
 | An identity file or an identity bundle with a plugin identity line whose plugin name has more than 71 characters, that is a human-readable part `AGE-PLUGIN-<name>-` of more than 83 characters | reads the file, and the plugin line is an identity of the run | `identity file is invalid` for the full file. No process starts |
 | A string that holds the prefix of an identity line, in uppercase or in lowercase, for example an X25519 identity line in place of its recipient | `ErrBadRecipient` with the text `not an age recipient: "<the line>"` | `ErrBadRecipient` with the text `not an age recipient: the value is an identity line, which is secret` |
+| `split -recipient` with a mixed set: a hybrid recipient and an X25519 recipient, in each order, with each identity | `incompatible recipients: can't mix post-quantum and classic recipients, or the file would be vulnerable to quantum computers`, exit code 1. `-out` is made with mode 0700 before the encrypt refuses the set, and stays empty. A missing `-in` gives `open <in>: no such file or directory` after `-out` is made | the same texts and exit code 1. `-out` is not made |
+| `split -recipient` with a mixed set and a `-out` that the mkdir cannot make for a reason that a stat does not show, for example a parent with no write permission | `mkdir <out>: permission denied`, exit code 1 | the text of the mixed set, exit code 1. No file changes |
 
 The reasons:
 
@@ -113,6 +125,14 @@ The reasons:
   characters. The Go decoder has no limit.
 - No error text of the Rust binary holds an identity line (I-17). The Go
   binary quotes each string that it refuses.
+- The Rust binary checks the label rule of age for the `-recipient` set
+  before it touches a file. Go checks the rule in the encrypt, after it
+  makes `-out` and opens `-in`. The Rust binary gives each error of these
+  two steps that a check with no change finds: a `-out` with an entry, a
+  `-out` that is not a directory, a parent of `-out` that is not a
+  directory, and a `-in` that does not open.
+- The Rust binary checks the length of a hybrid key, as Go does, but not
+  the key itself. The hybrid KEM comes in a later phase.
 
 ## Plugin identities and hardware recipients
 

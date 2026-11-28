@@ -19,6 +19,9 @@ pub enum Error {
     /// The identity file has no identity or more than one. Go
     /// `ErrNotSingleIdentity`.
     NotSingleIdentity,
+    /// The one identity of the file is not an X25519 identity: it is a
+    /// hybrid identity. Go `ErrNotX25519`.
+    NotX25519,
     /// A line of the identity file is not an identity that this build can
     /// parse. Go `ErrInvalidIdentity`. The error holds no part of the line.
     InvalidIdentity,
@@ -62,9 +65,15 @@ pub enum Error {
     /// is the sentinel Go `ErrBadRecipient`. The text starts with `not an age
     /// recipient`.
     BadRecipient(BadRecipient),
-    /// A recipient string is a hybrid `age1pq` recipient. Hybrid keys come in
-    /// a later phase of the port.
+    /// An identity line or a recipient string is a hybrid key. Hybrid keys
+    /// come in a later phase of the port. A recipient set gives it at the
+    /// label check and at the encrypt, not at the parse.
     HybridKeys,
+    /// A recipient set holds a hybrid recipient and an X25519 recipient. age
+    /// gives the hybrid recipient the label `postquantum`, and each
+    /// recipient of a file must have the same labels. The text is the text
+    /// of `filippo.io/age` v1.3.1 for the two types.
+    IncompatibleRecipients,
     /// The header of an identity bundle is missing, or names a version that
     /// is not 1. Go `ErrBundleVersion`.
     BundleVersion,
@@ -142,6 +151,13 @@ const PLUGIN_REASON: &str = ": this build has no plugin support (use envelope-le
 const NO_PLUGIN_SUPPORT: &str =
     "plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy)";
 
+/// The text of [`Error::IncompatibleRecipients`]: the text of
+/// `incompatibleLabelsError` of `filippo.io/age` v1.3.1 for a post-quantum
+/// label set and a classic label set.
+const INCOMPATIBLE_RECIPIENTS: &str = "incompatible recipients: can't mix post-quantum and \
+                                       classic recipients, or the file would be vulnerable to \
+                                       quantum computers";
+
 /// The text in place of a string that holds an identity line. The text is not
 /// a Go text: the Go binary quotes the string.
 const IDENTITY_LINE_REASON: &str = "the value is an identity line, which is secret";
@@ -153,6 +169,7 @@ impl Error {
         match self {
             Error::IdentityExists => b"identity file already exists".to_vec(),
             Error::NotSingleIdentity => b"identity file must contain exactly one identity".to_vec(),
+            Error::NotX25519 => b"identity is not an X25519 identity".to_vec(),
             Error::InvalidIdentity => b"identity file is invalid".to_vec(),
             Error::IdentityTooLarge => b"identity file exceeds size limit".to_vec(),
             Error::File(error) => error.render(),
@@ -171,6 +188,7 @@ impl Error {
             Error::NoPluginSupport => NO_PLUGIN_SUPPORT.as_bytes().to_vec(),
             Error::BadRecipient(error) => error.render(),
             Error::HybridKeys => b"hybrid keys are not built yet".to_vec(),
+            Error::IncompatibleRecipients => INCOMPATIBLE_RECIPIENTS.as_bytes().to_vec(),
             Error::BundleVersion => b"identity bundle version is not supported".to_vec(),
             Error::BundleField => b"identity bundle has an unknown or malformed field".to_vec(),
             Error::BundleTooLarge => b"identity bundle exceeds size limit".to_vec(),
@@ -312,6 +330,12 @@ mod tests {
                  (use envelope-legacy)",
             ),
             (Error::HybridKeys, "hybrid keys are not built yet"),
+            (
+                Error::IncompatibleRecipients,
+                "incompatible recipients: can't mix post-quantum and classic recipients, or the \
+                 file would be vulnerable to quantum computers",
+            ),
+            (Error::NotX25519, "identity is not an X25519 identity"),
             (
                 Error::BadRecipient(BadRecipient::Malformed(b"identity.txt".to_vec())),
                 r#"not an age recipient: "identity.txt""#,

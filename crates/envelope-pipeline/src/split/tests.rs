@@ -660,16 +660,20 @@ fn test_split_missing_identity_is_the_open_error() {
     assert!(!options.out_dir.exists());
 }
 
-// TestSplitRejectsBadIdentity, and a hybrid key of a later phase: each
-// gives its text before -out is touched. The texts hold no identity line. A
-// plugin line with no bundle is not one X25519 identity, so it gives the
-// error of Go Single. A bundle with no pin gives the Go parse error.
+// TestSplitRejectsBadIdentity: each gives its text before -out is touched.
+// The texts hold no identity line. A plugin line with no bundle is not one
+// X25519 identity, so it gives the error of Go Single. A hybrid identity
+// with no bundle and no -recipient gives the error of Go Single too. A file
+// with a hybrid line that Go does not load gives the error of the Go load.
+// A bundle with no pin gives the Go parse error.
 #[test]
 fn test_split_refuses_a_bad_identity_before_out() {
     let scratch = Scratch::new();
     let line = fs::read_to_string(scratch.dir.join("identity.txt")).expect("read");
     let line = line.trim_end();
     let hybrid = fs::read_to_string(fixture("v2-hybrid/pq.identity.txt")).expect("read");
+    let corrupt = fs::read_to_string(fixture("malformed/identity-hybrid-corrupt/pq.identity.txt"))
+        .expect("read");
     let cases = [
         (
             format!("{line}\n{line}\n"),
@@ -680,7 +684,13 @@ fn test_split_refuses_a_bad_identity_before_out() {
             "identity file must contain exactly one identity",
         ),
         ("garbage\n".to_owned(), "identity file is invalid"),
-        (hybrid, "hybrid keys are not built yet"),
+        (hybrid.clone(), "identity is not an X25519 identity"),
+        (
+            format!("{line}\n{hybrid}"),
+            "identity file must contain exactly one identity",
+        ),
+        (corrupt, "identity file is invalid"),
+        (format!("{hybrid}garbage\n"), "identity file is invalid"),
         (
             "AGE-PLUGIN-X-1QQQQ\n".to_owned(),
             "identity file is invalid",
@@ -1246,6 +1256,311 @@ fn test_split_hybrid_recipient_is_not_built_yet() {
     let error = result.expect_err("a hybrid recipient");
     assert!(!error.is_bad_recipient(), "{error:?}");
     assert_eq!(error.to_string(), "hybrid keys are not built yet");
+    assert!(!options.out_dir.exists(), "-out was made");
+}
+
+/// The text of the label error of age v1.3.1 for a mixed recipient set.
+const MIXED: &str = "incompatible recipients: can't mix post-quantum and classic recipients, \
+                     or the file would be vulnerable to quantum computers";
+
+/// The recipient string of `fixtures/v2-hybrid`.
+fn hybrid_recipient() -> String {
+    fs::read_to_string(fixture("v2-hybrid/pq.recipient.txt"))
+        .expect("read the hybrid recipient")
+        .trim_end()
+        .to_owned()
+}
+
+// A -recipient set of a hybrid and an X25519 recipient, in each order, gives
+// the Go text of the label error with each identity: a file identity, a
+// bare hybrid identity, and the Go-written hybrid bundle. Go refuses the set
+// at the encrypt, after -out is made. The port refuses it before -out is
+// touched. It is not a usage error, as in Go.
+#[test]
+fn test_split_mixed_recipient_set_is_refused_before_out() {
+    let scratch = Scratch::new();
+    let x25519 = scratch.recipient();
+    let hybrid = hybrid_recipient();
+    for identity in [
+        scratch.dir.join("identity.txt"),
+        fixture("v2-hybrid/pq.identity.txt"),
+        fixture("v2-hybrid/bundle.txt"),
+    ] {
+        for strs in [[&x25519, &hybrid], [&hybrid, &x25519]] {
+            let mut options = with_recipients(scratch.options("out"), &strs.map(String::as_str));
+            options.identity_path.clone_from(&identity);
+            let encrypted = Rc::new(Cell::new(false));
+            let seen = Rc::clone(&encrypted);
+            let deps = Deps {
+                at_ciphertext: Some(Box::new(move |_| seen.set(true))),
+                ..Deps::default()
+            };
+            let (result, status) = scratch.split(&options, deps);
+            let error = result.expect_err("a mixed set");
+            let name = identity.display();
+            assert!(
+                matches!(
+                    error,
+                    Error::Key(envelope_key::Error::IncompatibleRecipients)
+                ),
+                "{name}: {error:?}"
+            );
+            assert_eq!(error.to_string(), MIXED, "{name}");
+            assert!(!error.is_bad_recipient(), "{name}");
+            assert!(!encrypted.get(), "{name}: the payload was encrypted");
+            assert!(status.is_empty(), "{name}: {status}");
+            assert!(!options.out_dir.exists(), "{name}: -out was made");
+        }
+    }
+}
+
+/// The three identities of the tests of a mixed set: a file identity, a
+/// bare hybrid identity and the Go-written hybrid bundle.
+fn mixed_identities(scratch: &Scratch) -> [PathBuf; 3] {
+    [
+        scratch.dir.join("identity.txt"),
+        fixture("v2-hybrid/pq.identity.txt"),
+        fixture("v2-hybrid/bundle.txt"),
+    ]
+}
+
+// Go refuses a mixed set at the encrypt, after the check of -out, the
+// mkdir of -out and the open of -in. The port gives the error of each of
+// these steps first, with the Go text, and makes no file: a -out with an
+// entry, a -out that is a file or under a file, and a missing -in. The
+// mkdir error comes before the open error, as in Go. The Go binary gives
+// each text.
+#[test]
+fn test_split_refused_set_gives_the_errors_of_go_before_the_encrypt() {
+    let scratch = Scratch::new();
+    let strs = [scratch.recipient(), hybrid_recipient()];
+    let full = scratch.dir.join("full");
+    fs::create_dir(&full).expect("mkdir");
+    fs::write(full.join("entry"), b"x").expect("write");
+    let file = scratch.dir.join("file.out");
+    fs::write(&file, b"x").expect("write");
+    let missing = scratch.dir.join("missing.bin");
+    let rows: [(&str, PathBuf, Option<&Path>, String); 5] = [
+        (
+            "full",
+            full.clone(),
+            None,
+            format!("output directory is not empty: {}", full.display()),
+        ),
+        (
+            "file",
+            file.clone(),
+            None,
+            format!("mkdir {}: not a directory", file.display()),
+        ),
+        (
+            "under a file",
+            file.join("sub"),
+            None,
+            format!("stat {}: not a directory", file.join("sub").display()),
+        ),
+        (
+            "missing -in",
+            scratch.dir.join("new"),
+            Some(&missing),
+            format!("open {}: no such file or directory", missing.display()),
+        ),
+        (
+            "file and missing -in",
+            file.clone(),
+            Some(&missing),
+            format!("mkdir {}: not a directory", file.display()),
+        ),
+    ];
+    for identity in mixed_identities(&scratch) {
+        for (name, out, input, want) in &rows {
+            let mut options =
+                with_recipients(scratch.options("out"), &strs.each_ref().map(String::as_str));
+            options.identity_path.clone_from(&identity);
+            options.out_dir.clone_from(out);
+            if let Some(input) = input {
+                options.in_path = input.to_path_buf();
+            }
+            let (result, _) = scratch.split(&options, Deps::default());
+            let error = result.expect_err("refused");
+            assert_eq!(&error.to_string(), want, "{name}: {}", identity.display());
+            assert!(!scratch.dir.join("new").exists(), "{name}: -out was made");
+            assert_eq!(names(&full), ["entry"], "{name}");
+        }
+    }
+}
+
+// A file with a hybrid line that Go does not load gives the error of the Go
+// load, also with a mixed set: the mixed text needs a file that Go loads.
+#[test]
+fn test_split_mixed_set_with_an_identity_that_go_does_not_load() {
+    let scratch = Scratch::new();
+    let hybrid = fs::read_to_string(fixture("v2-hybrid/pq.identity.txt")).expect("read");
+    let garbage = scratch.dir.join("garbage.txt");
+    fs::write(&garbage, format!("{hybrid}garbage\n")).expect("write");
+    let strs = [scratch.recipient(), hybrid_recipient()];
+    for (name, identity) in [
+        (
+            "corrupt",
+            fixture("malformed/identity-hybrid-corrupt/pq.identity.txt"),
+        ),
+        ("garbage", garbage),
+    ] {
+        let mut options =
+            with_recipients(scratch.options("out"), &strs.each_ref().map(String::as_str));
+        options.identity_path = identity;
+        let (result, _) = scratch.split(&options, Deps::default());
+        assert_eq!(
+            result.expect_err("invalid").to_string(),
+            "identity file is invalid",
+            "{name}"
+        );
+        assert!(!options.out_dir.exists(), "{name}: -out was made");
+    }
+}
+
+// The Go-written hybrid bundle loads in Go, so Go writes the disjoint
+// warning before it refuses a mixed set, and refuses a bad string with the
+// usage error. A set of hybrid recipients is the crypto path of a later
+// phase: Go writes the warning and splits, and the port writes the warning
+// and gives the hybrid text.
+#[test]
+fn test_split_hybrid_bundle_with_recipients() {
+    let scratch = Scratch::new();
+    let other = public_key_comment(&fixture("age/keys/pq.identity.txt"));
+    let mut options = with_recipients(scratch.options("out"), &[&scratch.recipient(), &other]);
+    options.identity_path = fixture("v2-hybrid/bundle.txt");
+    let (result, status) = scratch.split(&options, Deps::default());
+    assert_eq!(result.expect_err("mixed").to_string(), MIXED);
+    assert_eq!(status.as_bytes(), DISJOINT_WARNING);
+    assert!(!options.out_dir.exists(), "-out was made");
+
+    options.recipients = vec![OsString::from("bogus"), OsString::from(&other)];
+    let (result, status) = scratch.split(&options, Deps::default());
+    assert!(result.expect_err("bogus").is_bad_recipient());
+    assert!(status.is_empty(), "{status}");
+
+    options.recipients = vec![OsString::from(&other)];
+    let (result, status) = scratch.split(&options, Deps::default());
+    assert_eq!(
+        result.expect_err("hybrid").to_string(),
+        "hybrid keys are not built yet"
+    );
+    assert_eq!(status.as_bytes(), DISJOINT_WARNING);
+    assert!(!options.out_dir.exists(), "-out was made");
+}
+
+/// The recipient string in the `# public key:` comment of a hybrid identity
+/// file that age-keygen wrote.
+fn public_key_comment(path: &Path) -> String {
+    fs::read_to_string(path)
+        .expect("read the hybrid identity")
+        .lines()
+        .find_map(|line| line.strip_prefix("# public key: "))
+        .expect("the public key comment")
+        .to_owned()
+}
+
+// A refused string wins over the mixed set, as the parse of Go comes before
+// the encrypt: the usage error of ErrBadRecipient.
+#[test]
+fn test_split_bad_recipient_wins_over_the_mixed_set() {
+    let scratch = Scratch::new();
+    let x25519 = scratch.recipient();
+    let hybrid = hybrid_recipient();
+    let options = with_recipients(scratch.options("out"), &[&x25519, &hybrid, "bogus"]);
+    let (result, _) = scratch.split(&options, Deps::default());
+    let error = result.expect_err("a bad string");
+    assert!(error.is_bad_recipient(), "{error:?}");
+    assert!(!options.out_dir.exists(), "-out was made");
+}
+
+// A bundle records a disjoint set: Go writes the warning, then refuses the
+// mixed set at the encrypt. The port writes the same status.
+#[test]
+fn test_split_mixed_set_with_a_bundle_writes_the_disjoint_warning() {
+    let scratch = Scratch::new();
+    let x25519 = scratch.recipient();
+    let bundle = scratch.dir.join("bundle.txt");
+    crate::tests::kit::bind_create(&[scratch.dir.join("identity.txt")], &[&x25519], &bundle);
+    let (_, other) = crate::tests::kit::native(&scratch.dir, "other.txt");
+    let mut options = with_recipients(scratch.options("out"), &[&other, &hybrid_recipient()]);
+    options.identity_path = bundle;
+    let (result, status) = scratch.split(&options, Deps::default());
+    assert_eq!(result.expect_err("a mixed set").to_string(), MIXED);
+    assert_eq!(status.as_bytes(), DISJOINT_WARNING);
+    assert!(!options.out_dir.exists(), "-out was made");
+}
+
+// A bare hybrid identity with a valid -recipient set is the v2 path, as in
+// Go: the payload is encrypted, -out is made, and the pin is needed. The
+// file has no pin, so the split gives the Go ErrNoPin text, and -out stays
+// empty with mode 0700. A file of an X25519 line and a hybrid line is the
+// same. A hybrid -recipient is the crypto path of a later phase: it gives
+// the hybrid text before -out is touched. A bad string gives the usage
+// error.
+#[test]
+fn test_split_bare_hybrid_identity_with_recipients() {
+    let scratch = Scratch::new();
+    let x25519 = scratch.recipient();
+    let line = fs::read_to_string(scratch.dir.join("identity.txt")).expect("read");
+    let hybrid_line = fs::read_to_string(fixture("v2-hybrid/pq.identity.txt")).expect("read");
+    let both = scratch.dir.join("both.txt");
+    fs::write(&both, format!("{line}{hybrid_line}")).expect("write");
+    for (n, identity) in [fixture("v2-hybrid/pq.identity.txt"), both]
+        .into_iter()
+        .enumerate()
+    {
+        let mut options = with_recipients(scratch.options(&format!("out-{n}")), &[&x25519]);
+        options.identity_path = identity;
+        let encrypted = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&encrypted);
+        let deps = Deps {
+            at_ciphertext: Some(Box::new(move |_| seen.set(true))),
+            ..Deps::default()
+        };
+        let (result, status) = scratch.split(&options, deps);
+        let error = result.expect_err("no pin");
+        assert!(
+            matches!(error, Error::Key(envelope_key::Error::NoPin)),
+            "{n}: {error:?}"
+        );
+        assert!(
+            encrypted.get(),
+            "{n}: the pin was needed before the encrypt"
+        );
+        assert!(status.is_empty(), "{n}: {status}");
+        assert!(names(&options.out_dir).is_empty(), "{n}: a file was made");
+        assert_eq!(mode(&options.out_dir), 0o700, "{n}");
+    }
+
+    let mut options = with_recipients(scratch.options("pq"), &[&hybrid_recipient()]);
+    options.identity_path = fixture("v2-hybrid/pq.identity.txt");
+    let (result, _) = scratch.split(&options, Deps::default());
+    let error = result.expect_err("a hybrid recipient");
+    assert!(!error.is_bad_recipient(), "{error:?}");
+    assert_eq!(error.to_string(), "hybrid keys are not built yet");
+    assert!(!options.out_dir.exists(), "-out was made");
+
+    options.recipients = vec![OsString::from("bogus")];
+    let (result, _) = scratch.split(&options, Deps::default());
+    assert!(result.expect_err("bogus").is_bad_recipient());
+    assert!(!options.out_dir.exists(), "-out was made");
+}
+
+// The Go-written hybrid bundle with an X25519 -recipient set: the bundle
+// holds a hybrid line, so the split gives the hybrid text before -out is
+// touched.
+#[test]
+fn test_split_hybrid_bundle_with_an_x25519_recipient_is_not_built_yet() {
+    let scratch = Scratch::new();
+    let mut options = with_recipients(scratch.options("out"), &[&scratch.recipient()]);
+    options.identity_path = fixture("v2-hybrid/bundle.txt");
+    let (result, _) = scratch.split(&options, Deps::default());
+    assert_eq!(
+        result.expect_err("hybrid").to_string(),
+        "hybrid keys are not built yet"
+    );
     assert!(!options.out_dir.exists(), "-out was made");
 }
 

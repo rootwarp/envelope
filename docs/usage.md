@@ -576,6 +576,30 @@ The string is public. Encrypting to it does not need the card. Mixing a
 hardware recipient with a paper (file-identity) recipient works: either
 identity alone can restore.
 
+### Hybrid recipients
+
+A hybrid recipient is a post-quantum `age1pq1…` string. Do not mix a hybrid
+recipient and an X25519 `age1…` recipient in one `-recipient` or
+`-add-recipient` set. age gives a hybrid recipient the label `postquantum`,
+and all recipients of one file must have the same labels. A file that one
+X25519 recipient can open is not safe from a quantum computer. Thus `split`
+and `bind` refuse a mixed set with this text and exit code 1:
+
+```
+incompatible recipients: can't mix post-quantum and classic recipients, or the file would be vulnerable to quantum computers
+```
+
+The refusal is not a usage error, and the usage line is not printed. A
+string that is not a recipient is a usage error, and it comes first. A set
+of two or more hybrid recipients is not a mixed set.
+
+A hybrid identity has no X25519 scalar, so it has no MAC key for a manifest.
+Use a hybrid identity through a bundle: `bind -identity pq.txt -recipient
+age1pq1… -out bundle.txt`, then `split -identity bundle.txt`. A bare hybrid
+identity file with no `-recipient` gives `identity is not an X25519
+identity`. With a `-recipient` set, it gives `no identity bundle in this run;
+create one with envelope bind`.
+
 ### The bundle
 
 A hardware identity is stored as one small **bundle** file you back up. It
@@ -694,6 +718,7 @@ envelope split -identity bundle.txt -in secret.bin -out shards/ -k 3 -n 5
 
 - Recipient-side `Wrap` still starts plugin processes: a split to one plugin recipient spawns two (payload and manifest). For PIV both are card-free. Envelope does not budget those, because nothing under `internal/` may assume that of an arbitrary plugin.
 - `-recipient` takes only a bech32 age recipient. There is no passphrase path, ever.
+- A `-recipient` set of a hybrid recipient and an X25519 recipient is refused. See [Hybrid recipients](#hybrid-recipients).
 - The Rust binary has no plugin support, so it refuses a plugin recipient such as `age1yubikey1…` and names `envelope-legacy` in the error.
 
 #### Indirection (not the default)
@@ -843,7 +868,27 @@ each identity that the set tried.
 
 Hybrid keys are not built yet. A hybrid identity line, also in a bundle,
 gives `hybrid keys are not built yet` and exit code 1, and no file changes.
-A hybrid recipient string gives the same text.
+A set of hybrid recipients gives the same text. The Rust binary applies the
+rules of [Hybrid recipients](#hybrid-recipients) with the Go texts and exit
+codes:
+
+- A mixed `-recipient` or `-add-recipient` set gives the text of the mixed
+  set. A hybrid bundle that the Go binary loads, for example
+  `fixtures/v2-hybrid/bundle.txt`, gives this text on `split` before the
+  text of the hybrid keys.
+- `bind -bundle <hybrid bundle> -add-recipient <X25519 recipient>` gives
+  `hybrid keys are not built yet` until the Rust binary has hybrid keys. The
+  Go binary gives the text of the mixed set.
+- A bare hybrid identity file on `split` and on `recipient` gives the Go
+  texts.
+- An `age1pq` string whose key is not 1216 bytes is not a recipient, as in
+  the Go binary.
+
+The Go binary makes `-out` before it refuses a mixed set on `split`, and
+leaves the empty directory. The Rust binary refuses the set before it makes
+`-out`. It gives the Go text of a `-out` with an entry, of a `-out` that is
+not a directory, and of a `-in` that does not open, because the Go binary
+finds these errors before its encrypt.
 
 ### Memory of the Rust restore and verify
 

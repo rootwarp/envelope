@@ -24,8 +24,9 @@
 #      keygen -out path. The exit codes and the stderr bytes are equal.
 #   4. Both binaries print the same recorded set of a Go-written bundle,
 #      and give the same stderr for a bundle with no pin and for a malformed
-#      plugin line. The Rust binary gives "hybrid keys are not built yet"
-#      and exit 1 for a hybrid identity and a hybrid bundle.
+#      plugin line. Both binaries give the same stderr for a bare hybrid
+#      identity file, valid or corrupt. The Rust binary gives "hybrid keys
+#      are not built yet" and exit 1 for a hybrid bundle.
 #
 # The stage restore runs the demo of phase P2 and the memory test of
 # restore. Give it the release binary, because the memory test measures it:
@@ -316,8 +317,8 @@ printf '# envelope-bundle: v1\n%s\n' "$line" >bundle-native.txt
 same recipient -identity bundle-native.txt
 same recipient -identity "$repo/fixtures/malformed/identity-plugin-malformed/id.txt"
 not_built "$repo/fixtures/v2-hybrid/bundle.txt" 'hybrid keys are not built yet'
-not_built "$repo/fixtures/v2-hybrid/pq.identity.txt" 'hybrid keys are not built yet'
-not_built "$repo/fixtures/malformed/identity-hybrid-corrupt/pq.identity.txt" 'hybrid keys are not built yet'
+same recipient -identity "$repo/fixtures/v2-hybrid/pq.identity.txt"
+same recipient -identity "$repo/fixtures/malformed/identity-hybrid-corrupt/pq.identity.txt"
 same keygen -out rust-id.txt
 same keygen -out go-id.txt
 same keygen -out nodir/id.txt

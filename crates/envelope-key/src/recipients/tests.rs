@@ -242,20 +242,31 @@ fn test_parse_recipients_hrp_age_is_x25519() {
 }
 
 // TestParseRecipientsHRP, hybrid: the HRP `age1pq` is the native hybrid
-// class, not the plugin `pq`. Hybrid keys come in a later phase.
+// class, not the plugin `pq`. The set holds the string, as in Go. Hybrid
+// keys come in a later phase, so the label check and each encrypt of the set
+// give the hybrid text.
 #[test]
 fn test_parse_recipients_hrp_age1pq_is_hybrid_not_plugin() {
     let go_written = std::fs::read_to_string(fixture("v2-hybrid/pq.recipient.txt"))
         .expect("read the hybrid recipient");
-    let error = parse_error(&[go_written.trim_end()]);
+    let go_written = go_written.trim_end();
+    let set = parse_recipients(&[go_written]).expect("the hybrid class");
+    assert_eq!(set.strings(), [go_written]);
+    assert_eq!(set.len(), 1);
+    let error = set.check_labels().expect_err("not built yet");
     assert!(matches!(error, Error::HybridKeys), "{error:?}");
     assert_eq!(error.to_string(), "hybrid keys are not built yet");
-    // The class comes from the HRP, before a parse of the key.
-    let short = bech32("age1pq", &[1; 32]);
-    assert!(matches!(parse_error(&[&short]), Error::HybridKeys));
-    // A malformed hybrid string with a correct checksum also gives the
-    // hybrid text (known-differences.md). Go gives ErrBadRecipient.
-    assert!(matches!(parse_error(&["age1pq1kvzza2"]), Error::HybridKeys));
+    assert!(matches!(set.encrypt_bytes(b"pq"), Err(Error::HybridKeys)));
+    assert!(matches!(set.seal(), Err(Error::HybridKeys)));
+    let mut sink = Vec::new();
+    assert!(matches!(
+        set.encrypt(&mut sink, &b"pq"[..]),
+        Err(Error::HybridKeys)
+    ));
+    assert!(sink.is_empty(), "the encrypt wrote a byte");
+    // The class comes from the HRP and the length of the key.
+    let short = hybrid_string(1);
+    assert!(matches!(hybrid_error(&[&short]), Error::HybridKeys));
     // A string that is not bech32 is refused with the Go text.
     let mut corrupt = short.clone().into_bytes();
     let last = corrupt.len() - 1;
@@ -264,6 +275,102 @@ fn test_parse_recipients_hrp_age1pq_is_hybrid_not_plugin() {
         bad_recipient(parse_error(&[OsStr::from_bytes(&corrupt)])),
         BadRecipient::Malformed(corrupt)
     );
+}
+
+/// The length of the key of a hybrid recipient.
+const HYBRID_KEY_LEN: usize = 1216;
+
+/// A hybrid recipient string of the right length, made at run time.
+pub(crate) fn hybrid_string(seed: u8) -> String {
+    bech32("age1pq", &[seed; HYBRID_KEY_LEN])
+}
+
+// Go ParseHybridRecipient: an age1pq string with a key that is not 1216
+// bytes is not an age recipient, with the Go text and no plugin reason.
+// Thus a mixed set with such a string gives the parse error, not the label
+// error, as in Go.
+#[test]
+fn test_hybrid_recipient_of_a_wrong_length_is_malformed() {
+    let identity = Identity::generate().expect("generate");
+    let x25519 = recipient(&identity);
+    for (name, bad) in [
+        ("empty", "age1pq1kvzza2".to_owned()),
+        ("32", bech32("age1pq", &[1; 32])),
+        ("1215", bech32("age1pq", &[1; HYBRID_KEY_LEN - 1])),
+        ("1217", bech32("age1pq", &[1; HYBRID_KEY_LEN + 1])),
+    ] {
+        for strs in [vec![bad.clone()], vec![x25519.clone(), bad.clone()]] {
+            let error = parse_error(&strs);
+            assert_eq!(
+                bad_recipient(error),
+                BadRecipient::Malformed(bad.clone().into_bytes()),
+                "{name}"
+            );
+        }
+    }
+    let error = parse_error(&["age1pq1kvzza2"]);
+    assert_eq!(
+        error.to_string(),
+        r#"not an age recipient: "age1pq1kvzza2""#
+    );
+    assert!(parse_recipients(&[hybrid_string(3)]).is_ok());
+}
+
+/// The text of the label error of age v1.3.1 for a hybrid recipient and an
+/// X25519 recipient in one set.
+const MIXED: &str = "incompatible recipients: can't mix post-quantum and classic recipients, \
+                     or the file would be vulnerable to quantum computers";
+
+/// The error of the label check of a set that parses.
+fn hybrid_error<S: AsRef<OsStr>>(strs: &[S]) -> Error {
+    parse_recipients(strs)
+        .expect("the strings parse")
+        .check_labels()
+        .expect_err("the label check refuses the set")
+}
+
+// A set of a hybrid recipient and an X25519 recipient, in each order, parses
+// as in Go. The label check and each encrypt refuse it with the Go text of
+// age, which names the two types, and write no byte.
+#[test]
+fn test_mixed_set_gives_the_go_label_error() {
+    let identity = Identity::generate().expect("generate");
+    let x25519 = recipient(&identity);
+    let hybrid = hybrid_string(1);
+    for strs in [[&x25519, &hybrid], [&hybrid, &x25519]] {
+        let set = parse_recipients(&strs).expect("a mixed set parses");
+        assert_eq!(set.len(), 2, "{strs:?}");
+        assert_eq!(set.strings(), strs.map(String::clone), "{strs:?}");
+        let error = set.check_labels().expect_err("mixed");
+        assert!(matches!(error, Error::IncompatibleRecipients), "{error:?}");
+        assert_eq!(error.to_string(), MIXED);
+        assert!(matches!(set.seal(), Err(Error::IncompatibleRecipients)));
+        assert!(matches!(
+            set.encrypt_bytes(b"mixed"),
+            Err(Error::IncompatibleRecipients)
+        ));
+        let mut sink = Vec::new();
+        assert!(matches!(
+            set.encrypt(&mut sink, &b"mixed"[..]),
+            Err(Error::IncompatibleRecipients)
+        ));
+        assert!(sink.is_empty(), "the encrypt wrote a byte");
+    }
+}
+
+// Two hybrid recipients are one class: the set is not mixed, and it gives
+// the hybrid text. An X25519 set passes the check.
+#[test]
+fn test_label_check_of_one_class() {
+    let two = [hybrid_string(1), hybrid_string(2)];
+    assert!(matches!(hybrid_error(&two), Error::HybridKeys));
+    let set = parse_recipients(&[&two[0], &format!(" {}\n", two[0])]).expect("parse");
+    assert_eq!(set.len(), 1, "the dedup of a hybrid string");
+    let identity = Identity::generate().expect("generate");
+    let set = parse_recipients(&[recipient(&identity)]).expect("parse");
+    assert!(set.check_labels().is_ok());
+    let empty = parse_recipients::<&str>(&[]).expect("an empty list");
+    assert!(empty.check_labels().is_ok(), "an empty set has no label");
 }
 
 // TestParseRecipientsHRP, plugin: each other `age1<name>` is a plugin
@@ -453,7 +560,7 @@ fn test_parse_recipients_bytes_that_are_not_utf8() {
 #[test]
 fn test_parse_recipients_gives_the_first_error() {
     let plugin = plugin_recipient("envtest");
-    let hybrid = bech32("age1pq", &[1; 32]);
+    let hybrid = hybrid_string(1);
     assert!(matches!(
         bad_recipient(parse_error(&["bad", &plugin])),
         BadRecipient::Malformed(_)
@@ -462,9 +569,15 @@ fn test_parse_recipients_gives_the_first_error() {
         bad_recipient(parse_error(&[&plugin, "bad"])),
         BadRecipient::Plugin(_)
     ));
+    // A refused string wins over the hybrid class, as the parse error of
+    // Go comes before the encrypt.
     assert!(matches!(
-        parse_error(&[&hybrid, &plugin]),
-        Error::HybridKeys
+        bad_recipient(parse_error(&[&hybrid, &plugin])),
+        BadRecipient::Plugin(_)
+    ));
+    assert!(matches!(
+        bad_recipient(parse_error(&[&hybrid, "bad"])),
+        BadRecipient::Malformed(_)
     ));
 }
 

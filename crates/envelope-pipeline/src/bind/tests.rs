@@ -302,7 +302,9 @@ fn test_bind_line_that_is_not_utf8_is_refused_at_the_bundle_check() {
 
 // Hybrid keys come in a later phase: a hybrid identity line, a hybrid
 // recipient and a hybrid bundle give the text of the feature in each mode,
-// and no file changes (known-differences.md).
+// and no file changes (known-differences.md). A hybrid recipient added to a
+// bundle of X25519 recipients is a mixed set: it gives the Go text of the
+// label error, also with no file change.
 #[test]
 fn test_bind_hybrid_keys_are_not_built_yet() {
     let dir = TempDir::new();
@@ -320,20 +322,17 @@ fn test_bind_hybrid_keys_are_not_built_yet() {
         fs::read(&bundle).expect("read"),
         fs::read(&hybrid_bundle).expect("read"),
     ];
-    for mode in [
-        create(std::slice::from_ref(&pq), &[&rec_a], &out),
-        create(std::slice::from_ref(&a), &[pq_rec], &out),
-        add(&bundle, &[pq_rec]),
-        replace(&bundle, std::slice::from_ref(&pq)),
-        add(&hybrid_bundle, &[&rec_a]),
-        replace(&hybrid_bundle, std::slice::from_ref(&a)),
+    let hybrid = "hybrid keys are not built yet";
+    for (mode, want) in [
+        (create(std::slice::from_ref(&pq), &[&rec_a], &out), hybrid),
+        (create(std::slice::from_ref(&a), &[pq_rec], &out), hybrid),
+        (add(&bundle, &[pq_rec]), MIXED),
+        (replace(&bundle, std::slice::from_ref(&pq)), hybrid),
+        (add(&hybrid_bundle, &[&rec_a]), hybrid),
+        (replace(&hybrid_bundle, std::slice::from_ref(&a)), hybrid),
     ] {
         let error = run(mode.clone()).expect_err("hybrid");
-        assert_eq!(
-            error.to_string(),
-            "hybrid keys are not built yet",
-            "{mode:?}"
-        );
+        assert_eq!(error.to_string(), want, "{mode:?}");
         assert!(!out.exists(), "{mode:?}");
     }
     let after = [
@@ -426,6 +425,107 @@ fn test_bind_add_recipient_refuses_a_bad_set() {
         r#"not an age recipient: "age1envfixture1qy94xp7l": this build has no plugin support (use envelope-legacy)"#
     );
     assert_eq!(fs::read(&plugin).expect("read"), before);
+}
+
+/// The text of the label error of age v1.3.1 for a mixed recipient set.
+const MIXED: &str = "incompatible recipients: can't mix post-quantum and classic recipients, \
+                     or the file would be vulnerable to quantum computers";
+
+/// The recipient string of `fixtures/v2-hybrid`.
+fn hybrid_recipient() -> String {
+    fs::read_to_string(crate::tests::kit::fixture("v2-hybrid/pq.recipient.txt"))
+        .expect("read the hybrid recipient")
+        .trim_end()
+        .to_owned()
+}
+
+// bind create with a mixed -recipient set, in each order, and with an X25519
+// or a hybrid identity file: the Go text of the label error, not a usage
+// error, and no bundle. The Go binary gives each text.
+#[test]
+fn test_bind_create_refuses_a_mixed_set() {
+    let dir = TempDir::new();
+    let (a, rec) = native(&dir, "a.txt");
+    let hybrid = hybrid_recipient();
+    let pq = crate::tests::kit::fixture("v2-hybrid/pq.identity.txt");
+    for identity in [a, pq] {
+        for strs in [[&rec, &hybrid], [&hybrid, &rec]] {
+            let out = dir.join("bundle.txt");
+            let error = run(create(
+                std::slice::from_ref(&identity),
+                &strs.map(String::as_str),
+                &out,
+            ))
+            .expect_err("a mixed set");
+            assert!(
+                matches!(
+                    error,
+                    Error::Key(envelope_key::Error::IncompatibleRecipients)
+                ),
+                "{error:?}"
+            );
+            assert_eq!(error.to_string(), MIXED);
+            assert!(!error.is_bad_recipient());
+            assert!(!out.exists(), "wrote a bundle");
+        }
+    }
+}
+
+// The checks that Go makes before the encrypt win over the mixed set: a
+// line that Go does not parse after a hybrid line gives ErrInvalidIdentity,
+// and an age1pq string of a wrong key length gives ErrBadRecipient on
+// create and on -add-recipient. No file changes.
+#[test]
+fn test_bind_go_errors_win_over_the_mixed_set() {
+    let dir = TempDir::new();
+    let (a, rec) = native(&dir, "a.txt");
+    let hybrid = hybrid_recipient();
+    let pq =
+        fs::read_to_string(crate::tests::kit::fixture("v2-hybrid/pq.identity.txt")).expect("read");
+    let garbage = dir.join("garbage.txt");
+    fs::write(&garbage, format!("{pq}garbage\n")).expect("write");
+    let out = dir.join("bundle.txt");
+    let error = run(create(&[garbage], &[&rec, &hybrid], &out)).expect_err("garbage");
+    assert_eq!(error.to_string(), "identity file is invalid");
+    assert!(!out.exists(), "wrote a bundle");
+
+    let short = "age1pq1kvzza2";
+    let error = run(create(std::slice::from_ref(&a), &[&rec, short], &out)).expect_err("short");
+    assert!(error.is_bad_recipient(), "{error:?}");
+    assert!(!out.exists(), "wrote a bundle");
+    bind_create(&[a], &[&rec], &out);
+    let before = fs::read(&out).expect("read");
+    let error = run(add(&out, &[short])).expect_err("short");
+    assert!(error.is_bad_recipient(), "{error:?}");
+    assert_eq!(
+        error.to_string(),
+        format!("not an age recipient: \"{short}\"")
+    );
+    assert_eq!(fs::read(&out).expect("read"), before);
+}
+
+// bind -add-recipient of a hybrid recipient to a bundle of X25519
+// recipients: the Go text of the label error, and the bundle does not
+// change. No temporary file stays.
+#[test]
+fn test_bind_add_recipient_refuses_a_mixed_set() {
+    let dir = TempDir::new();
+    let (a, rec_a) = native(&dir, "a.txt");
+    let out = dir.join("bundle.txt");
+    bind_create(&[a], &[&rec_a], &out);
+    let before = fs::read(&out).expect("read");
+    let error = run(add(&out, &[&hybrid_recipient()])).expect_err("a mixed set");
+    assert!(
+        matches!(
+            error,
+            Error::Key(envelope_key::Error::IncompatibleRecipients)
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.to_string(), MIXED);
+    assert!(!error.is_bad_recipient());
+    assert_eq!(fs::read(&out).expect("read"), before);
+    assert!(!dir.join("bundle.txt.tmp").exists(), "a temporary file");
 }
 
 // TestBindReplaceIdentityNative: the key id, the pin and the recipients do

@@ -1853,9 +1853,9 @@ fn test_split_stderr_equals_the_go_stderr() {
     }
 }
 
-// A hybrid key of a later phase gives its text and exit code 1 before -out
-// is made. A bundle with no pin and a malformed plugin line give the Go
-// texts, also before -out is made.
+// A hybrid bundle of a later phase gives its text and exit code 1 before
+// -out is made. A bare hybrid identity, a bundle with no pin and a
+// malformed plugin line give the Go texts, also before -out is made.
 #[test]
 fn test_split_features_of_a_later_phase_make_no_file() {
     let dir = SplitDir::new(32);
@@ -1877,7 +1877,7 @@ fn test_split_features_of_a_later_phase_make_no_file() {
         ),
         (
             fixtures.join("v2-hybrid/pq.identity.txt"),
-            "hybrid keys are not built yet",
+            "identity is not an X25519 identity",
         ),
         (
             fixtures.join("malformed/identity-plugin-malformed/id.txt"),
@@ -3200,4 +3200,465 @@ fn test_plugin_recipient_string_is_refused() {
     let want = format!("{}\n{USAGE_BIND}", plugin_reason());
     assert_streams(&out, 2, b"", want.as_bytes(), "bind -recipient");
     assert_eq!(snapshot(dir.root()), before, "a file changed");
+}
+
+// Phase P7: hybrid keys.
+//
+// The demo of the phase:
+//
+//     envelope bind -identity pq.txt -recipient age1pq1... -out bundle.txt
+//     envelope split   -identity bundle.txt -in secret.bin -out shards/
+//     envelope restore -identity bundle.txt -in shards/ -out restored.bin
+//     envelope-go restore -identity bundle.txt -in shards/ -out go.bin
+//     envelope restore -identity go-pq-bundle.txt -in go-shards/ -out from-go.bin
+//
+// The hybrid identities are the Go-written files of `fixtures/v2-hybrid` and
+// `fixtures/age/keys`: the Go binary has no hybrid keygen. Each expected
+// stream is the stream of the Go binary of this tree. The tests of the phase
+// have the mark `#[ignore = "P7"]` until the binary has hybrid keys.
+
+/// Runs the binary under test of this phase in `dir`.
+fn hybrid_run<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Output {
+    rust_in(dir, args)
+}
+
+/// The ciphertext length of a split of 3000 bytes to one hybrid recipient.
+/// The Go binary of this tree prints it.
+const ONE_HYBRID_3000: usize = 4659;
+
+/// The ciphertext length of a split of 3000 bytes to two hybrid recipients.
+/// The Go binary of this tree prints it.
+const TWO_HYBRID_3000: usize = 6216;
+
+/// The recipient string of the hybrid identity of `fixtures/v2-hybrid`.
+fn pq_recipient() -> String {
+    fs::read_to_string(fixtures().join("v2-hybrid/pq.recipient.txt"))
+        .expect("read the hybrid recipient")
+        .trim_end()
+        .to_owned()
+}
+
+/// The recipient string in the `# public key:` comment of the hybrid
+/// identity file at `path`. age-keygen writes the comment.
+fn public_key_comment(path: &Path) -> String {
+    fs::read_to_string(path)
+        .expect("read the hybrid identity")
+        .lines()
+        .find_map(|line| line.strip_prefix("# public key: "))
+        .expect("the public key comment")
+        .to_owned()
+}
+
+/// A scratch directory for the tests of the hybrid keys. It holds a copy of
+/// the hybrid identity of `fixtures/v2-hybrid` in `pq.txt`, a copy of the
+/// hybrid identity of `fixtures/age/keys` in `other.txt`, and the Go-written
+/// set and bundle of `fixtures/v2-hybrid` in `go-shards/` and
+/// `go-pq-bundle.txt`.
+struct HybridDir {
+    dir: BundleDir,
+}
+
+impl HybridDir {
+    fn new() -> HybridDir {
+        let dir = BundleDir::new();
+        for (fixture, name) in [
+            ("v2-hybrid/pq.identity.txt", "pq.txt"),
+            ("age/keys/pq.identity.txt", "other.txt"),
+            ("v2-hybrid/bundle.txt", "go-pq-bundle.txt"),
+        ] {
+            fs::copy(fixtures().join(fixture), dir.path(name)).expect("copy a fixture");
+            fs::set_permissions(dir.path(name), fs::Permissions::from_mode(0o600))
+                .expect("set the mode");
+        }
+        dir.copy_set("v2-hybrid");
+        fs::rename(dir.path("shards"), dir.path("go-shards")).expect("rename the set");
+        HybridDir { dir }
+    }
+
+    fn root(&self) -> &Path {
+        self.dir.root()
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path(name)
+    }
+
+    /// Runs the binary of this phase with `args` in the scratch directory.
+    fn run(&self, args: &[&str]) -> Output {
+        hybrid_run(self.root(), args)
+    }
+
+    /// Runs `bind` with `args` and asserts a success that prints nothing.
+    fn bind(&self, args: &[&str]) {
+        let mut list = vec!["bind"];
+        list.extend_from_slice(args);
+        let out = self.run(&list);
+        assert_success(&out, b"", &format!("{list:?}"));
+    }
+
+    /// Runs `split -identity <identity> -in secret.bin -out <out>` and
+    /// asserts the two status lines of a split of `ciphertext_len` bytes
+    /// into five shards.
+    fn split(&self, identity: &str, out: &str, ciphertext_len: usize) {
+        let got = self.run(&[
+            "split",
+            "-identity",
+            identity,
+            "-in",
+            "secret.bin",
+            "-out",
+            out,
+        ]);
+        assert_success(
+            &got,
+            &split_status(ciphertext_len, 5, out.as_bytes()),
+            &format!("split -identity {identity}"),
+        );
+    }
+
+    /// Runs `restore -identity <identity> -in <shards> -out <out>`.
+    fn restore(&self, identity: &str, shards: &str, out: &str) -> Output {
+        self.run(&["restore", "-identity", identity, "-in", shards, "-out", out])
+    }
+
+    /// Asserts a restore of `len` bytes to `out`.
+    fn assert_restored(&self, out: &Output, len: usize, name: &str) {
+        self.dir.assert_restored(out, len, name);
+    }
+}
+
+// The demo of the phase. The binary binds the hybrid identity to its
+// recipient, splits to the bundle and restores. The Go binary restores the
+// same set. The binary restores the Go-written set of fixtures/v2-hybrid
+// with the Go-written bundle.
+#[test]
+#[ignore = "P7"]
+fn test_hybrid_keys_phase_demo() {
+    let dir = HybridDir::new();
+    let pq = pq_recipient();
+    dir.bind(&[
+        "-identity",
+        "pq.txt",
+        "-recipient",
+        &pq,
+        "-out",
+        "bundle.txt",
+    ]);
+    assert_eq!(
+        mode(&dir.path("bundle.txt")),
+        0o600,
+        "the mode of the bundle"
+    );
+    assert_eq!(bundle_field(&dir.path("bundle.txt"), "recipient"), [pq]);
+    dir.dir.input("secret.bin", 3000);
+    dir.split("bundle.txt", "shards/", ONE_HYBRID_3000);
+
+    let out = dir.restore("bundle.txt", "shards/", "restored.bin");
+    dir.assert_restored(&out, 3000, "restored.bin");
+    assert_same_file(&dir.path("secret.bin"), &dir.path("restored.bin"));
+
+    let out = go_in(
+        dir.root(),
+        &[
+            "restore",
+            "-identity",
+            "bundle.txt",
+            "-in",
+            "shards/",
+            "-out",
+            "go.bin",
+        ],
+    );
+    dir.assert_restored(&out, 3000, "go.bin");
+    assert_same_file(&dir.path("secret.bin"), &dir.path("go.bin"));
+
+    let payload = Payload::of(&fixtures().join("v2-hybrid"));
+    let out = dir.restore("go-pq-bundle.txt", "go-shards/", "from-go.bin");
+    dir.assert_restored(&out, payload.len, "from-go.bin");
+    assert_eq!(Payload::of_file(&dir.path("from-go.bin")), payload);
+}
+
+// The Go-written set of fixtures/v2-hybrid: the Go-written bundle restores
+// it to the recorded digest, and verify reports a healthy set and changes no
+// file.
+#[test]
+#[ignore = "P7"]
+fn test_restore_and_verify_the_go_v2_hybrid_set() {
+    let dir = HybridDir::new();
+    let payload = Payload::of(&fixtures().join("v2-hybrid"));
+    let out = dir.restore("go-pq-bundle.txt", "go-shards", "out.bin");
+    dir.assert_restored(&out, payload.len, "out.bin");
+    assert_eq!(Payload::of_file(&dir.path("out.bin")), payload);
+
+    let before = snapshot(dir.root());
+    let out = dir.run(&[
+        "verify",
+        "-identity",
+        "go-pq-bundle.txt",
+        "-in",
+        "go-shards",
+    ]);
+    let report = report_text(
+        3,
+        &slot_states(5, &[], ""),
+        &format!("payload ok: {} bytes", payload.len),
+        "healthy",
+    );
+    assert_streams(&out, 0, report.as_bytes(), b"", "verify");
+    assert_eq!(snapshot(dir.root()), before, "verify changed a file");
+}
+
+// recipient of the Go-written hybrid bundle prints the recorded hybrid
+// recipient on one line, and changes no file.
+#[test]
+#[ignore = "P7"]
+fn test_recipient_of_a_hybrid_bundle_prints_the_recorded_set() {
+    let dir = HybridDir::new();
+    let before = snapshot(dir.root());
+    let out = dir.run(&["recipient", "-identity", "go-pq-bundle.txt"]);
+    let want = format!("{}\n", pq_recipient());
+    assert_streams(&out, 0, want.as_bytes(), b"", "recipient");
+    assert_eq!(snapshot(dir.root()), before, "recipient changed a file");
+}
+
+// A bundle of another hybrid identity does not open the Go-written set:
+// restore and verify give "no identity matched", exit code 1, and change no
+// file.
+#[test]
+#[ignore = "P7"]
+fn test_restore_with_a_wrong_hybrid_identity() {
+    let dir = HybridDir::new();
+    let other = public_key_comment(&dir.path("other.txt"));
+    dir.bind(&[
+        "-identity",
+        "other.txt",
+        "-recipient",
+        &other,
+        "-out",
+        "wrong.txt",
+    ]);
+    let before = snapshot(dir.root());
+    let want = b"no identity matched the file: wrong.txt\n";
+    let out = dir.restore("wrong.txt", "go-shards", "out.bin");
+    assert_streams(&out, 1, b"", want, "restore");
+    let out = dir.run(&["verify", "-identity", "wrong.txt", "-in", "go-shards"]);
+    assert_streams(&out, 1, b"", want, "verify");
+    assert_eq!(snapshot(dir.root()), before, "a file changed");
+}
+
+// A bundle of two hybrid recipients: the split restores with the bundle,
+// and with a copy of the bundle that holds the other identity. The Go binary
+// restores the set with each bundle.
+#[test]
+#[ignore = "P7"]
+fn test_split_to_two_hybrid_recipients() {
+    let dir = HybridDir::new();
+    let (pq, other) = (pq_recipient(), public_key_comment(&dir.path("other.txt")));
+    dir.bind(&[
+        "-identity",
+        "pq.txt",
+        "-recipient",
+        &pq,
+        "-recipient",
+        &other,
+        "-out",
+        "two.txt",
+    ]);
+    assert_eq!(bundle_field(&dir.path("two.txt"), "recipient"), [pq, other]);
+    fs::copy(dir.path("two.txt"), dir.path("two-other.txt")).expect("copy the bundle");
+    dir.bind(&["-bundle", "two-other.txt", "-replace-identity", "other.txt"]);
+    dir.dir.input("secret.bin", 3000);
+    dir.split("two.txt", "shards", TWO_HYBRID_3000);
+
+    for bundle in ["two.txt", "two-other.txt"] {
+        let name = format!("{bundle}.bin");
+        let out = dir.restore(bundle, "shards", &name);
+        dir.assert_restored(&out, 3000, &name);
+        assert_same_file(&dir.path("secret.bin"), &dir.path(&name));
+        let go_name = format!("{bundle}.go.bin");
+        let out = go_in(
+            dir.root(),
+            &[
+                "restore",
+                "-identity",
+                bundle,
+                "-in",
+                "shards",
+                "-out",
+                &go_name,
+            ],
+        );
+        dir.assert_restored(&out, 3000, &go_name);
+        assert_same_file(&dir.path("secret.bin"), &dir.path(&go_name));
+    }
+}
+
+// A mixed recipient set on split -recipient, bind -recipient and bind
+// -add-recipient, and the hybrid inputs near it: the binary gives the exit
+// code, the stdout and the stderr of the Go binary. The rows are the cases
+// of the review: the errors that Go gives before its encrypt (a -out with an
+// entry, a -out that is a file, a missing -in), a hybrid identity that Go
+// does not load, the disjoint warning of the hybrid bundle, an age1pq
+// string of a wrong length, and recipient of a bare hybrid identity. Go
+// makes -out before its encrypt refuses the set. The binary makes no file
+// (known-differences.md).
+#[test]
+fn test_mixed_recipient_set_gives_the_go_refusal() {
+    let dir = HybridDir::new();
+    let x25519 = dir.dir.keygen("x.txt");
+    dir.dir.bind(&[
+        "-identity",
+        "x.txt",
+        "-recipient",
+        &x25519,
+        "-out",
+        "x-bundle.txt",
+    ]);
+    dir.dir.input("secret.bin", 3000);
+    fs::create_dir(dir.path("full")).expect("mkdir");
+    fs::write(dir.path("full/entry"), b"x").expect("write");
+    fs::write(dir.path("file.out"), b"x").expect("write");
+    let pq_line = fs::read_to_string(dir.path("pq.txt")).expect("read");
+    fs::write(dir.path("garbage.txt"), format!("{pq_line}garbage\n")).expect("write");
+    fs::copy(
+        fixtures().join("malformed/identity-hybrid-corrupt/pq.identity.txt"),
+        dir.path("corrupt.txt"),
+    )
+    .expect("copy");
+    let pq = pq_recipient();
+    let other = public_key_comment(&dir.path("other.txt"));
+    let split = |identity: &'static str, out: &'static str, input: &'static str| {
+        move |recipients: &[&str]| {
+            let mut args = vec!["split", "-identity", identity, "-in", input, "-out", out];
+            for recipient in recipients {
+                args.extend(["-recipient", recipient]);
+            }
+            args.iter()
+                .map(|arg| (*arg).to_owned())
+                .collect::<Vec<String>>()
+        }
+    };
+    let owned = |args: &[&str]| {
+        args.iter()
+            .map(|arg| (*arg).to_owned())
+            .collect::<Vec<String>>()
+    };
+    let rows: Vec<(&str, Vec<String>)> = vec![
+        (
+            "split",
+            split("x.txt", "shards", "secret.bin")(&[&x25519, &pq]),
+        ),
+        (
+            "split, hybrid first",
+            split("x.txt", "shards", "secret.bin")(&[&pq, &x25519]),
+        ),
+        (
+            "split, -out with an entry",
+            split("x.txt", "full", "secret.bin")(&[&x25519, &pq]),
+        ),
+        (
+            "split, -out is a file",
+            split("x.txt", "file.out", "secret.bin")(&[&x25519, &pq]),
+        ),
+        (
+            "split, missing -in",
+            split("x.txt", "shards", "nope.bin")(&[&x25519, &pq]),
+        ),
+        (
+            "split, bare hybrid",
+            split("pq.txt", "shards", "secret.bin")(&[&x25519, &pq]),
+        ),
+        (
+            "split, corrupt hybrid",
+            split("corrupt.txt", "shards", "secret.bin")(&[&x25519, &pq]),
+        ),
+        (
+            "split, hybrid and garbage",
+            split("garbage.txt", "shards", "secret.bin")(&[&x25519, &pq]),
+        ),
+        (
+            "split, hybrid bundle, disjoint",
+            split("go-pq-bundle.txt", "shards", "secret.bin")(&[&other, &x25519]),
+        ),
+        (
+            "split, short age1pq",
+            split("x.txt", "shards", "secret.bin")(&[&x25519, "age1pq1kvzza2"]),
+        ),
+        (
+            "bind",
+            owned(&[
+                "bind",
+                "-identity",
+                "x.txt",
+                "-recipient",
+                &pq,
+                "-recipient",
+                &x25519,
+                "-out",
+                "new.txt",
+            ]),
+        ),
+        (
+            "bind, hybrid line",
+            owned(&[
+                "bind",
+                "-identity",
+                "pq.txt",
+                "-recipient",
+                &pq,
+                "-recipient",
+                &x25519,
+                "-out",
+                "new.txt",
+            ]),
+        ),
+        (
+            "bind, hybrid line and garbage",
+            owned(&[
+                "bind",
+                "-identity",
+                "garbage.txt",
+                "-recipient",
+                &pq,
+                "-recipient",
+                &x25519,
+                "-out",
+                "new.txt",
+            ]),
+        ),
+        (
+            "bind -add-recipient",
+            owned(&["bind", "-bundle", "x-bundle.txt", "-add-recipient", &pq]),
+        ),
+        (
+            "bind -add-recipient, short age1pq",
+            owned(&[
+                "bind",
+                "-bundle",
+                "x-bundle.txt",
+                "-add-recipient",
+                "age1pq1kvzza2",
+            ]),
+        ),
+        (
+            "recipient, bare hybrid",
+            owned(&["recipient", "-identity", "pq.txt"]),
+        ),
+        (
+            "recipient, corrupt hybrid",
+            owned(&["recipient", "-identity", "corrupt.txt"]),
+        ),
+    ];
+    for (name, args) in rows {
+        let go = go_in(dir.root(), &args);
+        assert_ne!(go.status.code(), Some(0), "{name}: Go {go:?}");
+        // Go leaves the empty -out of the split. Remove it before the run of
+        // the binary. remove_dir refuses a directory that is not empty.
+        let _ = fs::remove_dir(dir.path("shards"));
+        let before = snapshot(dir.root());
+        let out = rust_in(dir.root(), &args);
+        let code = go.status.code().expect("an exit code");
+        assert_streams(&out, code, &go.stdout, &go.stderr, name);
+        assert_eq!(snapshot(dir.root()), before, "{name}: a file changed");
+    }
 }

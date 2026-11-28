@@ -18,8 +18,10 @@
 //!   duplicates and finds the class of each string from its bech32
 //!   human-readable part. It parses X25519 recipients. It refuses a plugin
 //!   recipient with [`BadRecipient::Plugin`], because this build has no
-//!   plugin support, and a hybrid recipient with [`Error::HybridKeys`]. It
-//!   starts no process.
+//!   plugin support. It keeps a hybrid recipient in the set, as Go does.
+//!   [`RecipientSet::check_labels`] and each encrypt of the set refuse a
+//!   mixed set with [`Error::IncompatibleRecipients`], and a set of hybrid
+//!   recipients with [`Error::HybridKeys`]. It starts no process.
 //! - [`new_bundle`] makes an identity bundle of format v1 (ADR-0013): a new
 //!   seed from `getrandom`, its public MAC key id, and the pin, that is the
 //!   seed wrapped to the recipients. [`Bundle::parse`] and
