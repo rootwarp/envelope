@@ -11,13 +11,26 @@ file is as stealable as the secret it protects.
 ## Install
 
 ```sh
-go build -o envelope ./cmd/envelope
-./envelope -version
-./envelope --help
+cargo build --release --locked
+./target/release/envelope -version
+./target/release/envelope --help
 ```
 
-`-version` prints the Envelope build and the `age` and `reedsolomon` versions.
-`--help` prints help.
+`-version` prints `envelope 0.2.0` and the version of each primitive crate in
+`Cargo.lock`. `--help` prints help.
+
+The Rust binary `envelope` is for file identities, identity bundles with
+native keys, and hybrid keys. For a hardware identity, for example a YubiKey,
+build the Go binary `envelope-legacy` from `legacy/`:
+
+```sh
+make -C legacy build
+./legacy/bin/envelope-legacy -version
+```
+
+`envelope-legacy -version` prints the Go build and the `age` and
+`reedsolomon` versions. The two binaries read and write the same files. See
+[Hardware identities and the Rust binary](#hardware-identities-and-the-rust-binary).
 
 ## The things you keep
 
@@ -328,6 +341,9 @@ This example protects a file with a YubiKey and a paper recovery identity.
 Either one alone restores it. Read [Hardware identities](#hardware-identities)
 for the full rules. Use test material only (see the v0 usage policy).
 
+The commands of this example call `envelope-legacy`, the Go binary. The Rust
+binary has no plugin support.
+
 You need `age-plugin-yubikey` on `PATH` (see
 [Install the plugin](#install-the-plugin)). On Linux and BSD, `pcscd` must be
 running.
@@ -364,15 +380,15 @@ recipient.
 ### 2. Make the paper recovery identity
 
 ```sh
-envelope keygen -out paper.txt
-PAPER=$(envelope recipient -identity paper.txt)
+envelope-legacy keygen -out paper.txt
+PAPER=$(envelope-legacy recipient -identity paper.txt)
 ```
 
 ### 3. Bind the bundle
 
 ```sh
-envelope bind -identity yk-stub.txt -recipient "$YK" -recipient "$PAPER" -out bundle.txt
-envelope recipient -identity bundle.txt
+envelope-legacy bind -identity yk-stub.txt -recipient "$YK" -recipient "$PAPER" -out bundle.txt
+envelope-legacy recipient -identity bundle.txt
 ```
 
 `bind` does not use the card and prints nothing on success. `recipient` prints
@@ -383,7 +399,7 @@ the two recorded recipients, `$YK` first, then `$PAPER`.
 Plug in the YubiKey:
 
 ```sh
-envelope split -identity bundle.txt -in secret.bin -out shards/ -k 3 -n 5
+envelope-legacy split -identity bundle.txt -in secret.bin -out shards/ -k 3 -n 5
 ```
 
 The payload and the manifest are encrypted to `$YK` and `$PAPER` without the
@@ -402,7 +418,7 @@ wrote 5 shards to shards/
 
 ```sh
 rm shards/shard-03 shards/shard-04          # lose two shards
-envelope restore -identity bundle.txt -in shards/ -out restored.bin
+envelope-legacy restore -identity bundle.txt -in shards/ -out restored.bin
 cmp secret.bin restored.bin && echo identical
 ```
 
@@ -423,7 +439,7 @@ and one touch.
 Unplug the YubiKey. Put the paper identity first:
 
 ```sh
-envelope restore -identity paper.txt -identity bundle.txt -in shards/ -out restored-paper.bin
+envelope-legacy restore -identity paper.txt -identity bundle.txt -in shards/ -out restored-paper.bin
 cmp secret.bin restored-paper.bin && echo identical
 ```
 
@@ -514,6 +530,10 @@ in an `ok` stanza. It is a debug switch, not an Envelope configuration source,
 and it is **unsafe with a real secret**.
 
 ## Hardware identities
+
+This section and the sections up to [Troubleshooting](#troubleshooting) apply
+to `envelope-legacy`. The Rust binary refuses a plugin identity (see
+[Hardware identities and the Rust binary](#hardware-identities-and-the-rust-binary)).
 
 An `age-plugin-*` identity is a line `AGE-PLUGIN-<NAME>-1…` that names an
 external plugin binary (`age-plugin-<name>` on `PATH`). Envelope execs that
@@ -812,70 +832,12 @@ Interactive identities need a terminal; with none, the run is refused before any
 
 A failed restore never leaves a partial output file behind.
 
-## Rust binary (in progress)
-
-A Rust port of Envelope is in `crates/`. Use the Go binary for your data
-until the port is complete. The Rust binary writes v1 and v2 shard sets
-that the Go binary restores, and it reads each v1 and v2 shard set of native
-keys that the Go binary writes. It reads and updates the identity bundles of
-the Go binary byte for byte. It has the same exit codes: 0 (success), 1
-(failure) and 2 (usage).
-
-The Rust binary has these commands:
-
-- `keygen -out identity.txt` makes a new X25519 identity file with mode
-  0600.
-- `recipient -identity identity.txt` prints the `age1` recipient of a file
-  identity, or the recorded recipients of a bundle, one line for each, in
-  bundle order.
-- `bind` makes or updates an identity bundle with the three modes of the Go
-  binary, the Go help page and the Go usage errors. See [bind](#bind).
-- `split -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]`
-  encrypts the file and writes a shard set. The files, the modes, the status
-  lines and the error texts are those of [Split a file](#2-split-a-file). A
-  bare file identity with no `-recipient` gives a v1 set. A bundle, or a
-  `-recipient` set, gives a v2 set, as in [split with a bundle](#split-with-a-bundle).
-  A bad `(k, n)` gives exit code 2 before any file is read or made. A
-  `-recipient` string that is not a recipient gives the Go usage error with
-  the prefix `-recipient:` and exit code 2.
-- `restore -identity identity.txt -in shards/ -out secret.bin` restores a v1
-  or a v2 shard set. The stderr lines, the error texts and the `.partial`
-  rules are those of [Restore](#3-restore).
-- `verify -identity identity.txt -in shards/` checks a v1 or a v2 shard set.
-  The report on stdout, the stderr lines and the exit codes are those of the
-  Go binary. The command writes no file.
-- `restore` and `verify` accept a repeated `-in`, for shards on more than
-  one volume, for example
-  `restore -identity identity.txt -in /mnt/a -in /mnt/b -in /mnt/c -out secret.bin`.
-  The rules are those of the Go binary: the directories are searched in the
-  order given, the first usable copy of each shard wins, and two names of one
-  directory are one directory. The copies of `manifest.age` must agree, and
-  a conflict stops the command before it reads a shard. `restore` stops at
-  the first usable copy of each shard. `verify` reads each copy in each
-  directory and names each bad copy on stderr.
-- `help`, `completion bash|zsh|fish` and `-version`. The completion scripts
-  are static text. See [Shell completion](#shell-completion).
-
-A bundle from the Go binary can record a hardware recipient. The Rust binary
-cannot encrypt to such a recipient, because it has no plugin support.
-`restore` and `verify` work with such a bundle if a native identity of the
-run, for example the paper identity, unwraps the pin:
-
-```sh
-envelope restore -identity bundle.txt -identity paper.txt -in shards/ -out secret.bin
-```
-
-`split` to the recorded recipients fails with exit code 1 before it writes a
-file, and the error names `-recipient`. `split -recipient` with native
-recipients works, and the warning for a set that shares no recipient with
-the bundle applies.
-
-### Hardware identities and the Rust binary
+## Hardware identities and the Rust binary
 
 The Rust binary has no plugin support. It never starts an `age-plugin-*`
-process. For a hardware identity such as a YubiKey, use the Go binary. Today
-`make build` writes the Go binary to `bin/envelope`. After the cutover, the
-Go binary is `legacy/bin/envelope-legacy`.
+process. For a hardware identity such as a YubiKey, use the Go binary
+`envelope-legacy`. `make -C legacy build` writes it to
+`legacy/bin/envelope-legacy`.
 
 The Rust identity set reads a line `AGE-PLUGIN-<NAME>-1…` as a plugin
 identity. The set keeps only the plugin name, and the load starts no
@@ -893,6 +855,20 @@ of the run, for example a paper identity, can decrypt the file and unwrap
 the pin of a bundle. If no identity decrypts, the error has one line for
 each identity that the set tried.
 
+A bundle from the Go binary can record a hardware recipient. The Rust binary
+cannot encrypt to such a recipient, because it has no plugin support.
+`restore` and `verify` work with such a bundle if a native identity of the
+run, for example the paper identity, unwraps the pin:
+
+```sh
+envelope restore -identity bundle.txt -identity paper.txt -in shards/ -out secret.bin
+```
+
+`split` to the recorded recipients fails with exit code 1 before it writes a
+file, and the error names `-recipient`. `split -recipient` with native
+recipients works, and the warning for a set that shares no recipient with
+the bundle applies.
+
 The Rust binary has the hybrid keys of the Go binary. It reads an
 `AGE-SECRET-KEY-PQ-1…` identity line, also in a bundle, as a native identity
 with no X25519 scalar. It encrypts to an `age1pq1…` recipient, and it reads
@@ -906,7 +882,7 @@ leaves the empty directory. The Rust binary refuses the set before it makes
 not a directory, and of a `-in` that does not open, because the Go binary
 finds these errors before its encrypt.
 
-### Memory of the Rust binary
+## Memory of the Rust binary
 
 The Rust binary holds less memory than the Go binary. `split` holds one
 ciphertext buffer of `k` stripes and one parity row of one stripe. It sizes
@@ -924,7 +900,7 @@ usable copy. The limits are:
 | `split` | (1 + 1/k) × C + 16 MiB | (1 + 1/k + 0.5) × C + 16 MiB |
 | `restore`, `verify` | (1 + d/k) × C + 16 MiB | (1 + min(k, n − k)/k + 0.5) × C + 16 MiB |
 
-`make rust-measure` runs `scripts/measure.sh`. The script measures the
+`make measure` runs `scripts/measure.sh`. The script measures the
 maximum resident set and the wall time of each binary for a regular file of
 36 MiB. In the table, "lost" is a set with min(k, n − k) data shards
 deleted: shard-00 and shard-01 at both geometries. The values are from the

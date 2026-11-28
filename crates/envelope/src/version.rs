@@ -74,8 +74,8 @@ mod tests {
     #[test]
     fn test_write_version_with_no_pin_gives_one_line() {
         let mut out = Vec::new();
-        write_version(&mut out, "0.2.0-dev", &[]).unwrap();
-        assert_eq!(out, b"envelope 0.2.0-dev\n");
+        write_version(&mut out, "0.2.0", &[]).unwrap();
+        assert_eq!(out, b"envelope 0.2.0\n");
     }
 
     #[test]
@@ -85,6 +85,6 @@ mod tests {
             let entry = format!("name = \"{name}\"\nversion = \"{version}\"\n");
             assert!(lock.contains(&entry), "Cargo.lock records {name} {version}");
         }
-        assert_eq!(VERSION, "0.2.0-dev");
+        assert_eq!(VERSION, "0.2.0");
     }
 }

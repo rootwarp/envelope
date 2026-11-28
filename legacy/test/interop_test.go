@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-const interopScript = "../scripts/interop.sh"
+const interopScript = "../../scripts/interop.sh"
 
 // runInterop runs scripts/interop.sh with the build directory in a
 // temporary directory.
@@ -158,13 +158,13 @@ func TestInteropBuildStagesTakeNoArgument(t *testing.T) {
 }
 
 // TestCIRunsEachInteropStage checks that the hosted CI runs each stage of
-// scripts/interop.sh that make rust-interop runs. A stage that only the
+// scripts/interop.sh that make interop runs. A stage that only the
 // Makefile runs is not checked on each target of the CI matrix. Only the
 // commands of the run: keys of ci.yml count, so a comment or a step with no
 // run: key does not pass.
 func TestCIRunsEachInteropStage(t *testing.T) {
-	makefile := string(readFile(t, filepath.Join(repoRoot, "Makefile")))
-	workflow := string(readFile(t, filepath.Join(repoRoot, ".github", "workflows", "ci.yml")))
+	makefile := string(readFile(t, filepath.Join(topRoot, "Makefile")))
+	workflow := string(readFile(t, filepath.Join(topRoot, ".github", "workflows", "ci.yml")))
 	var stages []string
 	for _, line := range strings.Split(makefile, "\n") {
 		fields := strings.Fields(line)
@@ -241,7 +241,7 @@ func runCommands(workflow string) []string {
 	return commands
 }
 
-const gateScript = "../scripts/differential-gate.sh"
+const gateScript = "../../scripts/differential-gate.sh"
 
 // runGate runs scripts/differential-gate.sh with the arguments.
 func runGate(t *testing.T, args ...string) result {
@@ -322,7 +322,7 @@ func TestDifferentialGateRows(t *testing.T) {
 // known-differences.md passes the rules, and that each row that names exit
 // is a plugin case or a completion case.
 func TestDifferentialGateRowsOfTheRepository(t *testing.T) {
-	res := runGate(t, "rows", filepath.Join(repoRoot, "known-differences.md"))
+	res := runGate(t, "rows", filepath.Join(topRoot, "known-differences.md"))
 	if res.code != 0 {
 		t.Fatalf("exit %d, stderr:\n%s", res.code, res.stderr)
 	}

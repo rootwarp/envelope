@@ -621,7 +621,7 @@ func assertNoSecrets(t *testing.T, err error, rec *uiTerm, secrets ...[]byte) {
 
 func TestUsageDocumentsPinErrors(t *testing.T) {
 	root := moduleRoot(t)
-	data, err := os.ReadFile(filepath.Join(root, "docs", "usage.md"))
+	data, err := os.ReadFile(filepath.Join(root, "..", "docs", "usage.md"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -276,7 +276,10 @@ fi
 
 # Tracked files do not contain a native identity line.
 # Needle is assembled at runtime so this file never contains the prefix+1 string.
+# The scan reads each tracked file of the repository, also the files outside
+# legacy/, so it runs from the root of the repository.
 needle="AGE-SECRET-KEY-$((1))"
-if matches=$(git ls-files -z | xargs -0 grep -l -- "$needle"); then
+top=$(git rev-parse --show-toplevel)
+if matches=$(cd "$top" && git ls-files -z | xargs -0 grep -l -- "$needle"); then
 	fail "native identity line ($needle) in tracked files" "$matches"
 fi

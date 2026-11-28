@@ -28,7 +28,7 @@ only if `filippo.io/age` v1.3.1 with that reader gives `expect`, with the scrypt
 them with this file.
 
 ```
-go test -run 'TestFixtureVectors' ./test
+cd legacy && go test -run 'TestFixtureVectors' ./test
 ```
 
 Two vectors need a note:

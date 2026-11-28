@@ -195,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "envelope"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "envelope-filetxn",
  "envelope-pipeline",
@@ -206,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "envelope-age"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "base64",
  "bech32",
@@ -226,7 +226,7 @@ dependencies = [
 
 [[package]]
 name = "envelope-crypt"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "envelope-age",
  "sha2",
@@ -235,7 +235,7 @@ dependencies = [
 
 [[package]]
 name = "envelope-erasure"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "getrandom 0.4.3",
  "reed-solomon-erasure",
@@ -244,11 +244,11 @@ dependencies = [
 
 [[package]]
 name = "envelope-filetxn"
-version = "0.2.0-dev"
+version = "0.2.0"
 
 [[package]]
 name = "envelope-key"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "base64",
  "envelope-age",
@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "envelope-manifest"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "base64",
  "hmac",
@@ -275,7 +275,7 @@ dependencies = [
 
 [[package]]
 name = "envelope-pipeline"
-version = "0.2.0-dev"
+version = "0.2.0"
 dependencies = [
  "envelope-crypt",
  "envelope-erasure",

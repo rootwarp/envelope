@@ -4,9 +4,12 @@
 #
 # Usage: scripts/measure.sh path/to/rust/envelope [path/to/go/envelope]
 #        scripts/measure.sh check path/to/rows
+#        scripts/measure.sh build-go path/to/envelope-go
 #
 # Give the release binary, because the memory test measures it. Without a
-# Go binary, the script builds the Go binary of this tree. For each of the
+# Go binary, the script builds the Go binary from the Go module in legacy/.
+# The mode build-go runs only that build step, with the Go binary at the
+# path of its argument, and measures nothing. For each of the
 # geometries (3, 5) and (2, 8), each binary splits a regular file of
 # 36 MiB, restores it with no lost shard and with min(k, n - k) data shards
 # deleted, and verifies the two sets. cmp compares each restored file. The
@@ -41,7 +44,8 @@ fail() {
 
 usage() {
 	printf '%s\n' "$@" "usage: scripts/measure.sh path/to/rust/envelope [path/to/go/envelope]" \
-		"       scripts/measure.sh check path/to/rows" >&2
+		"       scripts/measure.sh check path/to/rows" \
+		"       scripts/measure.sh build-go path/to/envelope-go" >&2
 	exit 2
 }
 
@@ -138,9 +142,27 @@ check() {
 	printf 'measure: %s rows, each Rust maximum is at or below its limit and below the Go maximum\n' "$count"
 }
 
+repo=$(cd "$(dirname "$0")/.." && pwd)
+
+# build_go builds the Go binary of legacy/ at the absolute path $1. go build
+# writes its temporary files in the absolute directory $2.
+build_go() {
+	(cd "$repo/legacy" && TMPDIR=$2 go build -o "$1" ./cmd/envelope)
+}
+
 if [ "${1:-}" = check ]; then
 	[ "$#" -eq 2 ] || usage "measure: check needs one file of rows"
 	check "$2"
+	exit 0
+fi
+
+if [ "${1:-}" = build-go ]; then
+	[ "$#" -eq 2 ] || usage "measure: build-go needs one path"
+	target=$(absolute "$2")
+	build_tmp=$(mktemp -d "${TMPDIR:-/tmp}/envelope-measure-go.XXXXXX")
+	build_tmp=$(absolute "$build_tmp")
+	trap 'rm -rf "$build_tmp"' EXIT
+	build_go "$target" "$build_tmp"
 	exit 0
 fi
 
@@ -155,7 +177,6 @@ if [ "$#" -eq 2 ]; then
 fi
 command -v python3 >/dev/null || fail "the measurement needs python3"
 
-repo=$(cd "$(dirname "$0")/.." && pwd)
 script=$repo/scripts/measure.sh
 # The identity is a secret: the work directory is private and is removed at
 # the end.
@@ -168,7 +189,7 @@ chmod 700 "$work"
 if [ -z "$go_bin" ]; then
 	go_bin=$work/envelope-go
 	# go build also needs an absolute TMPDIR.
-	(cd "$repo" && TMPDIR=$work go build -o "$go_bin" ./cmd/envelope)
+	build_go "$go_bin" "$work"
 fi
 cd "$work"
 printf 'rust binary: %s\ngo binary: %s\n' "$rust" "$go_bin"

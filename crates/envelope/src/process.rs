@@ -259,8 +259,8 @@ mod tests {
     #[test]
     fn test_process_stdout_passes_writes_through() {
         let mut stdout = ProcessStream::stdout(Vec::new(), ignore);
-        stdout.write_all(b"envelope 0.2.0-dev\n").unwrap();
+        stdout.write_all(b"envelope 0.2.0\n").unwrap();
         stdout.flush().unwrap();
-        assert_eq!(stdout.inner, b"envelope 0.2.0-dev\n");
+        assert_eq!(stdout.inner, b"envelope 0.2.0\n");
     }
 }

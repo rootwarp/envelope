@@ -1,8 +1,8 @@
 # Known differences between the Rust binary and the Go binary
 
-This file lists each accepted difference between the Rust binary in `crates/`
-and the Go binary in `cmd/envelope`. Each entry gives the difference and the
-reason. A difference that is not in this file is a defect of the Rust binary.
+This file lists each accepted difference between the Rust binary `envelope`
+in `crates/` and the Go binary `envelope-legacy` in `legacy/cmd/envelope`.
+Each entry gives the difference and the reason. A difference that is not in this file is a defect of the Rust binary.
 
 `scripts/interop.sh differential` runs both binaries on the same input and
 compares the results. The section [The differential run](#the-differential-run)
@@ -108,7 +108,7 @@ stdout, with an empty stderr and exit code 0:
 | Binary | Lines |
 |---|---|
 | Go binary | `envelope <the module version of the build>`, for example `envelope (devel)`, then `filippo.io/age v1.3.1` and `github.com/klauspost/reedsolomon v1.14.2` |
-| Rust binary | `envelope 0.2.0-dev`, then one line `<crate> <version>` for each primitive crate of `Cargo.lock`, for example `x25519-dalek 3.0.0` and `ml-kem 0.3.4` |
+| Rust binary | `envelope 0.2.0`, then one line `<crate> <version>` for each primitive crate of `Cargo.lock`, for example `x25519-dalek 3.0.0` and `ml-kem 0.3.4` |
 
 The reason: the Rust binary does not use `filippo.io/age` or
 `klauspost/reedsolomon`. Its cryptography and its coder come from the
@@ -269,8 +269,8 @@ No set that the Go binary wrote has such a header:
 
 - `age.Encrypt` refuses a list of no recipients (`no recipients specified`),
   so each Go-written header has a stanza.
-- The Go binary has no passphrase path (`internal/key/recipients.go`), so it
-  writes no scrypt stanza.
+- The Go binary has no passphrase path
+  (`legacy/internal/key/recipients.go`), so it writes no scrypt stanza.
 - An scrypt recipient of `filippo.io/age` has a random label. `age.Encrypt`
   refuses recipients with different labels, so no age writer puts an scrypt
   stanza and an X25519 stanza in one header.

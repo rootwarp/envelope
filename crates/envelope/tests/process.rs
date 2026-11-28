@@ -57,7 +57,7 @@ fn test_binary_version_gives_exit_code_0() {
     let out = envelope(&["-version"]);
     assert_eq!(out.status.code(), Some(0));
     assert!(
-        out.stdout.starts_with(b"envelope 0.2.0-dev\n"),
+        out.stdout.starts_with(b"envelope 0.2.0\n"),
         "{:?}",
         out.stdout
     );
@@ -69,7 +69,7 @@ fn test_binary_version_gives_exit_code_0() {
 fn test_phase_demo() {
     let version = envelope(&["-version"]);
     assert_eq!(version.status.code(), Some(0));
-    assert!(version.stdout.starts_with(b"envelope 0.2.0-dev\n"));
+    assert!(version.stdout.starts_with(b"envelope 0.2.0\n"));
     assert!(version.stderr.is_empty());
 
     let bare = envelope(&[]);

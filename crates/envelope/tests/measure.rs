@@ -1,7 +1,8 @@
-//! Tests of the mode check of `scripts/measure.sh`: the limits of
-//! architecture section 11 and the comparison with the Go binary. The
-//! measurement itself runs in `make rust-measure`, because it needs the
-//! release binary and the Go binary.
+//! Tests of the modes check and build-go of `scripts/measure.sh`. The mode
+//! check holds the limits of architecture section 11 and the comparison
+//! with the Go binary. The mode build-go builds the Go binary from
+//! `legacy/` with the build step of the measurement. The measurement itself
+//! runs in `make measure`, because it needs the release binary.
 
 #[allow(dead_code, reason = "this file does not use each helper of the module")]
 mod common;
@@ -193,4 +194,56 @@ fn test_measure_check_refuses_a_row_of_another_geometry() {
         &check(&rows),
         "row 11: (4,6) split is not a run of the measurement",
     );
+}
+
+/// Runs `scripts/measure.sh build-go` with `args`.
+#[expect(
+    clippy::disallowed_types,
+    reason = "the test runs the measurement script"
+)]
+fn build_go(args: &[&Path]) -> Output {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/measure.sh");
+    std::process::Command::new("bash")
+        .arg(script)
+        .arg("build-go")
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run bash")
+}
+
+// The mode build-go runs the build step of the measurement: the Go binary
+// of legacy/ is built at the path of the argument, and it prints the Go
+// version lines.
+#[test]
+#[expect(
+    clippy::disallowed_types,
+    reason = "the test runs the Go binary that the script built"
+)]
+fn test_measure_build_go_builds_the_go_binary_of_legacy() {
+    let dir = ScratchDir::new("envelope-measure-build-go");
+    let binary = dir.root().join("envelope-go");
+    let out = build_go(&[&binary]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let version = std::process::Command::new(&binary)
+        .arg("-version")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run the Go binary");
+    let text = String::from_utf8_lossy(&version.stdout);
+    assert!(text.starts_with("envelope "), "{text}");
+    assert!(text.contains("\nfilippo.io/age v"), "{text}");
+}
+
+#[test]
+fn test_measure_build_go_needs_one_path() {
+    let out = build_go(&[]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("build-go needs one path"), "{stderr}");
 }

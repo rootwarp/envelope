@@ -1,6 +1,6 @@
 # The stage verify of scripts/interop.sh. interop.sh sources this file in
-# its private work directory, with $rust, $go_bin, $repo, fail and mode
-# defined. Each binary runs with stdin from /dev/null, so no run waits for
+# its private work directory, with $rust, $go_bin, $repo, $legacy, fail and
+# mode defined. Each binary runs with stdin from /dev/null, so no run waits for
 # input.
 
 command -v python3 >/dev/null || fail "the verify stage needs python3"
@@ -87,12 +87,12 @@ no_manifest() { rm shards/manifest.age; }
 read_only() { chmod 444 shards/* && chmod 555 shards; }
 # tamper replaces shards/ with a copy in which one byte of the first
 # payload chunk is changed and the manifest is sealed again with the digest
-# of the changed shard (test/tamper_test.go, build tag envelope_tamper). The
+# of the changed shard (legacy/test/tamper_test.go, build tag envelope_tamper). The
 # helper writes the new directory tampered/ and never changes its source.
 # The helper must report a pass, and tampered/ must exist.
 tamper() {
 	local case=$PWD
-	(cd "$repo" && ENVELOPE_TAMPER_IN=$case ENVELOPE_TAMPER_OUT=$case/tampered \
+	(cd "$legacy" && ENVELOPE_TAMPER_IN=$case ENVELOPE_TAMPER_OUT=$case/tampered \
 		go test -count=1 -tags envelope_tamper -run '^TestTamperPayload$' -v ./test \
 		>"$case/tamper.log" 2>&1) || fail "the tamper helper failed: $(cat "$case/tamper.log")"
 	grep -qx -- '--- PASS: TestTamperPayload .*' "$case/tamper.log" ||
@@ -131,7 +131,7 @@ same_verify() {
 # copy. The test must report a pass, so a -run pattern that selects no test
 # fails here.
 stage_dir=$PWD
-(cd "$repo" && ENVELOPE_GO_BIN=$go_bin go test -count=1 -tags envelope_tamper \
+(cd "$legacy" && ENVELOPE_GO_BIN=$go_bin go test -count=1 -tags envelope_tamper \
 	-run '^TestTamperPayloadWritesAFreshCopy$' -v ./test >"$stage_dir/helper.log" 2>&1) ||
 	fail "the test of the tamper helper failed: $(cat helper.log)"
 grep -qx -- '--- PASS: TestTamperPayloadWritesAFreshCopy .*' helper.log ||

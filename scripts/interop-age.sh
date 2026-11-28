@@ -1,6 +1,6 @@
 # The stage age of scripts/interop.sh. interop.sh sources this file in its
 # private work directory, with $rust (the example age-write), $go_bin,
-# $repo and fail defined. Each program runs with stdin from /dev/null, so no
+# $repo, $legacy and fail defined. Each program runs with stdin from /dev/null, so no
 # run waits for input.
 #
 # The Go binary makes three identities and one identity of no recipient.
@@ -25,13 +25,13 @@ r2=$("$go_bin" recipient -identity id-2.txt </dev/null) || fail "go recipient fa
 r3=$("$go_bin" recipient -identity id-3.txt </dev/null) || fail "go recipient failed: id-3"
 printf 'age: recipients %s %s %s\n' "$r1" "$r2" "$r3"
 
-# age_keygen runs age-keygen of the filippo.io/age version of go.mod. The
+# age_keygen runs age-keygen of the filippo.io/age version of legacy/go.mod. The
 # stderr of age-keygen can hold a key line: -y quotes the full input line
 # when it refuses it. Thus the stderr stays in $work/age-keygen.err, and a
 # failure prints only the arguments and the exit status.
 age_keygen() {
 	local rc=0
-	(cd "$repo" && go run filippo.io/age/cmd/age-keygen "$@" </dev/null 2>"$work/age-keygen.err") || rc=$?
+	(cd "$legacy" && go run filippo.io/age/cmd/age-keygen "$@" </dev/null 2>"$work/age-keygen.err") || rc=$?
 	[ "$rc" -eq 0 ] || fail "age-keygen $1 failed with exit status $rc. The stage does not print its stderr."
 }
 # age-keygen -pq -o writes the identity to the file and nothing to stdout.
@@ -88,7 +88,7 @@ for order in x25519-first hybrid-first; do
 	printf 'age-write: mixed set (%s) refused with the Go label error, no file\n' "$order"
 done
 
-(cd "$repo" && ENVELOPE_AGE_INTEROP_DIR="$work" go test -count=1 -v \
+(cd "$legacy" && ENVELOPE_AGE_INTEROP_DIR="$work" go test -count=1 -v \
 	-run '^TestRustWrittenAgeFilesDecrypt$' ./test </dev/null) >go-test.out 2>&1 ||
 	fail "filippo.io/age refused a file of age-write: $(cat go-test.out)"
 grep -E '^ +age_interop_test.go:[0-9]+: ' go-test.out | sed 's/^ *age_interop_test.go:[0-9]*: /filippo.io\/age: /'

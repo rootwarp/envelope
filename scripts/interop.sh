@@ -10,8 +10,8 @@
 #        scripts/interop.sh matrix
 #        scripts/interop.sh differential
 #
-# The script builds the Go binary from this tree as envelope-go and prints
-# its version. The optional argument is the Rust binary. Without a stage,
+# The script builds the Go binary from the Go module in legacy/ as
+# envelope-go and prints its version. The optional argument is the Rust binary. Without a stage,
 # the script only checks that the Rust binary is an executable file. The
 # stages matrix and differential take no argument: they build the release
 # Rust binary with cargo, and the stage matrix also builds the example
@@ -57,10 +57,10 @@
 #      n - k + 1 shards removed. The exit codes, the stdout bytes and the
 #      stderr bytes are equal, and the Rust verify changes no file.
 #   3. The same for a payload chunk that fails with correct shard digests
-#      (the Go helper TestTamperPayload in test/, build tag envelope_tamper,
-#      makes the set in a new copy), no matching
-#      shard, a wrong identity, two identities, no manifest, no directory,
-#      a read-only -in and paths with ./.
+#      (the Go helper TestTamperPayload in legacy/test/, build tag
+#      envelope_tamper, makes the set in a new copy), no matching shard,
+#      a wrong identity, two identities, no manifest, no directory, a
+#      read-only -in and paths with ./.
 #
 # The stage age takes the example age-write of envelope-age, not the Rust
 # binary. It is the reverse direction of the age format:
@@ -73,7 +73,7 @@
 #      ciphertext_len that age-write prints. age-write refuses a mix of an
 #      X25519 and a hybrid recipient with the Go label error, exit 1 and no
 #      file.
-#   3. TestRustWrittenAgeFilesDecrypt in test/ decrypts each file with
+#   3. TestRustWrittenAgeFilesDecrypt in legacy/test/ decrypts each file with
 #      filippo.io/age and each identity of its recipients. The identity of no
 #      recipient gets no match.
 #
@@ -140,7 +140,8 @@
 # Each binary runs with stdin from /dev/null, so no run waits for input.
 #
 # ENVELOPE_INTEROP_DIR is the build directory. A relative value resolves
-# from the directory of the caller. The default is bin/ of the repository.
+# from the directory of the caller. The default is legacy/bin/ of the
+# repository.
 # A relative Rust path also resolves from the directory of the caller.
 set -euo pipefail
 
@@ -193,10 +194,10 @@ if [ -n "${CARGO_TARGET_DIR:-}" ]; then
 fi
 
 cd "$(dirname "$0")/.."
-out=${out:-$PWD/bin}
+out=${out:-$PWD/legacy/bin}
 mkdir -p "$out"
 go_bin="$out/envelope-go"
-go build -o "$go_bin" ./cmd/envelope
+go -C legacy build -o "$go_bin" ./cmd/envelope
 
 printf 'envelope-go: %s\n' "$go_bin"
 "$go_bin" -version </dev/null
@@ -259,8 +260,9 @@ fail() {
 }
 
 # The identities are secrets: the work directory is private and is removed
-# at the end.
+# at the end. $legacy is the Go module.
 repo=$PWD
+legacy=$repo/legacy
 stage_restore=$repo/scripts/interop-restore.sh
 stage_verify=$repo/scripts/interop-verify.sh
 stage_age=$repo/scripts/interop-age.sh

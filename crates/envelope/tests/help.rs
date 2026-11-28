@@ -624,7 +624,7 @@ fn test_root_help_with_a_command() {
     // -version is a branch before the dispatch.
     let version = run_table(&["-version", "-h"]);
     assert_eq!(version.code, EXIT_OK);
-    assert!(version.out_text().starts_with("envelope 0.2.0-dev\n"));
+    assert!(version.out_text().starts_with("envelope 0.2.0\n"));
 }
 
 // Ported from cmd/envelope/help_test.go, against the test table.

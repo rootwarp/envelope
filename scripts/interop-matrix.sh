@@ -1,6 +1,6 @@
 # The stage matrix of scripts/interop.sh. interop.sh builds both binaries
 # and sources this file in its private work directory, with $rust, $go_bin,
-# $parity_check, $repo, $work, fail and mode defined. Each program runs with
+# $parity_check, $repo, $legacy, $work, fail and mode defined. Each program runs with
 # stdin from /dev/null, so no run waits for input. The identities are new
 # identities of this run. age-keygen -pq of filippo.io/age makes the hybrid
 # identities, because neither binary has a hybrid keygen. The script prints
@@ -26,13 +26,13 @@ header() { grep '^#' "$1"; }
 # so that two files can be compared with cmp and nothing is printed.
 identities() { grep -v '^#' "$1" | grep -v '^$' >"$2"; }
 
-# age_keygen runs age-keygen of the filippo.io/age version of go.mod. The
+# age_keygen runs age-keygen of the filippo.io/age version of legacy/go.mod. The
 # stderr of age-keygen can hold a key line: -y quotes the full input line
 # when it refuses it. Thus the stderr stays in $work/age-keygen.err, and a
 # failure prints only the arguments and the exit status.
 age_keygen() {
 	local rc=0
-	(cd "$repo" && go run filippo.io/age/cmd/age-keygen "$@" </dev/null 2>"$work/age-keygen.err") || rc=$?
+	(cd "$legacy" && go run filippo.io/age/cmd/age-keygen "$@" </dev/null 2>"$work/age-keygen.err") || rc=$?
 	[ "$rc" -eq 0 ] || fail "age-keygen $1 failed with exit status $rc. The stage does not print its stderr."
 }
 

@@ -5,16 +5,22 @@ on:
   pull_request:
 
 jobs:
+  # The Go module in legacy/: the binary envelope-legacy. Each run: step
+  # runs in legacy/. The paths of setup-go are from the repository root.
   ci:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: legacy
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version-file: legacy/go.mod
+          cache-dependency-path: legacy/go.sum
 
-      - name: Assert go.mod
+      - name: Assert go.mod (legacy/go.mod)
         run: |
           grep -qx 'module github.com/rootwarp/envelope' go.mod
           grep -qx 'go 1.26.5'                            go.mod
@@ -69,10 +75,11 @@ jobs:
       - name: Toolchain
         run: rustup toolchain install
 
-      # scripts/interop.sh builds the Go binary for the identity demo.
+      # scripts/interop.sh builds the Go binary from legacy/.
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version-file: legacy/go.mod
+          cache-dependency-path: legacy/go.sum
 
       # CC and CXX are false, so a build script that compiles C fails the build.
       - name: Build without a C compiler

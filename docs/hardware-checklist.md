@@ -1,5 +1,7 @@
 # Hardware acceptance checklist
 
+This checklist is for `envelope-legacy`, the Go binary in `legacy/`. The Rust binary `envelope` has no hardware identity.
+
 Device-only items. Execute once; record results in the plan folder. A failure is a blocker.
 
 1. `age-plugin-yubikey --version` on `PATH`; record the version. On Linux, `pcscd` is running.
@@ -8,9 +10,9 @@ Device-only items. Execute once; record results in the plan folder. A failure is
 
 3. `age-plugin-yubikey --identity --slot N > stub.txt` for an imported key (bare `--identity` hides it); `--identity` alone for a generated one. Record the recipient string from `--list` / `--list-all`.
 
-4. `envelope bind -identity stub.txt -recipient <yk-recipient> -recipient <paper-recipient> -out bundle.txt`; assert mode `0600`, valid UTF-8, no 32-byte cleartext secret, and `age -d -i bundle.txt` works against an Envelope-written `manifest.age`.
+4. `envelope-legacy bind -identity stub.txt -recipient <yk-recipient> -recipient <paper-recipient> -out bundle.txt`; assert mode `0600`, valid UTF-8, no 32-byte cleartext secret, and `age -d -i bundle.txt` works against an Envelope-written `manifest.age`.
 
-5. `envelope recipient -identity bundle.txt` prints the recorded set, never `<identity-based recipient>`.
+5. `envelope-legacy recipient -identity bundle.txt` prints the recorded set, never `<identity-based recipient>`.
 
 6. Card-free split: with the key unplugged, `split` must still encrypt the payload and must stop at the pin unwrap with a card-required diagnosis; then plug in and count PIN prompts and touches.
 
@@ -22,7 +24,7 @@ Device-only items. Execute once; record results in the plan folder. A failure is
 
 10. `restore -identity yk1.txt -identity yk2.txt` with only YK2 present must succeed and must not prompt for YK1's PIN; then swap the order and repeat.
 
-11. Replacement drill. Import the backed-up P-256 key into a second YubiKey, regenerate the stub, `envelope bind -replace-identity`, and restore an existing shard set with no re-encryption. Confirm the recipient string is byte-identical to the original.
+11. Replacement drill. Import the backed-up P-256 key into a second YubiKey, regenerate the stub, `envelope-legacy bind -replace-identity`, and restore an existing shard set with no re-encryption. Confirm the recipient string is byte-identical to the original.
 
 12. `ykman piv reset` a spare key; `restore` and `verify` fail closed with a named diagnosis and write nothing.
 

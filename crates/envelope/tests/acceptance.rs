@@ -1359,8 +1359,9 @@ fn rust_in<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Output {
     out
 }
 
-/// The Go binary of this tree. The first call builds it into the temporary
-/// directory of the target with `go build ./cmd/envelope`.
+/// The Go binary of this tree. The first call builds it from the Go module in
+/// `legacy/` into the temporary directory of the target, with
+/// `go build ./cmd/envelope`.
 #[expect(
     clippy::disallowed_types,
     reason = "an acceptance test builds the Go binary"
@@ -1372,7 +1373,7 @@ fn go_binary() -> &'static Path {
         let out = std::process::Command::new("go")
             .args([OsStr::new("build"), OsStr::new("-o"), path.as_os_str()])
             .arg("./cmd/envelope")
-            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../legacy"))
             .stdin(std::process::Stdio::null())
             .output()
             .expect("run go build");
@@ -1537,7 +1538,8 @@ fn readme_round_trip() -> Vec<String> {
 
 // The round trip of the README with the Rust binary: a file of 1 MiB at
 // (3, 5), two shards deleted, a restore, and cmp. The test runs each command
-// of the README in a scratch directory in place of /tmp/envelope-demo. A
+// of the README in a scratch directory in place of /tmp/envelope-demo, with
+// the binary of this test run in place of ./target/release/envelope. A
 // command that the test does not know fails the test, so the README and the
 // test cannot drift apart.
 #[test]
@@ -1550,7 +1552,7 @@ fn test_split_readme_round_trip() {
     for line in &lines {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.as_slice() {
-            ["go", "build", ..] => continue,
+            ["cargo", "build", "--release", "--locked"] => continue,
             ["mkdir", "-p", dir] => fs::create_dir_all(path(dir)).expect("mkdir"),
             ["dd", "if=/dev/urandom", of, bs, count] => {
                 let number = |word: &str, key: &str| -> usize {
@@ -1562,7 +1564,7 @@ fn test_split_readme_round_trip() {
                 let of = of.strip_prefix("of=").expect("README dd: of=");
                 fs::write(path(of), opaque(len)).expect("write the input");
             }
-            ["./envelope", args @ ..] => {
+            ["./target/release/envelope", args @ ..] => {
                 let args: Vec<PathBuf> = args.iter().map(|word| path(word)).collect();
                 let out = rust_in(scratch.root(), &args);
                 let want = match args.first().and_then(|a| a.to_str()) {
@@ -1591,10 +1593,10 @@ fn test_split_readme_round_trip() {
         [
             "mkdir",
             "dd",
-            "./envelope",
-            "./envelope",
+            "./target/release/envelope",
+            "./target/release/envelope",
             "rm",
-            "./envelope",
+            "./target/release/envelope",
             "cmp"
         ],
         "the steps of the README"

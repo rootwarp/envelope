@@ -41,8 +41,9 @@ cp -R /tmp/fixtures-out/. fixtures/
 
 ## Identity files
 
-`scripts/check-discipline.sh` refuses each tracked file that contains a native identity line. Thus
-no fixture holds a native identity line. Each native identity is in split form:
+`legacy/scripts/check-discipline.sh` refuses each tracked file of the repository that contains a
+native identity line. Thus no fixture holds a native identity line. Each native identity is in
+split form:
 
 - `<p>identity.bech32data` is the bech32 data part of the line. A test writes
   `AGE-SECRET-KEY-` + `1` + that data to `<p>identity.txt` in a temporary directory. The data
@@ -78,8 +79,8 @@ committed.
 
 ## Tests
 
-The tests in `test/` prove that the fixtures are valid before Rust reads them. They build the Go
-binary from the tree and do these checks:
+The tests in `legacy/test/` prove that the fixtures are valid before Rust reads them. They build
+the Go binary from `legacy/` and do these checks:
 
 - `fixtures_test.go` restores and verifies each of the 14 shard sets, runs each of the 29 malformed
   cases, decrypts each age file, and checks the split identity forms and the READMEs.
@@ -88,6 +89,9 @@ binary from the tree and do these checks:
 - `vectors_test.go` checks the vectors against their upstream digests and the OQ-4 lists.
 
 ```
+cd legacy
 go test -count=1 ./test
 scripts/check-discipline.sh
 ```
+
+`make legacy-ci` at the root runs the same checks with the other Go checks.

@@ -79,7 +79,7 @@ mod tests {
         version = 4\n\
         [[package]]\n\
         name = \"envelope\"\n\
-        version = \"0.2.0-dev\"\n\
+        version = \"0.2.0\"\n\
         dependencies = [\n\
          \"sha2\",\n\
         ]\n\
@@ -155,7 +155,7 @@ mod tests {
     fn test_pins_follow_the_order_of_names() {
         assert_eq!(
             pins(LOCK, &["sha2", "envelope"]),
-            [pin("sha2", "0.10.9"), pin("envelope", "0.2.0-dev")]
+            [pin("sha2", "0.10.9"), pin("envelope", "0.2.0")]
         );
     }
 

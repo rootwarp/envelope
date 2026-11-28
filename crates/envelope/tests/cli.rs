@@ -290,7 +290,7 @@ fn test_version_precedes_dispatch() {
     let out = run(&["-version", "split"]);
     assert_eq!(out.code, EXIT_OK);
     assert!(
-        out.out_text().starts_with("envelope 0.2.0-dev\n"),
+        out.out_text().starts_with("envelope 0.2.0\n"),
         "did not take the version branch: {:?}",
         out.out_text()
     );
@@ -304,7 +304,7 @@ fn test_version_prints_the_version_lines() {
     assert!(out.stderr.is_empty());
     let stdout = out.out_text();
     let mut lines = stdout.lines();
-    assert_eq!(lines.next(), Some("envelope 0.2.0-dev"));
+    assert_eq!(lines.next(), Some("envelope 0.2.0"));
     for line in lines {
         let (name, version) = line
             .split_once(' ')

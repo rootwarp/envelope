@@ -373,7 +373,7 @@ func TestNoDetachedPluginProcessGroup(t *testing.T) {
 }
 
 func TestDocsCancellation(t *testing.T) {
-	usage, err := os.ReadFile(filepath.Join("..", "..", "docs", "usage.md"))
+	usage, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "usage.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +389,7 @@ func TestDocsCancellation(t *testing.T) {
 			t.Errorf("docs/usage.md missing %q", needle)
 		}
 	}
-	check, err := os.ReadFile(filepath.Join("..", "..", "docs", "hardware-checklist.md"))
+	check, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "hardware-checklist.md"))
 	if err != nil {
 		t.Fatal(err)
 	}

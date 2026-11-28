@@ -19,8 +19,11 @@ import (
 )
 
 const (
+	// repoRoot is the root of the Go module, legacy/. topRoot is the root
+	// of the repository, with fixtures/, scripts/ and the Makefile.
 	repoRoot    = ".."
-	fixturesDir = "../fixtures"
+	topRoot     = "../.."
+	fixturesDir = "../../fixtures"
 	goldenDir   = "golden"
 
 	// goCommit is the baseline commit of the Go tree that wrote the fixtures.
