@@ -29,7 +29,7 @@ const USAGE_MARK: &str = "MARKERxyzzy";
 
 const USAGE_VERIFY: &str = "envelope verify -identity identity.txt -in shards/";
 
-/// The usage text of the production table at this phase.
+/// The usage text of the production table: the Go constant `usageAll`.
 const PRODUCTION_USAGE: &str = "\
 envelope keygen  -out identity.txt
 envelope bind    -identity stub.txt -recipient age1... -out bundle.txt
@@ -40,6 +40,7 @@ envelope restore -identity identity.txt -in shards/ -out secret.bin
 envelope verify -identity identity.txt -in shards/
 envelope recipient -identity identity.txt
 envelope help [command]
+envelope completion bash|zsh|fish
 envelope -version
 ";
 
@@ -399,9 +400,9 @@ fn test_root_help_lists_verify() {
     );
     assert!(
         page.contains(
-            "   restore    restore a file from k shards\n   \
-             verify     check whether a shard set would restore\n   \
-             recipient  print the public recipient of an identity file\n"
+            "   restore     restore a file from k shards\n   \
+             verify      check whether a shard set would restore\n   \
+             recipient   print the public recipient of an identity file\n"
         ),
         "{page}"
     );

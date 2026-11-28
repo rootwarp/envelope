@@ -22,7 +22,7 @@ const EXIT_USAGE: i32 = 2;
 /// is obvious. The Go tests use the same marker.
 const USAGE_MARK: &str = "MARKERxyzzy";
 
-/// The usage text of the production table at this phase.
+/// The usage text of the production table: the Go constant `usageAll`.
 const PRODUCTION_USAGE: &str = "\
 envelope keygen  -out identity.txt
 envelope bind    -identity stub.txt -recipient age1... -out bundle.txt
@@ -33,6 +33,7 @@ envelope restore -identity identity.txt -in shards/ -out secret.bin
 envelope verify -identity identity.txt -in shards/
 envelope recipient -identity identity.txt
 envelope help [command]
+envelope completion bash|zsh|fish
 envelope -version
 ";
 
@@ -46,7 +47,7 @@ const USAGE_CARELESS: &str = "envelope careless";
 const USAGE_TOKEN: &str = "envelope token";
 
 /// The usage text of the test table: each usage line, then the lines of
-/// `help` and `-version`.
+/// `help`, `completion` and `-version`.
 fn test_usage() -> String {
     [
         USAGE_KEYGEN,
@@ -57,6 +58,7 @@ fn test_usage() -> String {
         USAGE_CARELESS,
         USAGE_TOKEN,
         "envelope help [command]",
+        "envelope completion bash|zsh|fish",
         "envelope -version",
     ]
     .join("\n")

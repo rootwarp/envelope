@@ -16,6 +16,7 @@ use std::sync::atomic::AtomicBool;
 
 mod app;
 mod bind;
+mod completion;
 mod error;
 mod help;
 mod isprint;

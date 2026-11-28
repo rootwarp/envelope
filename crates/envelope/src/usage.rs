@@ -28,6 +28,9 @@ pub(crate) const USAGE_RECIPIENT: &str = "envelope recipient -identity identity.
 /// The usage line of `help`.
 pub(crate) const USAGE_HELP: &str = "envelope help [command]";
 
+/// The usage line of `completion`. It comes after the line of `help`.
+pub(crate) const USAGE_COMPLETION: &str = "envelope completion bash|zsh|fish";
+
 /// The usage line of `-version`. It is the last line of the usage text.
 pub(crate) const USAGE_VERSION: &str = "envelope -version";
 
@@ -55,6 +58,26 @@ pub(crate) const SUMMARY_RECIPIENT: &str = "print the public recipient of an ide
 
 /// The summary of `help`.
 pub(crate) const SUMMARY_HELP: &str = "show help for envelope or one command";
+
+/// The summary of `completion`. The `urfave/cli` text of the Go binary also
+/// names Powershell. The port has no Powershell script (known-differences.md).
+pub(crate) const SUMMARY_COMPLETION: &str = "Output shell completion script for bash, zsh, or fish";
+
+/// The description of `completion`. It is the `urfave/cli` text of the Go
+/// binary without Powershell. bash uses `eval`, because `source` of a
+/// process substitution does nothing in bash 3.2.
+pub(crate) const DESCRIPTION_COMPLETION: &str =
+    "Output shell completion script for bash, zsh, or fish.
+Source the output to enable completion.
+
+# .bashrc
+eval \"$(envelope completion bash)\"
+
+# .zshrc
+source <(envelope completion zsh)
+
+# fish
+envelope completion fish > ~/.config/fish/completions/envelope.fish";
 
 /// The description of `keygen`.
 pub(crate) const DESCRIPTION_KEYGEN: &str = "Writes one native age identity line, mode 0600.

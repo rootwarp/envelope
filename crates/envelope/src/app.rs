@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use crate::bind::BIND;
+use crate::completion::{self, COMPLETION_NAME};
 use crate::error::{Error, UsageReason, usage_fail};
 use crate::help::{self, HELP_FLAG, Parsed, parse_with_help};
 use crate::keygen::KEYGEN;
@@ -20,13 +21,18 @@ use crate::recipient::RECIPIENT;
 use crate::restore::RESTORE;
 use crate::split::SPLIT;
 use crate::suggest::suggest;
-use crate::usage::{USAGE_HELP, USAGE_VERSION};
+use crate::usage::{USAGE_COMPLETION, USAGE_HELP, USAGE_VERSION};
 use crate::verify::VERIFY;
 
 /// The commands of the binary, in the order of the Go binary. The help
-/// command is not in the table, because each table has it. The root flag
-/// `-version` is in [`ROOT_FLAGS`].
+/// command and `completion` are not in the table, because each table has
+/// them. The root flag `-version` is in [`ROOT_FLAGS`].
 pub(crate) const COMMANDS: &[Command] = &[KEYGEN, BIND, SPLIT, RESTORE, VERIFY, RECIPIENT];
+
+/// The hidden flag of the completion scripts of the Go binary, without its
+/// two dashes. A Go script appends `--generate-shell-completion` to the words
+/// before the cursor. The port has no such flag (known-differences.md).
+const GO_COMPLETION_FLAG: &str = "generate-shell-completion";
 
 /// The flags of the root. `-version` is a branch before the dispatch. At the
 /// root it is also a flag, so `--version=true` parses and gives the usage text,
@@ -141,14 +147,15 @@ pub(crate) fn strings(invocation: &Invocation, name: &str) -> Vec<OsString> {
 }
 
 /// The usage text of the root: the usage line of each command, then the lines
-/// of `help` and `-version`.
+/// of `help`, `completion` and `-version`. For the production table, the text
+/// is the Go constant `usageAll`.
 pub(crate) fn usage_text(commands: &[Command]) -> String {
     let mut text = String::new();
-    for usage in commands
-        .iter()
-        .map(|command| command.usage)
-        .chain([USAGE_HELP, USAGE_VERSION])
-    {
+    for usage in commands.iter().map(|command| command.usage).chain([
+        USAGE_HELP,
+        USAGE_COMPLETION,
+        USAGE_VERSION,
+    ]) {
         text.push_str(usage.strip_suffix('\n').unwrap_or(usage));
         text.push('\n');
     }
@@ -171,7 +178,9 @@ pub(crate) fn dispatch(
     io: &mut Io<'_>,
 ) -> Result<Done, Error> {
     let is_command = |name: &[u8]| {
-        help::is_help_name(name) || commands.iter().any(|c| c.name.as_bytes() == name)
+        help::is_help_name(name)
+            || completion::is_completion_name(name)
+            || commands.iter().any(|c| c.name.as_bytes() == name)
     };
     let root = match parse_with_help(args, ROOT_FLAGS, is_command) {
         Parsed::Run(root) => root,
@@ -188,13 +197,16 @@ pub(crate) fn dispatch(
     if help::is_help_name(name.as_bytes()) {
         return help::run_help(commands, rest, io);
     }
+    if completion::is_completion_name(name.as_bytes()) {
+        return completion::run_completion(commands, rest, io);
+    }
     match find_command(commands, name) {
         Some(command) => run_command(commands, command, rest, io),
         None => {
-            // The table has no help command, so help is not a suggestion
-            // target.
-            let reason = suggest(name.as_bytes(), commands.iter().map(|c| c.name))
-                .map(UsageReason::DidYouMean);
+            // help is not a suggestion target. completion is the last
+            // target, as in the Go binary.
+            let names = commands.iter().map(|c| c.name).chain([COMPLETION_NAME]);
+            let reason = suggest(name.as_bytes(), names).map(UsageReason::DidYouMean);
             Err(usage_fail(io.stderr, &usage_text(commands), reason))
         }
     }
@@ -218,6 +230,14 @@ fn run_command(
         }
         Parsed::Failed(reason) => return Err(fail(io.stderr, reason)),
     };
+    // An old Go completion script can make the hidden flag the value of a
+    // path flag, for example `restore ... -out --generate-shell-completion`.
+    // The Go binary runs no command for such a line, so the port refuses it
+    // before each other check and before the handler.
+    if is_go_completion_request(args) {
+        let reason = UsageReason::UnknownFlag(GO_COMPLETION_FLAG.as_bytes().to_vec());
+        return Err(fail(io.stderr, reason));
+    }
     let missing = invocation.missing_required();
     if !missing.is_empty() {
         return Err(fail(io.stderr, UsageReason::RequiredFlags(missing)));
@@ -229,6 +249,14 @@ fn run_command(
         Action::NotBuilt => Err(Error::NotBuilt(command.name)),
         Action::Run(handler) => handler(&invocation, io).map(|()| Done::Command),
     }
+}
+
+/// Reports if the last argument is the hidden flag of the Go completion
+/// scripts, with two dashes, as a Go script appends it.
+fn is_go_completion_request(args: &[OsString]) -> bool {
+    args.last()
+        .and_then(|last| last.as_bytes().strip_prefix(b"--"))
+        .is_some_and(|name| name == GO_COMPLETION_FLAG.as_bytes())
 }
 
 #[cfg(test)]

@@ -28,6 +28,7 @@ const USAGE_SPLIT: &str =
     "envelope split   -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]";
 const USAGE_RESTORE: &str = "envelope restore -identity identity.txt -in shards/ -out secret.bin";
 const USAGE_HELP: &str = "envelope help [command]";
+const USAGE_COMPLETION: &str = "envelope completion bash|zsh|fish";
 const USAGE_VERSION: &str = "envelope -version";
 
 const SUMMARY_KEYGEN: &str = "create an identity file";
@@ -120,13 +121,14 @@ fn test_usage() -> String {
         USAGE_RESTORE,
         "envelope bare",
         USAGE_HELP,
+        USAGE_COMPLETION,
         USAGE_VERSION,
     ]
     .join("\n")
         + "\n"
 }
 
-/// The usage text of the production table at this phase.
+/// The usage text of the production table: the Go constant `usageAll`.
 const PRODUCTION_USAGE: &str = "\
 envelope keygen  -out identity.txt
 envelope bind    -identity stub.txt -recipient age1... -out bundle.txt
@@ -137,6 +139,7 @@ envelope restore -identity identity.txt -in shards/ -out secret.bin
 envelope verify -identity identity.txt -in shards/
 envelope recipient -identity identity.txt
 envelope help [command]
+envelope completion bash|zsh|fish
 envelope -version
 ";
 
@@ -236,16 +239,18 @@ USAGE:
    envelope verify -identity identity.txt -in shards/
    envelope recipient -identity identity.txt
    envelope help [command]
+   envelope completion bash|zsh|fish
    envelope -version
 
 COMMANDS:
-   help, h    show help for envelope or one command
-   keygen     create an identity file
-   bind       create or update an identity bundle
-   split      encrypt a file and write n shards
-   restore    restore a file from k shards
-   verify     check whether a shard set would restore
-   recipient  print the public recipient of an identity file
+   help, h     show help for envelope or one command
+   keygen      create an identity file
+   bind        create or update an identity bundle
+   split       encrypt a file and write n shards
+   restore     restore a file from k shards
+   verify      check whether a shard set would restore
+   recipient   print the public recipient of an identity file
+   completion  Output shell completion script for bash, zsh, or fish
 
 GLOBAL OPTIONS:
    -version   print version and dependency pins
@@ -331,11 +336,12 @@ NAME:
 USAGE:
 {}
 COMMANDS:
-   help, h  show help for envelope or one command
-   keygen   create an identity file
-   split    encrypt a file and write n shards
-   restore  restore a file from k shards
+   help, h     show help for envelope or one command
+   keygen      create an identity file
+   split       encrypt a file and write n shards
+   restore     restore a file from k shards
    bare
+   completion  Output shell completion script for bash, zsh, or fish
 
 GLOBAL OPTIONS:
    -version   print version and dependency pins

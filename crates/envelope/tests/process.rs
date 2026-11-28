@@ -15,7 +15,7 @@ const SIGPIPE: i32 = 13;
 /// A synthetic argument: never a path and never a usage substring.
 const USAGE_MARK: &str = "MARKERxyzzy";
 
-/// The usage text of the production table at this phase.
+/// The usage text of the production table: the Go constant `usageAll`.
 const PRODUCTION_USAGE: &str = "\
 envelope keygen  -out identity.txt
 envelope bind    -identity stub.txt -recipient age1... -out bundle.txt
@@ -26,6 +26,7 @@ envelope restore -identity identity.txt -in shards/ -out secret.bin
 envelope verify -identity identity.txt -in shards/
 envelope recipient -identity identity.txt
 envelope help [command]
+envelope completion bash|zsh|fish
 envelope -version
 ";
 
@@ -103,6 +104,12 @@ fn test_subprocess_streams_match_run() {
         ("help -h", &["help", "-h"]),
         ("-h", &["-h"]),
         ("help unknown", &["help", USAGE_MARK]),
+        ("completion", &["completion"]),
+        ("completion unknown", &["completion", USAGE_MARK]),
+        ("completion bash", &["completion", "bash"]),
+        ("completion zsh", &["completion", "zsh"]),
+        ("completion fish", &["completion", "fish"]),
+        ("completion -h", &["completion", "-h"]),
         ("keygen missing flags", &["keygen"]),
         ("keygen -h", &["keygen", "-h"]),
         ("bind missing flags", &["bind"]),

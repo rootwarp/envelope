@@ -467,6 +467,24 @@ stdout and exits 0. On macOS bash 3.2, `eval` is required because
 prints) exits 0 without enabling completion. `pwsh` is also emitted; it is
 not part of the contract.
 
+The Rust binary writes a static script for `bash`, `zsh` and `fish`. The
+script completes the command names, the flag names of the current command,
+and file names after a path flag. It does not call the binary. A word that
+starts with two dashes completes the flags with two dashes. After `--`, the
+script completes no flag. The Rust
+`envelope help completion` prints the `eval` form for bash. The Rust binary
+has no `pwsh` script.
+
+**Warning:** Replace the Go completion script with the script of the Rust
+binary when you change to the Rust binary. The Go bash script runs the
+words before the cursor with `eval`, so a word that starts with `#` can
+make the Go script run a command, for example `keygen` or `restore`.
+
+With no shell or with an unknown shell, both binaries print
+`completion needs one of: bash, zsh, fish` and the usage line
+`envelope completion bash|zsh|fish` on stderr, and exit 2. The token of
+the operator is not printed.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -832,7 +850,8 @@ The Rust binary has these commands:
   a conflict stops the command before it reads a shard. `restore` stops at
   the first usable copy of each shard. `verify` reads each copy in each
   directory and names each bad copy on stderr.
-- `help` and `-version`.
+- `help`, `completion bash|zsh|fish` and `-version`. The completion scripts
+  are static text. See [Shell completion](#shell-completion).
 
 A bundle from the Go binary can record a hardware recipient. The Rust binary
 cannot encrypt to such a recipient, because it has no plugin support.

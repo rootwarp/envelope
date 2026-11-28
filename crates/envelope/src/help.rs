@@ -12,12 +12,16 @@ use std::iter;
 use std::os::unix::ffi::OsStrExt;
 
 use crate::app::{Command, Done, Io, ROOT_FLAGS, find_command, usage_text};
+use crate::completion::{COMPLETION_NAME, Shell, is_completion_name};
 use crate::error::{Error, UsageReason, usage_fail};
 use crate::parser::{Flag, FlagKind, Invocation, parse};
-use crate::usage::{SUMMARY_HELP, SUMMARY_ROOT, USAGE_HELP};
+use crate::usage::{
+    DESCRIPTION_COMPLETION, SUMMARY_COMPLETION, SUMMARY_HELP, SUMMARY_ROOT, USAGE_COMPLETION,
+    USAGE_HELP,
+};
 
 /// The names of the help command. Neither name is a suggestion target.
-const HELP_NAMES: &[&str] = &["help", "h"];
+pub(crate) const HELP_NAMES: &[&str] = &["help", "h"];
 
 /// The help flag. The root, each command and the help command have it.
 pub(crate) const HELP_FLAG: Flag = Flag::optional("help", FlagKind::Boolean)
@@ -89,8 +93,8 @@ pub(crate) fn run_help(
         Parsed::Failed(reason) => Err(usage_fail(io.stderr, USAGE_HELP, Some(reason))),
         Parsed::Run(invocation) => match invocation.positionals() {
             [] => Ok(write_page(io, &root_page(commands))),
-            [name] if !is_help_name(name.as_bytes()) => match find_command(commands, name) {
-                Some(command) => Ok(write_page(io, &command_page(command))),
+            [name] if !is_help_name(name.as_bytes()) => match topic_page(commands, name) {
+                Some(page) => Ok(write_page(io, &page)),
                 None => Err(usage_fail(io.stderr, &usage_text(commands), None)),
             },
             _ => Err(usage_fail(io.stderr, &usage_text(commands), None)),
@@ -129,11 +133,14 @@ pub(crate) fn command_help(
     }
 }
 
-/// The page of the help command or of the command `name`. `None` if `name`
-/// names no command.
+/// The page of the help command, of `completion` or of the command `name`.
+/// `None` if `name` names no command.
 fn topic_page(commands: &[Command], name: &OsStr) -> Option<String> {
     if is_help_name(name.as_bytes()) {
         return Some(help_page());
+    }
+    if is_completion_name(name.as_bytes()) {
+        return Some(completion_page());
     }
     find_command(commands, name).map(command_page)
 }
@@ -142,13 +149,14 @@ fn topic_page(commands: &[Command], name: &OsStr) -> Option<String> {
 /// write error, so a help run gives exit code 0 and an empty stderr. A pipe
 /// with no reader still stops the process, because the process stdout raises
 /// SIGPIPE.
-fn write_page(io: &mut Io<'_>, page: &str) -> Done {
+pub(crate) fn write_page(io: &mut Io<'_>, page: &str) -> Done {
     let _ = io.stdout.write_all(page.as_bytes());
     Done::Help
 }
 
 /// The root page: the summary, the usage text, the commands and the root
-/// flags.
+/// flags. The help command comes first and `completion` comes last, as in
+/// the Go binary.
 fn root_page(commands: &[Command]) -> String {
     let mut rows = vec![(HELP_NAMES.join(", "), SUMMARY_HELP.to_owned())];
     rows.extend(
@@ -156,6 +164,7 @@ fn root_page(commands: &[Command]) -> String {
             .iter()
             .map(|command| (command.name.to_owned(), command.summary.to_owned())),
     );
+    rows.push((COMPLETION_NAME.to_owned(), SUMMARY_COMPLETION.to_owned()));
     [
         section("NAME", [name_line("envelope", SUMMARY_ROOT)]),
         section("USAGE", usage_text(commands).lines()),
@@ -177,6 +186,24 @@ fn command_page(command: &Command) -> String {
 
 fn help_page() -> String {
     page(HELP_NAMES[0], SUMMARY_HELP, USAGE_HELP, "", &[])
+}
+
+/// The page of `completion`. The shells are in its usage line and in its
+/// description.
+pub(crate) fn completion_page() -> String {
+    page(
+        COMPLETION_NAME,
+        SUMMARY_COMPLETION,
+        USAGE_COMPLETION,
+        DESCRIPTION_COMPLETION,
+        &[],
+    )
+}
+
+/// The page of `completion <shell>`.
+pub(crate) fn shell_page(shell: Shell) -> String {
+    let name = format!("{COMPLETION_NAME} {}", shell.name());
+    page(&name, shell.summary(), &format!("envelope {name}"), "", &[])
 }
 
 /// The page of one command. Each command has the help flag, so the flag
@@ -258,6 +285,11 @@ fn flag_row(flag: &Flag) -> (String, String) {
         _ => text,
     };
     (term, text)
+}
+
+/// The text of a flag on a page, without the backticks of the placeholder.
+pub(crate) fn flag_text(flag: &Flag) -> String {
+    placeholder(flag).1
 }
 
 /// The placeholder of the value and the text of the flag. The placeholder is

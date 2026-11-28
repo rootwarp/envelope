@@ -51,7 +51,7 @@ const NO_RECIPIENT: &str = "identity bundle requires at least one recipient: get
 /// The Go text of a bundle with no key id and no pin.
 const BUNDLE_FIELD: &str = "identity bundle has an unknown or malformed field";
 
-/// The usage text of the production table at this phase.
+/// The usage text of the production table: the Go constant `usageAll`.
 const PRODUCTION_USAGE: &str = "\
 envelope keygen  -out identity.txt
 envelope bind    -identity stub.txt -recipient age1... -out bundle.txt
@@ -62,6 +62,7 @@ envelope restore -identity identity.txt -in shards/ -out secret.bin
 envelope verify -identity identity.txt -in shards/
 envelope recipient -identity identity.txt
 envelope help [command]
+envelope completion bash|zsh|fish
 envelope -version
 ";
 
@@ -732,7 +733,7 @@ fn test_bind_help_documents_modes() {
     }
     assert!(
         root.lines()
-            .any(|line| line == "   bind       create or update an identity bundle"),
+            .any(|line| line == "   bind        create or update an identity bundle"),
         "the COMMANDS row of bind"
     );
 }
@@ -749,7 +750,7 @@ fn test_bind_help_does_not_act() {
 }
 
 // The usage text lists the three lines of bind after keygen, in the Go
-// order. The Go binary also lists completion (known-differences.md).
+// order. The text is the Go constant usageAll.
 #[test]
 fn test_usage_text_lists_bind_in_the_go_order() {
     let out = run(&[]);

@@ -34,10 +34,66 @@ The text of a page has these differences:
   [command]`. The Go binary shows `envelope help [options]`. After a parse
   error, for example `help -h -bogus`, the Go binary shows `envelope help`.
   The Rust binary shows `envelope help [command]` in each case.
+- The summary of `completion` is `Output shell completion script for bash,
+  zsh, or fish`, on the root page and on the page of `completion`. The Go
+  text also names Powershell. The description of `completion` has no
+  Powershell part, and its bash line is `eval "$(envelope completion
+  bash)"`. The Go line is `source <(envelope completion bash)`.
+- The page of `completion` shows the usage line `envelope completion
+  bash|zsh|fish` and has no `COMMANDS` section. The Go page shows
+  `envelope completion [command [command options]]` and a `COMMANDS`
+  section with the four shells. The page of `completion bash` shows
+  `envelope completion bash`. The Go page shows `envelope completion bash
+  [options]`.
 
 The sections, the order of the sections, the indent, the columns, the text of
 each flag and the default value of an integer flag are the same as in the Go
-binary.
+binary, except on the page of `completion`.
+
+## Shell completion
+
+The Go binary takes its completion scripts from `urfave/cli`. Each Go script
+calls the binary with the hidden flag `--generate-shell-completion` to get
+the words. The Rust binary writes three static scripts from its command
+table and its flag tables (architecture section 10). A Rust script calls no
+command of the binary. It completes the command names, the flag names of the
+current command, and file names after a path flag. The text of each script
+is different from the Go text.
+
+The Rust binary has no hidden flag and no Powershell script. These inputs
+give a different result:
+
+| Input | Go binary | Rust binary |
+|---|---|---|
+| `envelope --generate-shell-completion` | one line `<name>:<summary>` for each command on stdout, exit code 0 | `flag provided but not defined: -generate-shell-completion`, the usage text, exit code 2 |
+| A command line of a command whose last argument is `--generate-shell-completion`, for example `split -identity id.txt -in secret.bin -out shards/ --generate-shell-completion`. The flag can also be the value of a flag, for example `keygen -out --generate-shell-completion` or `restore -identity id.txt -in shards/ -out --generate-shell-completion` | the completion words of the command or an empty stdout, exit code 0. The command does not run | `flag provided but not defined: -generate-shell-completion`, the usage line of the command, exit code 2. The command does not run. The check comes after the parse of the flags and before the check of the required flags, so an earlier parse error, for example `split -bogus --generate-shell-completion`, gives its own text |
+| `help --generate-shell-completion`, `completion --generate-shell-completion` and `completion <shell> --generate-shell-completion` | the words of the command on stdout, or an empty stdout, exit code 0 | `flag provided but not defined: -generate-shell-completion`, the usage line of `help` or of `completion`, exit code 2 |
+| `-h --generate-shell-completion` at the root, after a command, after `help`, after `completion` and after `completion <shell>`, for example `keygen -h --generate-shell-completion` | the completion words of the help flag or of `completion`, for example `--help:show help` at the root, or an empty stdout, for example for `keygen -h --generate-shell-completion` and `completion bash -h --generate-shell-completion`, exit code 0 | the help page of the root, of the command, of `help`, of `completion` or of the shell on stdout, exit code 0 |
+| `completion pwsh` | a Powershell script on stdout, exit code 0 | `completion needs one of: bash, zsh, fish`, the usage line of `completion`, exit code 2 |
+| `completion pwsh <argument>` | `unexpected positional argument`, the usage line of `completion`, exit code 2 | `completion needs one of: bash, zsh, fish`, the usage line of `completion`, exit code 2 |
+| `completion -h pwsh` | the help page of `completion pwsh`, exit code 0 | the usage text, exit code 2 |
+
+No row changes a file in either binary. Both binaries print the version
+for `-version --generate-shell-completion`. Both binaries run the command
+if the flag is not the last argument, for example in `keygen
+-out=--generate-shell-completion`, which writes the identity file
+`--generate-shell-completion`. The reasons:
+
+- Only the Go scripts use the hidden flag. The Rust scripts do not need it.
+- A Go script that stays installed after the cutover runs the Rust binary
+  with the flag as the last argument. The refusal makes sure that a
+  command line whose last argument is the flag never runs a command, also
+  if the flag is the value of `-out`. The refusal does not cover each run
+  of a Go script. The Go bash script uses `eval`, so a word that starts
+  with `#` before the cursor makes the flag a comment. Then the command
+  line runs with no flag, for example `keygen -out identity.txt`, in the
+  Go binary and in the Rust binary. Replace the Go completion script with
+  the script of the Rust binary at the cutover.
+- The port has no Windows support (PRD non-goals), so it has no Powershell
+  script.
+
+Each other command line of `completion` gives the same stdout, stderr and
+exit code in both binaries, except the text of a script and of a help page.
 
 ## The close of a file
 
