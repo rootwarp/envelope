@@ -18,6 +18,7 @@ const USAGE_MARK: &str = "MARKERxyzzy";
 /// The usage text of the production table at this phase.
 const PRODUCTION_USAGE: &str = "\
 envelope keygen  -out identity.txt
+envelope split   -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]
 envelope restore -identity identity.txt -in shards/ -out secret.bin
 envelope verify -identity identity.txt -in shards/
 envelope recipient -identity identity.txt
@@ -87,9 +88,8 @@ fn test_phase_demo() {
 }
 
 // Ported from cmd/envelope/streams_test.go: the cases that need no command,
-// and new cases of keygen, recipient, restore and verify. The Go case "split -h" is
-// the case "help -h" here, and the case "split missing flags" lands with
-// split.
+// the cases "split -h" and "split missing flags", and new cases of keygen,
+// recipient, split, restore and verify.
 #[test]
 fn test_subprocess_streams_match_run() {
     let cases: &[(&str, &[&str])] = &[
@@ -106,6 +106,36 @@ fn test_subprocess_streams_match_run() {
         ("recipient -h", &["recipient", "-h"]),
         ("restore missing flags", &["restore"]),
         ("restore -h", &["restore", "-h"]),
+        ("split missing flags", &["split"]),
+        ("split -h", &["split", "-h"]),
+        (
+            "split -k 5 -n 3",
+            &[
+                "split",
+                "-identity",
+                "absent-id",
+                "-in",
+                "absent-in",
+                "-out",
+                "absent-shards",
+                "-k",
+                "5",
+                "-n",
+                "3",
+            ],
+        ),
+        (
+            "split stub",
+            &[
+                "split",
+                "-identity",
+                "absent-id",
+                "-in",
+                "absent-in",
+                "-out",
+                "absent-shards",
+            ],
+        ),
         ("verify missing flags", &["verify"]),
         ("verify -h", &["verify", "-h"]),
         (

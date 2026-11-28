@@ -25,6 +25,7 @@ mod parser;
 mod process;
 mod recipient;
 mod restore;
+mod split;
 mod sticky;
 mod strconv;
 mod suggest;

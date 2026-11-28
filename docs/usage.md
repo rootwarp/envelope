@@ -763,6 +763,11 @@ The Rust binary has these commands:
   0600.
 - `recipient -identity identity.txt` prints the `age1` recipient of a file
   identity.
+- `split -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]`
+  has its flags, its help page and the usage errors of the Go binary, but
+  not the flag `-recipient`. A bad `(k, n)` gives exit code 2 before any file
+  is read or made. The split itself is not built yet: a valid command line
+  gives `split is not built yet` and exit code 1, and no file is made.
 - `restore -identity identity.txt -in shards/ -out secret.bin` restores a v1
   shard set from one directory. The stderr lines, the error texts and the
   `.partial` rules are those of [Restore](#3-restore).
@@ -771,9 +776,8 @@ The Rust binary has these commands:
   those of the Go binary. The command writes no file.
 - `help` and `-version`.
 
-The commands `split` and `bind` are not in the Rust binary yet.
-The binary gives the usage text and exit code 2 for each of them, as for an
-unknown command.
+The command `bind` is not in the Rust binary yet. The binary gives the
+usage text and exit code 2 for it, as for an unknown command.
 
 These features of a built command are not built yet. Each one gives the
 text in the table and exit code 1, and no file changes:

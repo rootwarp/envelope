@@ -4,6 +4,10 @@
 /// The usage line of `keygen`.
 pub(crate) const USAGE_KEYGEN: &str = "envelope keygen  -out identity.txt";
 
+/// The usage line of `split`.
+pub(crate) const USAGE_SPLIT: &str =
+    "envelope split   -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]";
+
 /// The usage line of `restore`.
 pub(crate) const USAGE_RESTORE: &str =
     "envelope restore -identity identity.txt -in shards/ -out secret.bin";
@@ -27,6 +31,9 @@ pub(crate) const SUMMARY_ROOT: &str =
 /// The summary of `keygen`.
 pub(crate) const SUMMARY_KEYGEN: &str = "create an identity file";
 
+/// The summary of `split`.
+pub(crate) const SUMMARY_SPLIT: &str = "encrypt a file and write n shards";
+
 /// The summary of `restore`.
 pub(crate) const SUMMARY_RESTORE: &str = "restore a file from k shards";
 
@@ -46,6 +53,17 @@ Losing the identity is unrecoverable.
 
 Examples:
   envelope keygen -out identity.txt";
+
+/// The description of `split`. It is the full Go text, also the sentences
+/// about `-recipient` and a bundle, which come in a later phase.
+pub(crate) const DESCRIPTION_SPLIT: &str = "Protects -in using the identity from keygen, or a bundle from bind.
+Optional -recipient replaces the recorded recipient set for this split only; it never rewrites the bundle.
+Constraint: 1 ≤ k < n ≤ 256. -out must be absent or empty; created 0700 if absent.
+manifest.age is written last. A directory without it is an incomplete split — delete it and run again.
+
+Examples:
+  envelope split -identity identity.txt -in secret.bin -out shards/ -k 3 -n 5
+  envelope split -identity bundle.txt -in secret.bin -out shards/";
 
 /// The description of `restore`.
 pub(crate) const DESCRIPTION_RESTORE: &str = "Restores a file from at least k shards and a manifest.age in -in.

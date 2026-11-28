@@ -112,6 +112,10 @@ pub(crate) enum UsageReason {
     Positional,
     /// The nearest command name to an unknown command.
     DidYouMean(&'static str),
+    /// A check of the handler refused the command line, for example the
+    /// shard counts of `split`. The bytes are the text of the error of the
+    /// check, as Go `usageFail` prints it.
+    Rejected(Vec<u8>),
 }
 
 /// The reason that a flag refuses a value.
@@ -157,6 +161,7 @@ impl UsageReason {
             UsageReason::DidYouMean(name) => {
                 format!("did you mean {}?", quote(name.as_bytes())).into_bytes()
             }
+            UsageReason::Rejected(text) => text.clone(),
         }
     }
 }
@@ -279,6 +284,10 @@ mod tests {
             (
                 UsageReason::DidYouMean("split"),
                 b"did you mean \"split\"?",
+            ),
+            (
+                UsageReason::Rejected(b"n must be greater than k".to_vec()),
+                b"n must be greater than k",
             ),
         ];
         for (reason, want) in cases {

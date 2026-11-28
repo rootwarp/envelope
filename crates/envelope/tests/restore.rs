@@ -29,6 +29,7 @@ const USAGE_RESTORE: &str = "envelope restore -identity identity.txt -in shards/
 /// The usage text of the production table at this phase.
 const PRODUCTION_USAGE: &str = "\
 envelope keygen  -out identity.txt
+envelope split   -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]
 envelope restore -identity identity.txt -in shards/ -out secret.bin
 envelope verify -identity identity.txt -in shards/
 envelope recipient -identity identity.txt
@@ -495,6 +496,7 @@ NAME:
 
 USAGE:
    envelope keygen  -out identity.txt
+   envelope split   -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]
    envelope restore -identity identity.txt -in shards/ -out secret.bin
    envelope verify -identity identity.txt -in shards/
    envelope recipient -identity identity.txt
@@ -504,6 +506,7 @@ USAGE:
 COMMANDS:
    help, h    show help for envelope or one command
    keygen     create an identity file
+   split      encrypt a file and write n shards
    restore    restore a file from k shards
    verify     check whether a shard set would restore
    recipient  print the public recipient of an identity file

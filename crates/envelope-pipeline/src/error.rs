@@ -27,6 +27,8 @@ pub enum Feature {
     VerifyBundle,
     /// `verify` from more than one `-in` directory.
     VerifyManyDirectories,
+    /// The command `split`.
+    Split,
 }
 
 impl Feature {
@@ -40,6 +42,7 @@ impl Feature {
             Feature::RestoreManyDirectories => "restore from many directories is not built yet",
             Feature::VerifyBundle => "verify with a bundle is not built yet",
             Feature::VerifyManyDirectories => "verify from many directories is not built yet",
+            Feature::Split => "split is not built yet",
         }
     }
 }

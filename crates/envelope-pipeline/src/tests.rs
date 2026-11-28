@@ -251,6 +251,7 @@ fn test_not_built_texts() {
             Feature::VerifyManyDirectories,
             "verify from many directories is not built yet",
         ),
+        (Feature::Split, "split is not built yet"),
     ] {
         let error = Error::NotBuilt(feature);
         assert_eq!(error.to_string(), want);

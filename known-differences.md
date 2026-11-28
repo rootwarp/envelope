@@ -39,6 +39,23 @@ The sections, the order of the sections, the indent, the columns, the text of
 each flag and the default value of an integer flag are the same as in the Go
 binary.
 
+## The flag -recipient of split
+
+The Rust binary has the command `split` with the flags `-identity`, `-in`,
+`-out`, `-k` and `-n`. The flag `-recipient` comes in a later phase of the
+port, with the bundles. Thus:
+
+- The help page of `split` has no row for `-recipient`. The Go page has the
+  row `--recipient string [ --recipient string ]  public age recipient`, so
+  the first column of each row of the Go page is wider. The description is
+  the Go text, also the sentence about `-recipient`.
+- `split -recipient age1...` gives `flag provided but not defined:
+  -recipient`, the usage line of `split` and exit code 2, and no file
+  changes. The Go binary accepts the flag.
+
+The reason: a flag whose only result is an error is worse than no flag.
+The phase that adds the bundles adds the flag and removes this section.
+
 ## The close of a file
 
 The Go binary checks the error of `close` after it syncs a new identity
@@ -50,14 +67,16 @@ before the close.
 
 ## Features of a later phase of the port
 
-The Rust binary refuses some inputs with the text of a feature that is not
-built yet. The Go binary has the feature, so its result is different. Each
-row gives the exit code and the file effect of each binary. The Rust binary
-gives exit code 1 and changes no file in each row. A later phase of the port
-builds each feature and removes its row.
+The Rust binary refuses some inputs with the text of a command or a feature
+that is not built yet. The Go binary has the command or the feature, so its
+result is different. Each row gives the exit code and the file effect of
+each binary. The Rust binary gives exit code 1 and changes no file in each
+row. A later phase of the port builds each command and each feature and
+removes its row.
 
 | Input | Go binary | Rust binary |
 |---|---|---|
+| `split -identity id.txt -in secret.bin -out shards/`: a valid command line with a valid `(k, n)` | writes the shard set to `-out`, prints `encrypted <n> bytes` and `wrote <n> shards to <out>` on stderr, exit code 0 | `split is not built yet`, exit code 1, no file changes |
 | `restore` with `fixtures/malformed/identity-plugin-malformed` (a plugin identity line with a bad checksum) | `identity file is invalid`, exit code 1, no file changes | `plugin identities are not built yet`, exit code 1, no file changes |
 | `restore` with `fixtures/malformed/identity-hybrid-corrupt` (a hybrid identity line with a bad checksum) | `identity file is invalid`, exit code 1, no file changes | `hybrid keys are not built yet`, exit code 1, no file changes |
 | `restore -in d -in ./d`: two names of one directory | removes the duplicate name, restores from `d`, exit code 0, and writes `-out` | `restore from many directories is not built yet`, exit code 1, no file changes |

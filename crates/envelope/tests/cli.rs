@@ -25,6 +25,7 @@ const USAGE_MARK: &str = "MARKERxyzzy";
 /// The usage text of the production table at this phase.
 const PRODUCTION_USAGE: &str = "\
 envelope keygen  -out identity.txt
+envelope split   -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]
 envelope restore -identity identity.txt -in shards/ -out secret.bin
 envelope verify -identity identity.txt -in shards/
 envelope recipient -identity identity.txt
@@ -553,8 +554,8 @@ fn test_root_usage_errors_of_the_go_binary() {
 }
 
 // Ported from cmd/envelope/help_test.go: the cases that need no help, against
-// the test table. The Go case "split -k 0" needs the check of k and n, which
-// lands with split.
+// the test table. The Go case "split -k 0" needs the check of k and n of the
+// production table, so tests/split.rs has it.
 #[test]
 fn test_usage_error_names() {
     let kn = [

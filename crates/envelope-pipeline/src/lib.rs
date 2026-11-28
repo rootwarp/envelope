@@ -16,9 +16,12 @@
 //! - [`Session::verify`] checks a v1 shard set from one directory and gives
 //!   the report of the Go binary. The Go source is
 //!   `internal/pipeline/verify.go`. It writes no file.
+//! - [`Session::split`] is a stub at this phase. [`validate_kn`] checks the
+//!   shard counts of `split` with the Go rules. The Go source is
+//!   `internal/pipeline/split.go`.
 //!
-//! A feature of a built command that a later phase adds gives
-//! [`Error::NotBuilt`] and exit code 1, before any file changes:
+//! A command or a feature of a built command that a later phase adds gives
+//! [`Error::NotBuilt`] and exit code 1, before any file changes: `split`,
 //! `recipient`, `restore` and `verify` with a bundle, a hybrid key, a plugin
 //! identity, and `restore` and `verify` from more than one directory.
 //!
@@ -41,9 +44,11 @@ mod error;
 mod inset;
 mod keys;
 mod restore;
+mod split;
 mod verify;
 
 pub use error::{Error, Feature};
+pub use split::{SplitOptions, validate_kn};
 pub use verify::{
     PayloadCheck, ShardState, ShardStatus, VerifyOptions, VerifyOutcome, VerifyReport, VerifyResult,
 };
@@ -185,6 +190,18 @@ impl Session {
             [] => Err(Error::NoInDirectory),
             _ => Err(Error::NotBuilt(Feature::RestoreManyDirectories)),
         }
+    }
+
+    /// Encrypts `options.in_path` and writes a shard set to
+    /// `options.out_dir`. The command is a stub at this phase: it touches no
+    /// file and writes no status line. The binary checks `(k, n)` with
+    /// [`validate_kn`] first.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotBuilt`] with [`Feature::Split`] in each case.
+    pub fn split(&self, options: &SplitOptions, status: &mut dyn Write) -> Result<(), Error> {
+        split::split(options, status)
     }
 
     /// Checks the shard set in `options.in_dirs` and gives its report. The

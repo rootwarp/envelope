@@ -1340,3 +1340,409 @@ fn test_verify_report_to_a_closed_stdout_stops_with_sigpipe() {
     assert_eq!(child.status.signal(), Some(SIGPIPE), "{:?}", child.status);
     assert!(child.stderr.is_empty(), "{:?}", child.stderr);
 }
+
+// Phase P4: split.
+//
+// The demo of the phase:
+//
+//     envelope keygen -out id.txt
+//     envelope split -identity id.txt -in secret.bin -out shards/ -k 3 -n 5
+//     rm shards/shard-03 shards/shard-04
+//     envelope restore -identity id.txt -in shards/ -out restored.bin
+//     cmp secret.bin restored.bin
+//     envelope-go restore -identity id.txt -in shards/ -out go.bin
+//     cmp secret.bin go.bin
+//
+// The tests are ignored with the phase name until the pipeline of split
+// exists. Each expected stderr is the stderr of the Go binary of this tree
+// for the same command line and an input of the same length. Each run has
+// stdin from /dev/null, so no run waits for input.
+
+/// The stderr of a split that encrypted `ciphertext_len` bytes and wrote
+/// `n` shards to `out`, as the Go binary gives it. The `-out` path is as
+/// the operator gave it.
+fn split_status(ciphertext_len: usize, n: usize, out: &[u8]) -> Vec<u8> {
+    [
+        format!("encrypted {ciphertext_len} bytes\nwrote {n} shards to ").as_bytes(),
+        out,
+        b"\n",
+    ]
+    .concat()
+}
+
+/// `len` bytes that do not repeat in a short period, from a fixed seed, so
+/// a failure is the same in each run.
+fn opaque(len: usize) -> Vec<u8> {
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        })
+        .collect()
+}
+
+/// Runs the Rust binary with `args` in `dir`, with stdin from /dev/null.
+/// Each stream is checked for an identity line first.
+#[expect(
+    clippy::disallowed_types,
+    reason = "an acceptance test runs the built binary"
+)]
+fn rust_in<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Output {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_envelope"))
+        .args(args)
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run the envelope binary");
+    assert_no_identity_text(&out);
+    out
+}
+
+/// The Go binary of this tree. The first call builds it into the temporary
+/// directory of the target with `go build ./cmd/envelope`.
+#[expect(
+    clippy::disallowed_types,
+    reason = "an acceptance test builds the Go binary"
+)]
+fn go_binary() -> &'static Path {
+    static GO: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    GO.get_or_init(|| {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("envelope-go");
+        let out = std::process::Command::new("go")
+            .args([OsStr::new("build"), OsStr::new("-o"), path.as_os_str()])
+            .arg("./cmd/envelope")
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run go build");
+        assert!(
+            out.status.success(),
+            "go build: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        path
+    })
+}
+
+/// Runs the Go binary with `args` in `dir`, with stdin from /dev/null.
+#[expect(
+    clippy::disallowed_types,
+    reason = "an acceptance test runs the Go binary"
+)]
+fn go_in<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Output {
+    let out = std::process::Command::new(go_binary())
+        .args(args)
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run the Go binary");
+    assert_no_identity_text(&out);
+    out
+}
+
+/// Asserts exit code 0, an empty stdout and exactly `stderr`.
+fn assert_success(out: &Output, stderr: &[u8], name: &str) {
+    assert_eq!(out.status.code(), Some(0), "{name}: {out:?}");
+    assert!(out.stdout.is_empty(), "{name}: stdout is not empty");
+    assert_stderr(out, stderr, name);
+}
+
+/// Asserts that the files of `a` and `b` are equal, as `cmp` does.
+fn assert_same_file(a: &Path, b: &Path) {
+    let (left, right) = (
+        fs::read(a).expect("read a file"),
+        fs::read(b).expect("read a file"),
+    );
+    assert!(left == right, "{} and {} differ", a.display(), b.display());
+}
+
+/// The names of the entries of `dir`, sorted.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .expect("read the directory")
+        .map(|entry| {
+            entry
+                .expect("read an entry")
+                .file_name()
+                .to_str()
+                .expect("a UTF-8 name")
+                .to_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// A scratch directory with a new identity `id.txt` and an input file
+/// `secret.bin` of `len` bytes.
+struct SplitDir {
+    dir: ScratchDir,
+}
+
+impl SplitDir {
+    fn new(len: usize) -> SplitDir {
+        let dir = ScratchDir::new("envelope-acceptance-split");
+        let split = SplitDir { dir };
+        let out = rust_in(split.root(), &["keygen", "-out", "id.txt"]);
+        assert_success(&out, b"", "keygen");
+        fs::write(split.root().join("secret.bin"), opaque(len)).expect("write the input");
+        split
+    }
+
+    fn root(&self) -> &Path {
+        self.dir.root()
+    }
+
+    /// Runs `split -identity id.txt -in secret.bin -out <out>` and `extra`
+    /// with the Rust binary in the scratch directory.
+    fn split(&self, out: &str, extra: &[&str]) -> Output {
+        let mut args = vec![
+            "split",
+            "-identity",
+            "id.txt",
+            "-in",
+            "secret.bin",
+            "-out",
+            out,
+        ];
+        args.extend_from_slice(extra);
+        rust_in(self.root(), &args)
+    }
+
+    /// The command line of a restore of `shards` to `out`.
+    fn restore_args<'a>(shards: &'a str, out: &'a str) -> [&'a str; 7] {
+        ["restore", "-identity", "id.txt", "-in", shards, "-out", out]
+    }
+}
+
+// The demo of the phase. The Rust binary makes the identity and the shard
+// set. Two parity shards are deleted. The Rust binary and the Go binary each
+// restore the input byte for byte.
+#[test]
+#[ignore = "P4"]
+fn test_split_phase_demo() {
+    let dir = SplitDir::new(1237);
+    let out = dir.split("shards/", &["-k", "3", "-n", "5"]);
+    assert_success(&out, &split_status(1437, 5, b"shards/"), "split");
+
+    let shards = dir.root().join("shards");
+    let mut want: Vec<String> = (0..5).map(shard_name).collect();
+    want.insert(0, "manifest.age".to_owned());
+    assert_eq!(names(&shards), want, "the files of the shard set");
+    assert_eq!(mode(&shards), 0o700, "the mode of -out");
+    for name in &want {
+        assert_eq!(mode(&shards.join(name)), 0o644, "the mode of {name}");
+    }
+
+    for index in [3, 4] {
+        fs::remove_file(shards.join(shard_name(index))).expect("remove a shard");
+    }
+    let out = rust_in(
+        dir.root(),
+        &SplitDir::restore_args("shards/", "restored.bin"),
+    );
+    assert_success(&out, b"restored 1237 bytes to restored.bin\n", "restore");
+    assert_same_file(
+        &dir.root().join("secret.bin"),
+        &dir.root().join("restored.bin"),
+    );
+
+    let out = go_in(dir.root(), &SplitDir::restore_args("shards/", "go.bin"));
+    assert_success(
+        &out,
+        b"restored 1237 bytes to go.bin\n",
+        "envelope-go restore",
+    );
+    assert_same_file(&dir.root().join("secret.bin"), &dir.root().join("go.bin"));
+}
+
+/// The commands of the `sh` block of the section "Round trip" of the README,
+/// one line for each command.
+fn readme_round_trip() -> Vec<String> {
+    let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"))
+        .expect("read README.md");
+    let (_, section) = readme
+        .split_once("\n## Round trip\n")
+        .expect("the README has the section Round trip");
+    let (_, block) = section
+        .split_once("```sh\n")
+        .expect("the section has a sh block");
+    let (block, _) = block.split_once("```").expect("the sh block ends");
+    block
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+// The round trip of the README with the Rust binary: a file of 1 MiB at
+// (3, 5), two shards deleted, a restore, and cmp. The test runs each command
+// of the README in a scratch directory in place of /tmp/envelope-demo. A
+// command that the test does not know fails the test, so the README and the
+// test cannot drift apart.
+#[test]
+#[ignore = "P4"]
+fn test_split_readme_round_trip() {
+    let scratch = ScratchDir::new("envelope-acceptance-readme");
+    let demo = scratch.root().to_str().expect("a UTF-8 path").to_owned();
+    let path = |word: &str| PathBuf::from(word.replace("/tmp/envelope-demo", &demo));
+    let lines = readme_round_trip();
+    let mut ran = Vec::new();
+    for line in &lines {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.as_slice() {
+            ["go", "build", ..] => continue,
+            ["mkdir", "-p", dir] => fs::create_dir_all(path(dir)).expect("mkdir"),
+            ["dd", "if=/dev/urandom", of, bs, count] => {
+                let number = |word: &str, key: &str| -> usize {
+                    word.strip_prefix(key)
+                        .and_then(|n| n.parse().ok())
+                        .unwrap_or_else(|| panic!("README dd: {word}"))
+                };
+                let len = number(bs, "bs=") * number(count, "count=");
+                let of = of.strip_prefix("of=").expect("README dd: of=");
+                fs::write(path(of), opaque(len)).expect("write the input");
+            }
+            ["./envelope", args @ ..] => {
+                let args: Vec<PathBuf> = args.iter().map(|word| path(word)).collect();
+                let out = rust_in(scratch.root(), &args);
+                let want = match args.first().and_then(|a| a.to_str()) {
+                    Some("split") => {
+                        split_status(1_049_016, 5, format!("{demo}/shards/").as_bytes())
+                    }
+                    Some("restore") => {
+                        format!("restored 1048576 bytes to {demo}/restored.bin\n").into_bytes()
+                    }
+                    _ => Vec::new(),
+                };
+                assert_success(&out, &want, line);
+            }
+            ["rm", files @ ..] => {
+                for file in files {
+                    fs::remove_file(path(file)).expect("rm");
+                }
+            }
+            ["cmp", a, b] => assert_same_file(&path(a), &path(b)),
+            _ => panic!("the README has a command that the test does not know: {line}"),
+        }
+        ran.push(words[0]);
+    }
+    assert_eq!(
+        ran,
+        [
+            "mkdir",
+            "dd",
+            "./envelope",
+            "./envelope",
+            "rm",
+            "./envelope",
+            "cmp"
+        ],
+        "the steps of the README"
+    );
+}
+
+// Ported from cmd/envelope/acceptance_test.go TestAcceptance_SplitNonEmptyOut:
+// an -out with a file in it gives the Go text and exit code 1, and the file
+// and the directory do not change.
+#[test]
+#[ignore = "P4"]
+fn test_split_refuses_an_out_that_is_not_empty() {
+    let dir = SplitDir::new(32);
+    let shards = dir.root().join("shards");
+    fs::create_dir(&shards).expect("create -out");
+    let occupant = shards.join("occupant");
+    let bytes = opaque(64);
+    fs::write(&occupant, &bytes).expect("write the occupant");
+
+    let out = dir.split("shards", &[]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(out.stdout.is_empty(), "split printed on stdout");
+    assert_stderr(&out, b"output directory is not empty: shards\n", "split");
+    assert_eq!(names(&shards), ["occupant"], "the files of -out");
+    assert_eq!(fs::read(&occupant).expect("read"), bytes, "the occupant");
+}
+
+// An input that is shorter than k bytes: the age ciphertext is longer than
+// k, so the split works and the set restores the two bytes.
+#[test]
+#[ignore = "P4"]
+fn test_split_of_a_file_shorter_than_k_bytes() {
+    let dir = SplitDir::new(2);
+    let out = dir.split("shards", &["-k", "3", "-n", "5"]);
+    assert_success(&out, &split_status(202, 5, b"shards"), "split");
+    let out = rust_in(
+        dir.root(),
+        &SplitDir::restore_args("shards", "restored.bin"),
+    );
+    assert_success(&out, b"restored 2 bytes to restored.bin\n", "restore");
+    assert_same_file(
+        &dir.root().join("secret.bin"),
+        &dir.root().join("restored.bin"),
+    );
+}
+
+// Ported from internal/pipeline/split_test.go TestSplitCiphertextShorterThanK:
+// the ciphertext of an empty input is 200 bytes, so -k 201 gives the Go text
+// with the two numbers and exit code 1. No shard is written.
+#[test]
+#[ignore = "P4"]
+fn test_split_of_a_ciphertext_shorter_than_k_gives_the_go_text() {
+    let dir = SplitDir::new(0);
+    let out = dir.split("shards", &["-k", "201", "-n", "202"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(out.stdout.is_empty(), "split printed on stdout");
+    assert_stderr(
+        &out,
+        b"ciphertext is 200 bytes, shorter than k=201\n",
+        "split",
+    );
+    // The Go binary makes -out before the length check (architecture
+    // section 9.2, step 4) and leaves it empty.
+    let shards = dir.root().join("shards");
+    assert!(shards.is_dir(), "-out is not a directory");
+    assert!(names(&shards).is_empty(), "split wrote into -out");
+    assert_eq!(mode(&shards), 0o700, "the mode of -out");
+}
+
+// Ported from cmd/envelope/main_test.go TestStatusLinesOnStderr, the split
+// step: two status lines on stderr, the ciphertext length and the shard
+// count with -out as given.
+#[test]
+#[ignore = "P4"]
+fn test_split_writes_two_status_lines_on_stderr() {
+    let dir = SplitDir::new(32);
+    let out = dir.split("shards", &[]);
+    assert_success(&out, &split_status(232, 5, b"shards"), "split");
+
+    let absolute = dir.root().join("six");
+    let out = dir.split(absolute.to_str().expect("UTF-8"), &["-k", "4", "-n", "6"]);
+    assert_success(
+        &out,
+        &split_status(232, 6, path_bytes(&absolute)),
+        "split -n 6",
+    );
+    assert_eq!(names(&absolute).len(), 7, "the files of the set");
+}
+
+// split prints nothing on stdout: not on a success, and not on a failure.
+#[test]
+#[ignore = "P4"]
+fn test_split_writes_nothing_on_stdout() {
+    let dir = SplitDir::new(32);
+    let runs = [
+        dir.split("shards", &[]),
+        dir.split("shards", &[]),
+        // The ciphertext is 232 bytes, shorter than k.
+        dir.split("other", &["-k", "255", "-n", "256"]),
+    ];
+    let codes: Vec<Option<i32>> = runs.iter().map(|out| out.status.code()).collect();
+    assert_eq!(codes, [Some(0), Some(1), Some(1)], "the exit codes");
+    for out in &runs {
+        assert!(out.stdout.is_empty(), "split printed on stdout: {out:?}");
+        assert!(!out.stderr.is_empty(), "split printed nothing on stderr");
+    }
+}

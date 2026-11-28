@@ -17,6 +17,7 @@ use crate::keygen::KEYGEN;
 use crate::parser::{Flag, FlagKind, Invocation};
 use crate::recipient::RECIPIENT;
 use crate::restore::RESTORE;
+use crate::split::SPLIT;
 use crate::suggest::suggest;
 use crate::usage::{USAGE_HELP, USAGE_VERSION};
 use crate::verify::VERIFY;
@@ -24,7 +25,7 @@ use crate::verify::VERIFY;
 /// The commands of the binary, in the order of the Go binary. The help
 /// command is not in the table, because each table has it. The root flag
 /// `-version` is in [`ROOT_FLAGS`].
-pub(crate) const COMMANDS: &[Command] = &[KEYGEN, RESTORE, VERIFY, RECIPIENT];
+pub(crate) const COMMANDS: &[Command] = &[KEYGEN, SPLIT, RESTORE, VERIFY, RECIPIENT];
 
 /// The flags of the root. `-version` is a branch before the dispatch. At the
 /// root it is also a flag, so `--version=true` parses and gives the usage text,
@@ -100,6 +101,13 @@ impl fmt::Debug for Io<'_> {
 /// `c.String` gives in the Go binary.
 pub(crate) fn required_path<'a>(invocation: &'a Invocation, name: &str) -> &'a Path {
     invocation.path(name).unwrap_or_else(|| Path::new(""))
+}
+
+/// The value of the integer flag `name`, or its default. If the flag table
+/// has no integer flag `name`, the value is 0, as the value that `c.Int`
+/// gives in the Go binary.
+pub(crate) fn integer(invocation: &Invocation, name: &str) -> i64 {
+    invocation.integer(name).unwrap_or(0)
 }
 
 /// The values of the required path list flag `name`, in the order of the
@@ -221,6 +229,19 @@ mod tests {
         let invocation = parse(&args, &flags, |_| false).expect("the arguments parse");
         assert_eq!(required_path(&invocation, "out"), Path::new("a b"));
         assert_eq!(required_path(&invocation, "identity"), Path::new(""));
+    }
+
+    #[test]
+    fn test_integer() {
+        let flags = [
+            Flag::optional("k", FlagKind::Integer { default: 3 }),
+            Flag::optional("n", FlagKind::Integer { default: 5 }),
+        ];
+        let args = [OsString::from("-n"), OsString::from("-7")];
+        let invocation = parse(&args, &flags, |_| false).expect("the arguments parse");
+        assert_eq!(integer(&invocation, "k"), 3);
+        assert_eq!(integer(&invocation, "n"), -7);
+        assert_eq!(integer(&invocation, "x"), 0);
     }
 
     #[test]
