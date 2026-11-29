@@ -270,6 +270,39 @@ fn test_check_rust_discipline_stream_in_test_file_fails() {
     scratch.assert_fails("R3");
 }
 
+/// The main file of the fake age plugin, the one file other than the main
+/// of the binary that can name the process streams.
+const FAKE_PLUGIN_MAIN: &str = "crates/envelope/fake-plugin/main.rs";
+
+/// A main function that names both process streams.
+fn streams_main() -> String {
+    format!(
+        "fn main() {{\n    let _ = (std::io::{}(), std::io::{}());\n}}\n",
+        "stdout", "stderr"
+    )
+}
+
+#[test]
+fn test_check_rust_discipline_streams_in_the_fake_plugin_main_pass() {
+    let scratch = Scratch::new();
+    scratch.write(FAKE_PLUGIN_MAIN, &streams_main());
+    scratch.assert_passes();
+}
+
+#[test]
+fn test_check_rust_discipline_streams_in_another_file_of_the_fake_plugin_fail() {
+    let scratch = Scratch::new();
+    scratch.write("crates/envelope/fake-plugin/fake.rs", &streams_main());
+    scratch.assert_fails("R3");
+}
+
+#[test]
+fn test_check_rust_discipline_streams_in_another_binary_main_fail() {
+    let scratch = Scratch::new();
+    scratch.write("crates/envelope/src/bin/other/main.rs", &streams_main());
+    scratch.assert_fails("R3");
+}
+
 #[test]
 fn test_check_rust_discipline_secret_in_test_print_fails() {
     let scratch = Scratch::new();
@@ -517,4 +550,90 @@ fn test_check_rust_discipline_signal_target_with_the_workspace_fails() {
         );
         scratch.assert_fails("R6");
     }
+}
+
+/// The name of the feature of the fake age plugin.
+const FAKE_FEATURE: &str = "fakeplugin";
+
+#[test]
+fn test_check_rust_discipline_fake_plugin_runs_that_build_no_release_pass() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "Makefile",
+        &format!(
+            "test:\n\tcargo test -p envelope --locked --features {FAKE_FEATURE}\n\
+             \tcargo clippy -p envelope --all-targets --features {FAKE_FEATURE} -- -D warnings\n\
+             \tcargo build -p envelope --locked --features {FAKE_FEATURE} --bin age-plugin-envtest\n\
+             \tcargo build -p envelope -F {FAKE_FEATURE} --message-format=json-render-diagnostics\n\
+             # Never build the release with the feature {FAKE_FEATURE}: cargo build --release\n"
+        ),
+    );
+    scratch.write(
+        "scripts/deps.sh",
+        "cargo tree --workspace --all-features --locked\n",
+    );
+    scratch.write(
+        "crates/envelope/Cargo.toml",
+        &format!(
+            "[features]\n# The feature {FAKE_FEATURE} builds the fake plugin.\n\
+             {FAKE_FEATURE} = [\"dep:envelope-age\"]\n\n\
+             [[bin]]\nname = \"age-plugin-envtest\"\nrequired-features = [\"{FAKE_FEATURE}\"]\n"
+        ),
+    );
+    scratch.assert_passes();
+}
+
+#[test]
+fn test_check_rust_discipline_release_builds_with_the_fake_plugin_fail() {
+    for line in [
+        format!("cargo build --release --locked --features {FAKE_FEATURE}"),
+        format!("cargo build -r --features={FAKE_FEATURE}"),
+        format!("cargo build --profile dist --features {FAKE_FEATURE}"),
+        format!("cargo build --profile=release --features {FAKE_FEATURE}"),
+        format!("cargo install --path crates/envelope --features {FAKE_FEATURE}"),
+        "cargo build --workspace --release --all-features".to_owned(),
+        format!("cargo build --release \\\n\t--features {FAKE_FEATURE}"),
+        format!("cargo build -rF {FAKE_FEATURE}"),
+        format!("cargo build -vr --features {FAKE_FEATURE}"),
+        format!("cargo build -rj4 --features {FAKE_FEATURE}"),
+        format!("cargo build --features {FAKE_FEATURE} --release;"),
+        format!("cargo build --features {FAKE_FEATURE} --release>/dev/null"),
+        format!("out=$(cargo build --features {FAKE_FEATURE} --release)"),
+    ] {
+        let scratch = Scratch::new();
+        scratch.write("scripts/release.sh", &format!("{line}\n"));
+        scratch.assert_fails("R6");
+    }
+}
+
+#[test]
+fn test_check_rust_discipline_fake_plugin_feature_in_a_default_set_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "crates/envelope/Cargo.toml",
+        &format!("[features]\ndefault = [\"{FAKE_FEATURE}\"]\n{FAKE_FEATURE} = []\n"),
+    );
+    scratch.assert_fails("R6");
+}
+
+#[test]
+fn test_check_rust_discipline_fake_plugin_feature_on_a_dependency_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "crates/envelope-key/Cargo.toml",
+        &format!(
+            "[dependencies]\nenvelope = {{ path = \"../envelope\", features = [\"{FAKE_FEATURE}\"] }}\n"
+        ),
+    );
+    scratch.assert_fails("R6");
+}
+
+#[test]
+fn test_check_rust_discipline_fake_plugin_feature_in_another_feature_fails() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "crates/envelope/Cargo.toml",
+        &format!("[features]\nsignaltest = [\"{FAKE_FEATURE}\"]\n{FAKE_FEATURE} = []\n"),
+    );
+    scratch.assert_fails("R6");
 }

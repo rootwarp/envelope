@@ -203,6 +203,7 @@ dependencies = [
 name = "envelope"
 version = "0.2.0"
 dependencies = [
+ "envelope-age",
  "envelope-filetxn",
  "envelope-pipeline",
  "rustix",

@@ -252,6 +252,61 @@ func TestInstallCopyFallback(t *testing.T) {
 	}
 }
 
+func TestInstallBinaryFromEnvironment(t *testing.T) {
+	skipWindows(t)
+	other := filepath.Join(t.TempDir(), "other-fake")
+	body := []byte("#!/bin/sh\nexit 0\n")
+	if err := os.WriteFile(other, body, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(binaryEnv, other)
+	dir := Install(t, "envtest")
+	dst := filepath.Join(dir, pluginPrefix+"envtest")
+	got, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, body) {
+		t.Fatalf("Install installed %d bytes, want the %d bytes of %s", len(got), len(body), binaryEnv)
+	}
+	src, err := os.Stat(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed, err := os.Stat(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(src, installed) {
+		t.Fatalf("Install linked %s; want a copy", binaryEnv)
+	}
+}
+
+func TestPluginBinaryRefusesARelativePath(t *testing.T) {
+	t.Setenv(binaryEnv, "target/debug/age-plugin-envtest")
+	if _, _, err := pluginBinary(); err == nil {
+		t.Fatalf("pluginBinary: want an error for a relative %s", binaryEnv)
+	}
+}
+
+func TestPluginBinaryIsTheTestBinaryByDefault(t *testing.T) {
+	t.Setenv(binaryEnv, "")
+	got, fromEnv, err := pluginBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fromEnv {
+		t.Fatal("pluginBinary: fromEnv = true with an empty variable")
+	}
+	want, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("pluginBinary = %q, want the test binary %q", got, want)
+	}
+}
+
 func TestEnvGarbage(t *testing.T) {
 	skipWindows(t)
 	Install(t, garbageName)

@@ -185,11 +185,17 @@ The targets of the root `Makefile` are the Rust targets: `make build`,
 `make test`, `make lint`, `make deny`, `make interop` and `make measure`.
 `make legacy-ci` runs the Go checks of `legacy/`. `make ci` runs the Go checks,
 the Rust checks and the interop scripts. `make interop` builds the Go binary
-from `legacy/` and runs seven stages of `scripts/interop.sh`:
+from `legacy/` and runs eight stages of `scripts/interop.sh`:
 
 - `identity`: each binary reads the identities of the other and prints the
   same recipient, and the two binaries refuse bad identity files with the
   same stderr.
+- `plugin`: the Go client runs against the Rust fake age plugin
+  `age-plugin-envtest`. The Go binary binds, splits and restores with the
+  fake on its `PATH`. Then the Go tests of the plugin path run with the Rust
+  fake in place of the Go fake (`ENVELOPE_FAKEPLUGIN_BINARY`). These tests
+  include each mode of the fake and the restore of
+  `fixtures/v2-plugin-and-native` through the fake as `envfixture`.
 - `restore`: the Go binary splits a file of 36 MiB, two data shards are
   removed, the release Rust binary restores, and `cmp` compares the file.
   Both binaries then restore the same damaged shard sets with the same exit
@@ -240,3 +246,23 @@ tests of `legacy/` 20 times, and then `scripts/sigstress.sh 20`: 20 runs of
 the Rust signal tests, each with a limit of 300 seconds and its own
 temporary directory. A run that leaves a file in its temporary directory
 fails.
+
+The tests of the age plugin path use a fake plugin, because CI has no
+hardware token. The binary `age-plugin-envtest` of the `envelope` crate is
+the fake. It has the modes, the wrap, the names and the log files of the Go
+fake in `legacy/test/fakeplugin`. Only a build with the feature `fakeplugin`
+has the binary. To run the plugin tests, run:
+
+```sh
+cargo test -p envelope --features fakeplugin
+```
+
+The helper `install_fake_plugin()` of `crates/envelope/tests/fakeplugin`
+puts the fake into a new directory as `age-plugin-envtest`,
+`age-plugin-envgarbage` and `age-plugin-envfixture`. A command that the
+helper prepares gets that directory as its full `PATH`, and no `AGEDEBUG`.
+`make test` runs the plugin tests, and `make lint` runs clippy with the
+feature. `make build` runs `scripts/check-release-build.sh`: a release build
+with the default features must have no `age-plugin-*` binary. Rule R6 of
+`scripts/check-rust-discipline.sh` refuses a release build with the feature
+`fakeplugin`. Thus `make ci` runs the plugin tests and the two gates.

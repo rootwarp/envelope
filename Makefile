@@ -8,20 +8,26 @@ CARGO_DENY_VERSION := 0.20.2
 
 # rust-toolchain.toml pins the toolchain.
 # CC and CXX are false, so a build script that compiles C fails the build.
+# scripts/check-release-build.sh builds the release with the default
+# features, and fails for an age-plugin-* binary in it (gate G1).
 build:
 	CC=false CXX=false cargo build --workspace --locked
+	scripts/check-release-build.sh
 
 # The signal tests need the binary of the feature signaltest. Never run the
 # workspace tests with the feature: each in-process restore, verify and
-# split would park.
+# split would park. The feature fakeplugin builds the fake age plugin
+# age-plugin-envtest and its tests.
 test:
 	cargo test --workspace --locked
 	cargo test -p envelope --locked --features signaltest --test signal
+	cargo test -p envelope --locked --features fakeplugin
 
 lint:
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 	cargo clippy -p envelope --all-targets --locked --features signaltest -- -D warnings
+	cargo clippy -p envelope --all-targets --locked --features fakeplugin -- -D warnings
 	scripts/check-rust-discipline.sh
 
 deny:
@@ -46,11 +52,16 @@ deny:
 # bundle directions and the geometry sweep. The stage differential
 # compares both binaries on fixtures/malformed and on wrong command lines,
 # with the accepted differences of known-differences.md. The two stages
-# build their own release binaries. make measure measures the memory of
-# split.
+# build their own release binaries. The stage plugin: the Go client runs
+# against the Rust fake age plugin, a debug build of the feature
+# fakeplugin. The Go binary binds, splits and restores with it, and the Go
+# tests of the plugin path run with it in place of the Go fake. make
+# measure measures the memory of split.
 interop:
 	cargo build -p envelope --locked
 	scripts/interop.sh identity target/debug/envelope
+	cargo build -p envelope --locked --features fakeplugin --bin age-plugin-envtest
+	scripts/interop.sh plugin target/debug/age-plugin-envtest
 	cargo build -p envelope --release --locked
 	scripts/interop.sh restore target/release/envelope
 	scripts/interop.sh verify target/release/envelope

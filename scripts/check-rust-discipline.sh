@@ -5,7 +5,9 @@
 # R0: crates/ exists. A gate with nothing to search fails.
 # R1: the literal yubikey appears nowhere under crates/ (any case).
 # R2: tracked files do not contain a native identity line (X25519 or hybrid).
-# R3: std::io::stdout and std::io::stderr appear only in crates/envelope/src/main.rs.
+# R3: std::io::stdout and std::io::stderr appear only in crates/envelope/src/main.rs
+#     and in crates/envelope/fake-plugin/main.rs, the main of the fake age
+#     plugin of the tests.
 # R4: no print macro (print, println, eprint, eprintln, dbg) names plaintext,
 #     payload, secret, scalar or mac_key.
 # R5: no process::Command and no Command::new under crates/, except in tests/
@@ -13,6 +15,7 @@
 #     transport of the age plugins (AD-13). A second file fails the rule.
 #     clippy.toml has the type-aware form of R3 and R5.
 # R6: no test run turns on the feature signaltest, except --test signal.
+#     No release build turns on the feature fakeplugin.
 # A search error stops the script with a failure, so a broken search cannot
 # pass a gate.
 set -euo pipefail
@@ -80,12 +83,16 @@ if tracked_matches -E "${pq_prefix}[02-9AC-HJ-NP-Z]{58}" . "${hybrid_fixtures[@]
 	fail "R2: hybrid identity line ($pq_prefix...) in a tracked file that is not a known fixture" "$matches"
 fi
 
-# R3: only main names the process streams.
+# R3: only main names the process streams. The filter removes the lines of
+# the main of the binary and of the main of the fake age plugin, by their
+# full paths.
 stream_re='io::(std|Std)(out|err)\b|\bstd(out|err)[[:space:]]*\([[:space:]]*\)'
 if find_matches -rnE --include='*.rs' "$stream_re" crates; then
-	matches=$(printf '%s\n' "$matches" | grep -v '^crates/envelope/src/main\.rs:' || true)
+	matches=$(printf '%s\n' "$matches" |
+		grep -v -e '^crates/envelope/src/main\.rs:' -e '^crates/envelope/fake-plugin/main\.rs:' ||
+		true)
 	if [ -n "$matches" ]; then
-		fail "R3: std::io::stdout or std::io::stderr outside crates/envelope/src/main.rs" "$matches"
+		fail "R3: std::io::stdout or std::io::stderr outside crates/envelope/src/main.rs and the main of the fake plugin" "$matches"
 	fi
 fi
 
@@ -202,4 +209,40 @@ if tracked_lines 'signaltest' Cargo.toml 'crates/*/Cargo.toml'; then
 fi
 if [ -n "$bad" ]; then
 	fail "R6: a test run with the feature signaltest that is not the run of --test signal" "$bad"
+fi
+
+# R6, the feature fakeplugin: the feature builds the fake age plugin
+# age-plugin-envtest (crates/envelope/Cargo.toml). A test run, a clippy run
+# and a debug build can turn it on. A cargo command line that names the
+# feature or --all-features must not make a release: it names no
+# --release, -r, --profile or install. A group of short flags with r, for
+# example -rF, is -r. A flag ends at a character that is not a letter, a
+# digit, _ or -, for example ; ) or >. In a Cargo.toml, the feature can only
+# be defined or be a required feature of a target. A default set, another
+# feature or a dependency that turns it on fails.
+fake_re='fakeplugin|--all-features'
+cargo_re='\bcargo\b'
+release_re='(^|[^[:alnum:]_-])(--release|-[[:alpha:]]*r[[:alnum:]]*|--profile([= ].*)?|install)([^[:alnum:]_-]|$)'
+while IFS= read -r file; do
+	[ -n "$file" ] || continue
+	lines=$(command_lines "$file") || fail "R6: awk error: $file"
+	while IFS= read -r hit; do
+		text=${hit#*:*:}
+		printf '%s\n' "$text" | grep -qE -e "$fake_re" || continue
+		printf '%s\n' "$text" | grep -qE -e "$cargo_re" || continue
+		printf '%s\n' "$text" | grep -qE -e "$release_re" || continue
+		bad+="$hit"$'\n'
+	done <<<"$lines"
+done <<<"$files"
+if tracked_lines 'fakeplugin' Cargo.toml 'crates/*/Cargo.toml'; then
+	while IFS= read -r hit; do
+		text=${hit#*:*:}
+		is_comment "$text" && continue
+		[[ $text =~ ^[[:space:]]*fakeplugin[[:space:]]*= ]] && continue
+		[[ $text =~ ^[[:space:]]*required-features[[:space:]]*= ]] && continue
+		bad+="$hit"$'\n'
+	done <<<"$matches"
+fi
+if [ -n "$bad" ]; then
+	fail "R6: a release build or a manifest entry that turns on the feature fakeplugin" "$bad"
 fi

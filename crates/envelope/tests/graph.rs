@@ -343,6 +343,61 @@ fn test_envelope_package_has_library_and_binary_targets() {
     }
 }
 
+/// The feature of the fake age plugin of the tests.
+const FAKE_FEATURE: &str = "fakeplugin";
+
+#[test]
+fn test_fake_plugin_binary_needs_a_feature_that_is_not_a_default() {
+    let envelope = package(workspace_metadata(), ENVELOPE);
+    let targets = envelope["targets"].as_array().expect("targets array");
+    let plugins: Vec<&Value> = targets
+        .iter()
+        .filter(|t| {
+            t["name"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("age-plugin-"))
+        })
+        .collect();
+    assert_eq!(plugins.len(), 1, "the fake plugin targets: {plugins:?}");
+    assert_eq!(plugins[0]["name"], "age-plugin-envtest");
+    assert_eq!(plugins[0]["kind"], json!(["bin"]));
+    assert_eq!(plugins[0]["required-features"], json!([FAKE_FEATURE]));
+    let features = envelope["features"].as_object().expect("features object");
+    assert_eq!(features[FAKE_FEATURE], json!(["dep:envelope-age"]));
+    assert!(
+        !features.contains_key("default"),
+        "envelope has default features: {features:?}"
+    );
+    for (name, enables) in features {
+        if name != FAKE_FEATURE {
+            assert!(
+                !enables.to_string().contains(FAKE_FEATURE),
+                "the feature {name} turns on {FAKE_FEATURE}"
+            );
+        }
+    }
+}
+
+/// The package has two binaries with the feature `fakeplugin`. Thus,
+/// `cargo run -p envelope` needs a default binary.
+#[test]
+fn test_envelope_package_runs_the_envelope_binary_by_default() {
+    let envelope = package(workspace_metadata(), ENVELOPE);
+    assert_eq!(envelope["default_run"], json!(ENVELOPE));
+}
+
+#[test]
+fn test_envelope_depends_on_age_only_through_the_fake_plugin_feature() {
+    let envelope = package(workspace_metadata(), ENVELOPE);
+    let deps = envelope["dependencies"]
+        .as_array()
+        .expect("dependencies array");
+    let age: Vec<&Value> = deps.iter().filter(|d| d["name"] == AGE).collect();
+    assert_eq!(age.len(), 1, "the edges envelope -> envelope-age: {age:?}");
+    assert_eq!(age[0]["kind"], Value::Null);
+    assert_eq!(age[0]["optional"], json!(true));
+}
+
 #[test]
 fn test_unsafe_code_is_forbidden_in_format_crates() {
     let doc = workspace_metadata();

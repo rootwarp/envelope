@@ -7,6 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+# The feature fakeplugin adds a second binary. cargo run -p envelope runs
+# this one.
+default-run = "envelope"
 
 [features]
 # The binary of the signal tests: restore and verify park after their first
@@ -14,8 +17,16 @@ publish.workspace = true
 # signal sets the cancel token. Never a default feature. Only
 # `cargo test -p envelope --features signaltest --test signal` uses it.
 signaltest = ["envelope-pipeline/signaltest"]
+# The fake age plugin of the tests: the binary age-plugin-envtest and the
+# tests that start it. Never a default feature. A release build has no
+# age-plugin-* binary (scripts/check-release-build.sh). Run the tests with
+# `cargo test -p envelope --features fakeplugin`.
+fakeplugin = ["dep:envelope-age"]
 
 [dependencies]
+# Only the fake age plugin uses envelope-age directly. The binary envelope
+# reaches it through envelope-pipeline.
+envelope-age = { path = "../envelope-age", optional = true }
 envelope-filetxn = { path = "../envelope-filetxn" }
 envelope-pipeline = { path = "../envelope-pipeline" }
 rustix.workspace = true
@@ -30,3 +41,14 @@ sha2.workspace = true
 [[test]]
 name = "sa_restart"
 harness = false
+
+# The fake age plugin. Its name is the name of the first fake plugin of the
+# tests. The tests install it under more names.
+[[bin]]
+name = "age-plugin-envtest"
+path = "fake-plugin/main.rs"
+required-features = ["fakeplugin"]
+
+[[test]]
+name = "fake_plugin"
+required-features = ["fakeplugin"]

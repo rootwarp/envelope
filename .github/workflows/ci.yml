@@ -88,6 +88,14 @@ jobs:
           CXX: "false"
         run: cargo build --workspace --locked --target ${{ matrix.target }}
 
+      # Gate G1: the release build with the default features has no
+      # age-plugin-* binary. The fake age plugin needs the feature
+      # fakeplugin.
+      - name: Release build has no fake plugin
+        env:
+          CARGO_BUILD_TARGET: ${{ matrix.target }}
+        run: scripts/check-release-build.sh
+
       - name: rustfmt
         run: cargo fmt --all --check
 
@@ -95,6 +103,7 @@ jobs:
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo clippy -p envelope --all-targets --locked --features signaltest -- -D warnings
+          cargo clippy -p envelope --all-targets --locked --features fakeplugin -- -D warnings
 
       - name: Test
         run: cargo test --workspace --locked
@@ -105,6 +114,11 @@ jobs:
       - name: Signal tests
         run: cargo test -p envelope --locked --features signaltest --test signal
 
+      # The feature fakeplugin builds the fake age plugin age-plugin-envtest
+      # and the tests that start it.
+      - name: Fake plugin tests
+        run: cargo test -p envelope --locked --features fakeplugin
+
       - name: Discipline
         run: scripts/check-rust-discipline.sh
 
@@ -113,6 +127,14 @@ jobs:
 
       - name: Interop (identity demo of P1)
         run: scripts/interop.sh identity target/${{ matrix.target }}/debug/envelope
+
+      # The Go client against the Rust fake age plugin: the Go binary binds,
+      # splits and restores with it, and the Go tests of the plugin path run
+      # with it in place of the Go fake.
+      - name: Interop (Go client and the Rust fake plugin)
+        run: |
+          cargo build -p envelope --locked --features fakeplugin --bin age-plugin-envtest --target ${{ matrix.target }}
+          scripts/interop.sh plugin target/${{ matrix.target }}/debug/age-plugin-envtest
 
       # The memory test of restore and verify measures the release binary.
       - name: Interop (restore demo and memory test of P2)

@@ -9,6 +9,7 @@
 #        scripts/interop.sh multidir path/to/rust/envelope
 #        scripts/interop.sh matrix
 #        scripts/interop.sh differential
+#        scripts/interop.sh plugin path/to/age-plugin-envtest
 #
 # The script builds the Go binary from the Go module in legacy/ as
 # envelope-go and prints its version. The optional argument is the Rust binary. Without a stage,
@@ -139,6 +140,17 @@
 # The script prints recipients and error texts, never an identity line.
 # Each binary runs with stdin from /dev/null, so no run waits for input.
 #
+# The stage plugin takes the Rust fake age plugin age-plugin-envtest (a
+# build with the feature fakeplugin), not the Rust binary. The Go client
+# runs against it:
+#   1. The Go binary binds, splits and restores with the Rust fake as
+#      age-plugin-envfixture on its PATH, and the fake wraps each file key.
+#   2. A negative control shows that the Go tests use the binary of
+#      ENVELOPE_FAKEPLUGIN_BINARY.
+#   3. The Go tests of the plugin path run with the Rust fake in place of
+#      the Go fake: each mode, the logs, and the restore of
+#      fixtures/v2-plugin-and-native through the fake as envfixture.
+#
 # ENVELOPE_INTEROP_DIR is the build directory. A relative value resolves
 # from the directory of the caller. The default is legacy/bin/ of the
 # repository.
@@ -160,7 +172,7 @@ absolute() {
 
 stage=
 case "${1:-}" in
-identity | restore | verify | age | multidir)
+identity | restore | verify | age | multidir | plugin)
 	stage=$1
 	shift
 	[ "$#" -eq 1 ] || usage "interop: the stage $stage needs the Rust binary"
@@ -269,6 +281,7 @@ stage_age=$repo/scripts/interop-age.sh
 stage_multidir=$repo/scripts/interop-multidir.sh
 stage_matrix=$repo/scripts/interop-matrix.sh
 stage_differential=$repo/scripts/interop-differential.sh
+stage_plugin=$repo/scripts/interop-plugin.sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/envelope-interop.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 chmod 700 "$work"
@@ -318,6 +331,11 @@ fi
 if [ "$stage" = differential ]; then
 	# shellcheck source=scripts/interop-differential.sh
 	. "$stage_differential"
+	exit 0
+fi
+if [ "$stage" = plugin ]; then
+	# shellcheck source=scripts/interop-plugin.sh
+	. "$stage_plugin"
 	exit 0
 fi
 

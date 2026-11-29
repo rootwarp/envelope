@@ -39,6 +39,11 @@ const (
 	protocolEnv = "ENVELOPE_FAKEPLUGIN_PROTOCOL"
 	// pidsEnv is the absolute path of the file Dispatch appends PIDs to.
 	pidsEnv = "ENVELOPE_FAKEPLUGIN_PIDS"
+	// binaryEnv is the absolute path of another fake plugin binary. If it is
+	// set, Install installs that binary in place of the test binary. The
+	// interop stage plugin sets it to the Rust fake age-plugin-envtest, so
+	// the Go tests run the Go client against the Rust fake.
+	binaryEnv = "ENVELOPE_FAKEPLUGIN_BINARY"
 )
 
 // link is os.Link; tests replace it to force the copy fallback.
@@ -80,7 +85,7 @@ func Dispatch() bool {
 
 // Install hardlinks (or copies, on EXDEV) the test binary into a fresh
 // absolute directory and replaces PATH with it. execabs refuses a relative
-// PATH entry.
+// PATH entry. ENVELOPE_FAKEPLUGIN_BINARY names another binary to install.
 func Install(t *testing.T, name string) string {
 	t.Helper()
 	if name == "" {
@@ -93,12 +98,16 @@ func Install(t *testing.T, name string) string {
 	if !filepath.IsAbs(dir) {
 		t.Fatalf("Install: plugin directory is relative: %q", dir)
 	}
-	ex, err := os.Executable()
+	ex, fromEnv, err := pluginBinary()
 	if err != nil {
 		t.Fatal(err)
 	}
 	dst := filepath.Join(dir, pluginPrefix+name)
-	if err := link(ex, dst); err != nil {
+	// The binary of ENVELOPE_FAKEPLUGIN_BINARY is always copied, because the
+	// Go packages run in parallel and each one installs that one file. In
+	// parallel Rust tests on macOS, a fake that ran through one of many hard
+	// links to one file stopped with SIGKILL. A copy did not.
+	if fromEnv || link(ex, dst) != nil {
 		if err := copyExecutable(ex, dst); err != nil {
 			t.Fatal(err)
 		}
@@ -125,6 +134,21 @@ func Install(t *testing.T, name string) string {
 	}
 	t.Setenv(pidsEnv, pidPath)
 	return dir
+}
+
+// pluginBinary gives the binary that Install installs: the binary of
+// ENVELOPE_FAKEPLUGIN_BINARY if it is set, or else the test binary. fromEnv
+// tells if the binary comes from the variable. The path in the variable
+// must be absolute.
+func pluginBinary() (path string, fromEnv bool, err error) {
+	if p := os.Getenv(binaryEnv); p != "" {
+		if !filepath.IsAbs(p) {
+			return "", true, fmt.Errorf("%s is not an absolute path: %q", binaryEnv, p)
+		}
+		return p, true, nil
+	}
+	path, err = os.Executable()
+	return path, false, err
 }
 
 func recordInvocation() {
