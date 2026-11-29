@@ -96,11 +96,24 @@ pub fn run_with(
     error::exit_code(result, stderr)
 }
 
+/// The warning of `AGEDEBUG=plugin`, the text of Go `ageDebugPluginWarning`
+/// of `cmd/envelope/main.go`. The debug copy of the plugin protocol holds
+/// the PIN.
+const AGEDEBUG_WARNING: &str =
+    "AGEDEBUG=plugin is set; this is unsafe with a real secret because it writes the PIN to stderr";
+
 /// The run before the mapping to an exit code.
 fn run_err(commands: &[Command], args: &[OsString], io: &mut Io<'_>) -> Result<app::Done, Error> {
     // -version is a flag, not a command. It is a branch before the dispatch.
     if version::is_version_arg(args) {
         return version::print_version(io.stdout).map(|()| app::Done::Command);
+    }
+    // Before the dispatch, so the warning comes before any plugin starts.
+    // Go ignores the error of this write.
+    if io.signals.plugin_debug().is_some() {
+        let _ = io
+            .stderr
+            .write_all(format!("{AGEDEBUG_WARNING}\n").as_bytes());
     }
     app::dispatch(commands, args, io)
 }
@@ -215,6 +228,51 @@ mod tests {
             "{result:?}"
         );
         assert!(!dir.exists(), "restore made the directory");
+    }
+
+    /// Runs `args` against the production table with buffers, with the
+    /// debug copy of `AGEDEBUG=plugin` if `debug` is true. Gives the exit
+    /// code and stderr.
+    fn run_debug(args: &[&str], debug: bool) -> (i32, String) {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let mut signals = Signals::default();
+        if debug {
+            signals =
+                signals.with_plugin_debug(plugin_process::DebugStream::new(Box::new(io::sink())));
+        }
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let code = run(&args, &mut stdout, &mut stderr, signals);
+        (code, String::from_utf8(stderr).expect("UTF-8"))
+    }
+
+    // Go main.go: with AGEDEBUG=plugin, the warning is the first line of
+    // stderr for each command except -version, also for a usage error and
+    // for help. The text is the Go text, byte for byte. With no debug copy,
+    // no command writes it.
+    #[test]
+    fn test_agedebug_warning_is_the_first_stderr_line_except_for_version() {
+        let go = "AGEDEBUG=plugin is set; this is unsafe with a real secret because it writes \
+                  the PIN to stderr\n";
+        assert_eq!(format!("{AGEDEBUG_WARNING}\n"), go);
+        for args in [
+            &["keygen"][..],
+            &["help"],
+            &["-h"],
+            &[],
+            &["nosuch"],
+            &["version"],
+        ] {
+            let (code, stderr) = run_debug(args, true);
+            assert!(stderr.starts_with(go), "{args:?}: {stderr:?}");
+            let (plain_code, plain) = run_debug(args, false);
+            assert_eq!(code, plain_code, "{args:?}");
+            assert_eq!(&stderr[go.len()..], plain, "{args:?}");
+            assert!(!plain.contains("AGEDEBUG"), "{args:?}: {plain:?}");
+        }
+        for args in [&["-version"][..], &["--version"], &["-version", "x"]] {
+            let (code, stderr) = run_debug(args, true);
+            assert_eq!((code, stderr.as_str()), (0, ""), "{args:?}");
+        }
     }
 
     // Ported from cmd/envelope/stdout_test.go.

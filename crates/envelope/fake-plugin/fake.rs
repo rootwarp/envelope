@@ -59,6 +59,13 @@ pub(crate) const PROTOCOL_ENV: &str = "ENVELOPE_FAKEPLUGIN_PROTOCOL";
 /// The environment variable of the PID log.
 pub(crate) const PIDS_ENV: &str = "ENVELOPE_FAKEPLUGIN_PIDS";
 
+/// The environment variable of the file that counts the unwraps of
+/// [`Mode::LateTouch`].
+pub(crate) const UNWRAPS_ENV: &str = "ENVELOPE_FAKEPLUGIN_UNWRAPS";
+
+/// The number of unwraps of [`Mode::LateTouch`] that do not wait.
+const LATE_TOUCH_AFTER: usize = 2;
+
 /// The texts of [`Mode::InsertForever`]. The two choices go as base64 with
 /// no padding.
 const INSERT_PROMPT: &str = "insert the card";
@@ -95,6 +102,13 @@ pub(crate) enum Mode {
     /// Unwraps, then sends a file key of 17 bytes: the key and one more
     /// byte. The Go fake has no such mode.
     LongFileKey = 10,
+    /// Counts each unwrap in the file of `ENVELOPE_FAKEPLUGIN_UNWRAPS`. The
+    /// first two unwraps that the file counts unwrap at once. Each later
+    /// unwrap waits for [`SLOW_TOUCH`], then unwraps. A `restore` or a
+    /// `verify` with a bundle unwraps the pin, then `manifest.age`, then
+    /// the payload. Thus the wait is in the unwrap of the payload. With no
+    /// file, no unwrap waits. The Go fake has no such mode.
+    LateTouch = 11,
 }
 
 impl Mode {
@@ -110,6 +124,7 @@ impl Mode {
             Some(8) => Mode::Labels,
             Some(9) => Mode::DebugFooter,
             Some(10) => Mode::LongFileKey,
+            Some(11) => Mode::LateTouch,
             _ => Mode::Ok,
         }
     }
@@ -124,6 +139,8 @@ pub(crate) struct Env {
     pub(crate) protocol: Option<PathBuf>,
     /// The PID log.
     pub(crate) pids: Option<PathBuf>,
+    /// The file that counts the unwraps of [`Mode::LateTouch`].
+    pub(crate) unwraps: Option<PathBuf>,
     /// The process ID of this plugin.
     pub(crate) pid: u32,
 }
@@ -141,6 +158,7 @@ impl Env {
             invocations: path(INVOCATIONS_ENV),
             protocol: path(PROTOCOL_ENV),
             pids: path(PIDS_ENV),
+            unwraps: path(UNWRAPS_ENV),
             pid: std::process::id(),
         }
     }
@@ -208,6 +226,7 @@ pub(crate) fn run_with(
         },
         grease,
         pause,
+        unwraps: env.unwraps.clone(),
         broken: false,
     };
     let result = match machine.as_str() {
@@ -270,6 +289,21 @@ fn record_invocation(env: &Env, argv0: &OsStr) {
     if let Some(mut file) = env.pids.as_deref().and_then(open_log) {
         let _ = writeln!(file, "{}", env.pid);
     }
+}
+
+/// Appends one line to the count file `path` of [`Mode::LateTouch`], and
+/// gives the number of lines before the append. No file gives 0. Each start
+/// of the fake makes at most one unwrap of a file, and the client starts
+/// one plugin at a time, so no two appends run at the same time.
+fn count_unwrap(path: Option<&Path>) -> usize {
+    let Some(path) = path else {
+        return 0;
+    };
+    let before = std::fs::read_to_string(path).map_or(0, |text| text.lines().count());
+    if let Some(mut file) = open_log(path) {
+        let _ = writeln!(file, "unwrap");
+    }
+    before
 }
 
 /// Opens a log file to append, with mode 0600 for a new file.
@@ -469,6 +503,8 @@ struct Plugin<'a, R, W> {
     log: ProtocolLog,
     grease: &'a mut dyn Grease,
     pause: &'a dyn Fn(Duration),
+    /// The file that counts the unwraps of [`Mode::LateTouch`], or `None`.
+    unwraps: Option<PathBuf>,
     /// Set if the protocol broke in an interaction with the client. Go
     /// `Plugin.broken`.
     broken: bool,
@@ -715,6 +751,11 @@ impl<R: BufRead, W: Write> Plugin<'_, R, W> {
                 }
             },
             Mode::SlowTouch => (self.pause)(SLOW_TOUCH),
+            Mode::LateTouch => {
+                if count_unwrap(self.unwraps.as_deref()) >= LATE_TOUCH_AFTER {
+                    (self.pause)(SLOW_TOUCH);
+                }
+            }
             Mode::Ok | Mode::Labels | Mode::LongFileKey => {}
         }
         let mut file_key = stanzas

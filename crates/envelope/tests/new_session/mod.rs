@@ -65,7 +65,8 @@ const HELPER_TEST: &str = "new_session_helper";
 
 /// Runs `program` with `args` in `dir`, in a new session with no
 /// controlling terminal, with the environment `env` and stdin from
-/// `/dev/null`. Gives the exit code, the stdout and the stderr of the
+/// `/dev/null`. The program gets no `AGEDEBUG` of the test process, only a
+/// value of `env`. Gives the exit code, the stdout and the stderr of the
 /// program. The status of the output is the status of the helper.
 pub fn run_in_new_session(
     program: &Path,
@@ -116,10 +117,12 @@ fn start(
     }
     let prefix = dir.join(".new-session");
     let mut command = std::process::Command::new(std::env::current_exe().expect("the test binary"));
+    // The removal of AGEDEBUG comes first, so only a value of `env` gives
+    // it to the program.
     command
         .args(["--exact", HELPER_TEST, "--test-threads=1"])
-        .envs(env.iter().map(|(key, value)| (key, value)))
         .env_remove("AGEDEBUG")
+        .envs(env.iter().map(|(key, value)| (key, value)))
         .env_remove(TTY_ENV)
         .env(PROGRAM_ENV, program)
         .env(ARGS_ENV, OsString::from_vec(joined))

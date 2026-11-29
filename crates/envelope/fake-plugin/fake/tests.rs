@@ -191,6 +191,7 @@ impl LogDir {
             invocations: Some(self.0.join("invocations.log")),
             protocol: Some(self.0.join("protocol.log")),
             pids: Some(self.0.join("pids.log")),
+            unwraps: None,
             pid: 4242,
         }
     }
@@ -209,7 +210,7 @@ impl Drop for LogDir {
 #[test]
 fn test_mode_of_gives_ok_for_no_data_and_unknown_bytes() {
     assert_eq!(Mode::of(&[]), Mode::Ok);
-    for byte in [0, 1, 11, 255] {
+    for byte in [0, 1, 12, 255] {
         assert_eq!(Mode::of(&[byte]), Mode::Ok, "byte {byte}");
     }
     let modes = [
@@ -222,6 +223,7 @@ fn test_mode_of_gives_ok_for_no_data_and_unknown_bytes() {
         Mode::Labels,
         Mode::DebugFooter,
         Mode::LongFileKey,
+        Mode::LateTouch,
     ];
     for (byte, mode) in (2u8..).zip(modes) {
         assert_eq!(Mode::of(&[byte, 0xff]), mode);
@@ -759,6 +761,37 @@ fn test_identity_v1_slow_touch_waits_six_seconds_then_unwraps() {
     assert_eq!(out.code, 0, "{}", out.errors);
     assert_eq!(waited.get(), Duration::from_secs(6));
     assert_eq!(out.stanzas, [stanza("file-key", &["0"], &FILE_KEY), done()]);
+}
+
+// LateTouch: the first two unwraps that the count file counts give the
+// file key at once. Each later unwrap waits six seconds, then gives it.
+// With no count file, no unwrap waits.
+#[test]
+fn test_identity_v1_late_touch_waits_from_the_third_unwrap() {
+    let logs = LogDir::new();
+    let mut env = logs.env();
+    env.unwraps = Some(logs.0.join("unwraps.log"));
+    let input = unwrap_input(&identity("envtest", 11), "envtest", &[ok()]);
+    let unwrap = |env: &Env| {
+        let waited = Cell::new(Duration::ZERO);
+        let out = run_args(
+            "envtest",
+            &["--age-plugin=identity-v1"],
+            &input,
+            &mut ListGrease::none(),
+            env,
+            &|d| waited.set(waited.get() + d),
+        );
+        assert_eq!(out.code, 0, "{}", out.errors);
+        assert_eq!(out.stanzas, [stanza("file-key", &["0"], &FILE_KEY), done()]);
+        waited.get()
+    };
+    let waits: Vec<Duration> = (0..4).map(|_| unwrap(&env)).collect();
+    let six = Duration::from_secs(6);
+    assert_eq!(waits, [Duration::ZERO, Duration::ZERO, six, six]);
+    for _ in 0..3 {
+        assert_eq!(unwrap(&Env::default()), Duration::ZERO);
+    }
 }
 
 #[test]

@@ -3,6 +3,7 @@
 //! - Exit code 2 is made in one function only: `exit_code` in `error.rs`.
 //! - The library has no global mutable state.
 //! - Only `main.rs` names a crate of signal handlers.
+//! - No production code gives a child its own process group or session.
 //!
 //! The gates read the production code of `crates/envelope/src`: each file
 //! without its unit test module, its comments and its string literals. Each
@@ -368,6 +369,24 @@ fn signal_handler_violations(sources: &[Source]) -> Vec<String> {
     violations
 }
 
+/// The calls that give a child its own process group or session.
+const DETACH_CALLS: &[&str] = &["process_group", "setsid", "setpgid", "setpgrp", "pre_exec"];
+
+/// Gives each production line that names a call of [`DETACH_CALLS`]. A
+/// plugin stays in the process group of Envelope, so a Ctrl-C of the
+/// terminal reaches it (I-17). Go `TestNoDetachedPluginProcessGroup`.
+fn detach_violations(sources: &[Source]) -> Vec<String> {
+    let mut violations = Vec::new();
+    for source in sources {
+        for (i, line) in source.lines.iter().enumerate() {
+            if tokens(line).iter().any(|t| DETACH_CALLS.contains(t)) {
+                violations.push(format!("{}:{}: {}", source.name, i + 1, line.trim()));
+            }
+        }
+    }
+    violations
+}
+
 fn source(name: &str, text: &str) -> Source {
     Source {
         name: name.to_owned(),
@@ -514,4 +533,33 @@ fn test_signal_handler_gate_finds_each_planted_registration() {
         ),
     ];
     assert!(signal_handler_violations(&allowed).is_empty());
+}
+
+// Go TestNoDetachedPluginProcessGroup: no production code gives a child its
+// own process group or session. A test can call setsid for its helper.
+#[test]
+fn test_no_plugin_gets_its_own_process_group() {
+    let violations = detach_violations(&sources());
+    assert!(violations.is_empty(), "{violations:#?}");
+}
+
+#[test]
+fn test_detach_gate_finds_each_planted_call() {
+    for text in [
+        "fn f(c: &mut C) {\n    c.process_group(0);\n}\n",
+        "fn f() {\n    let _ = rustix::process::setsid();\n}\n",
+        "use rustix::process::setpgid;\n",
+        "fn f(c: &mut C) {\n    unsafe { c.pre_exec(|| Ok(())) };\n}\n",
+        "fn f() {\n    nix::unistd::setpgrp();\n}\n",
+    ] {
+        assert!(
+            !detach_violations(&[source("plugin_process.rs", text)]).is_empty(),
+            "{text}"
+        );
+    }
+    let allowed = source(
+        "plugin_process.rs",
+        "// process_group\nconst A: &str = \"setsid\";\n\n#[cfg(test)]\nmod tests {\n    fn f() {\n        let _ = rustix::process::setsid();\n    }\n}\n",
+    );
+    assert!(detach_violations(&[allowed]).is_empty());
 }

@@ -21,7 +21,8 @@
 //! `ENVELOPE_FAKEPLUGIN_INVOCATIONS` gets the path of each start,
 //! `ENVELOPE_FAKEPLUGIN_PIDS` gets the process ID of each start, and
 //! `ENVELOPE_FAKEPLUGIN_PROTOCOL` gets each recipient and identity that the
-//! client adds.
+//! client adds. `ENVELOPE_FAKEPLUGIN_UNWRAPS` names the file that counts the
+//! unwraps of the mode `LateTouch`.
 //!
 //! Only a build with the feature `fakeplugin` has this binary. It is test
 //! material: the wrap is not a cipher.

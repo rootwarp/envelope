@@ -16,12 +16,38 @@
 //! - **Spawn.** The argument is `--age-plugin=<phase>`. The working directory
 //!   is [`std::env::temp_dir`], or `/tmp` if `TMPDIR` is empty, as Go
 //!   `os.TempDir` gives. The stdin and the stdout of the plugin are
-//!   pipes. Its stderr goes to `/dev/null`.
+//!   pipes. Its stderr goes to `/dev/null`. The transport reads the cancel
+//!   token immediately before the start, and starts no plugin after a
+//!   cancel.
 //! - **Process group.** The plugin stays in the process group of Envelope.
 //!   Thus a Ctrl-C in the terminal also goes to the plugin.
 //! - **Close.** [`Connection::close`] closes the stdin of the plugin and then
 //!   its stdout. Then the transport sends SIGINT to the plugin and waits for
-//!   it. A drop of the connection does the same steps.
+//!   it. A drop of the connection does the same steps. If the plugin does
+//!   not stop in [`KILL_AFTER`] after the SIGINT, the transport sends
+//!   SIGKILL. Go waits with no limit. The limit is also there with no
+//!   cancel, so a plugin that ignores SIGINT cannot stop a run.
+//! - **Cancel.** A signal sets the cancel token, but a read that blocks on
+//!   the plugin does not return on a signal (`SA_RESTART`). Thus each read
+//!   of the stdout waits in `poll` and reads the token each
+//!   [`WATCH_INTERVAL`]. After a cancel, the read gives the end of the
+//!   stream, also if a second process, for example a job of a wrapper,
+//!   holds the stdout open. A watcher thread also reads the token each
+//!   [`WATCH_INTERVAL`] while the plugin runs. On a cancel, it closes the
+//!   stdin of the plugin and sends SIGINT, in the order of Go `Close`. The
+//!   watcher cannot close the stdout, because the client reads it. After a
+//!   cancel, the stdin sends no byte to the plugin, so the error of the
+//!   exchange is the end of the stream of the plugin.
+//! - **One teardown.** The watcher and the close share the [`Teardown`] of
+//!   the plugin. Only its first SIGINT goes to the plugin, and its deadline
+//!   is [`KILL_AFTER`] after that SIGINT. Thus a plugin gets at most one
+//!   SIGINT from the transport. The close sends SIGKILL at that deadline,
+//!   or the watcher does if the client does not close the plugin.
+//! - **`AGEDEBUG=plugin`.** As in Go, the plugin gets the stderr of
+//!   Envelope, and the transport copies each byte that the client reads
+//!   from the plugin and writes to the plugin to a [`DebugStream`], the
+//!   stderr of the process. The copy holds the PIN and the file key. Only
+//!   `main` makes the stream, and only if [`debug_requested`] is true.
 //!
 //! This module is the only module of the workspace that starts a process
 //! (AD-13). `clippy.toml` and rule R5 of `scripts/check-rust-discipline.sh`
@@ -30,19 +56,85 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError, Weak};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use envelope_pipeline::plugin::{
     Connection, Phase, PluginClass, PluginError, Shutdown, Transport, valid_plugin_name,
 };
 use envelope_pipeline::{Cancel, Session};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{Access, AtFlags, CWD, accessat};
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process};
+
+/// The time that the transport waits for a plugin after its one SIGINT.
+/// Then it sends SIGKILL.
+///
+/// A plugin that stops on SIGINT, as the plugins of age do, stops in some
+/// milliseconds. Two seconds give a plugin the time to end a transaction
+/// with a card. The time is short, so the user does not press Ctrl-C a
+/// second time while Envelope waits. Go has no limit.
+pub const KILL_AFTER: Duration = Duration::from_millis(2000);
+
+/// The longest time between two reads of the cancel token by the watcher
+/// of a plugin: the interval of the watcher of a prompt.
+pub const WATCH_INTERVAL: Duration = Duration::from_millis(50);
+
+/// The longest pause between two checks of a plugin that did not stop.
+const WAIT_POLL_MAX: Duration = Duration::from_millis(20);
+
+/// Tells if the value `value` of the environment variable `AGEDEBUG` turns
+/// on the debug copy of the plugin protocol. Go compares
+/// `os.Getenv("AGEDEBUG")` with `plugin`, so only that exact value counts.
+pub fn debug_requested(value: Option<&OsStr>) -> bool {
+    value == Some(OsStr::new("plugin"))
+}
+
+/// The stream of the debug copy of `AGEDEBUG=plugin`: the stderr of the
+/// process, that `main` gives. The clones share the stream.
+///
+/// The copy holds each byte of the plugin protocol, also the PIN and the
+/// file key. Go writes the same copy. The warning of `AGEDEBUG=plugin`
+/// tells the user before any plugin starts.
+#[derive(Clone)]
+pub struct DebugStream(Arc<Mutex<Box<dyn Write + Send>>>);
+
+impl DebugStream {
+    /// The debug copy into `stream`.
+    pub fn new(stream: Box<dyn Write + Send>) -> DebugStream {
+        DebugStream(Arc::new(Mutex::new(stream)))
+    }
+
+    /// Writes `bytes` to the stream.
+    ///
+    /// # Errors
+    ///
+    /// The error of the write. Go `io.TeeReader` and `io.MultiWriter` give
+    /// it to the client.
+    fn copy(&self, bytes: &[u8]) -> io::Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let mut stream = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        stream.write_all(bytes)?;
+        stream.flush()
+    }
+}
+
+impl fmt::Debug for DebugStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DebugStream")
+    }
+}
 
 /// Starts each plugin as a child process of Envelope.
 #[derive(Debug, Default)]
@@ -50,6 +142,33 @@ pub struct ProcessTransport {
     /// The `PATH` of the lookup. `None` reads the `PATH` of the process at
     /// each spawn, as Go does.
     search_path: Option<OsString>,
+    /// The cancel token and the debug copy of each plugin.
+    controls: Controls,
+}
+
+/// The cancel token, the debug copy and the variables of the plugins of one
+/// transport.
+#[derive(Debug, Clone, Default)]
+struct Controls {
+    /// The cancel token of the run. `None` is a transport with no watcher.
+    cancel: Option<Arc<AtomicBool>>,
+    /// The debug copy of `AGEDEBUG=plugin`, or `None`.
+    debug: Option<DebugStream>,
+    /// The variables that each plugin gets in addition to the environment
+    /// of the process. The transport of the binary has none.
+    env: Vec<(OsString, OsString)>,
+}
+
+impl Controls {
+    /// Tells if the cancel token is set.
+    fn canceled(&self) -> bool {
+        is_set(self.cancel.as_ref())
+    }
+}
+
+/// Tells if the token `cancel` is set. No token is never set.
+fn is_set(cancel: Option<&Arc<AtomicBool>>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::SeqCst))
 }
 
 impl ProcessTransport {
@@ -65,7 +184,34 @@ impl ProcessTransport {
     pub fn with_search_path(path: &OsStr) -> ProcessTransport {
         ProcessTransport {
             search_path: Some(path.to_owned()),
+            controls: Controls::default(),
         }
+    }
+
+    /// The same transport with the cancel token `cancel`. The transport
+    /// starts no plugin after a cancel, and it stops a running plugin at a
+    /// cancel.
+    #[must_use]
+    pub fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> ProcessTransport {
+        self.controls.cancel = Some(cancel);
+        self
+    }
+
+    /// The same transport with the debug copy `debug` of `AGEDEBUG=plugin`.
+    /// Each plugin gets the stderr of the process.
+    #[must_use]
+    pub fn with_debug(mut self, debug: DebugStream) -> ProcessTransport {
+        self.controls.debug = Some(debug);
+        self
+    }
+
+    /// The same transport, and each plugin also gets the variables `env`. A
+    /// test gives the log files of its fake plugin, because a test cannot
+    /// change the environment of the test process.
+    #[must_use]
+    pub fn with_env(mut self, env: Vec<(OsString, OsString)>) -> ProcessTransport {
+        self.controls.env = env;
+        self
     }
 }
 
@@ -94,7 +240,8 @@ impl Transport for ProcessTransport {
             };
             start_error(class, name, &format!("{found}exec: \"{file}\": {reason}"))
         })?;
-        start_plugin(name, &path, phase, &plugin_dir(std::env::temp_dir()))
+        let dir = plugin_dir(std::env::temp_dir());
+        start_plugin(name, &path, phase, &dir, &self.controls)
     }
 
     /// Gives the path that [`ProcessTransport::spawn`] starts for `name`,
@@ -124,21 +271,37 @@ impl ProcessTransport {
 /// directory `dir`. A failure to start has the class
 /// [`PluginClass::Protocol`], as the Go diagnosis of `couldn't start plugin`
 /// gives. The error text also names `dir`, because a missing working
-/// directory and a missing binary give the same error.
+/// directory and a missing binary give the same error. A set cancel token
+/// gives `couldn't start plugin: context canceled`.
 fn start_plugin(
     name: &str,
     path: &Path,
     phase: Phase,
     dir: &Path,
+    controls: &Controls,
 ) -> Result<Connection, PluginError> {
-    start(path, phase, dir).map_err(|error| {
-        start_error(
-            PluginClass::Protocol,
-            name,
-            &format!("{error}, in the working directory {}", dir.display()),
-        )
+    start(path, phase, dir, controls).map_err(|error| {
+        let reason = if error.get_ref().is_some_and(|inner| inner.is::<Canceled>()) {
+            Canceled.to_string()
+        } else {
+            format!("{error}, in the working directory {}", dir.display())
+        };
+        start_error(PluginClass::Protocol, name, &reason)
     })
 }
+
+/// The error of a start after a cancel. The text is the text of Go
+/// `context.Canceled`.
+#[derive(Debug, Clone, Copy)]
+struct Canceled;
+
+impl fmt::Display for Canceled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("context canceled")
+    }
+}
+
+impl std::error::Error for Canceled {}
 
 /// The working directory of a plugin, from the value `temp_dir` of
 /// [`std::env::temp_dir`]. Go `os.TempDir` gives `/tmp` if `TMPDIR` is
@@ -155,9 +318,16 @@ fn plugin_dir(temp_dir: PathBuf) -> PathBuf {
 /// Starts the session of a command that can start a plugin: `bind`,
 /// `split`, `restore` and `verify`. The session gets the process transport
 /// and the terminal `/dev/tty`, which the run opens only if it needs it.
+///
+/// The transport gets the cancel token of `signals`, and the debug copy of
+/// `signals` if `main` gave one.
 pub(crate) fn session(signals: &crate::terminal::Signals) -> Session {
+    let mut transport = ProcessTransport::new().with_cancel(Arc::clone(signals.cancel()));
+    if let Some(debug) = signals.plugin_debug() {
+        transport = transport.with_debug(debug.clone());
+    }
     Session::new(Cancel::new(Arc::clone(signals.cancel())))
-        .with_transport(Arc::new(ProcessTransport::new()))
+        .with_transport(Arc::new(transport))
         .with_terminal(crate::terminal::source(signals.clone()))
 }
 
@@ -252,22 +422,34 @@ fn access_allows_exec(access: rustix::io::Result<()>, mode: u32) -> bool {
 }
 
 /// Starts the plugin binary at `path` for `phase` in the working directory
-/// `dir`.
+/// `dir`, with the cancel token and the debug copy of `controls`.
 #[expect(
     clippy::disallowed_types,
     reason = "the one module that starts a process (AD-13)"
 )]
-fn start(path: &Path, phase: Phase, dir: &Path) -> io::Result<Connection> {
-    let child = std::process::Command::new(path)
+fn start(path: &Path, phase: Phase, dir: &Path, controls: &Controls) -> io::Result<Connection> {
+    let mut command = std::process::Command::new(path);
+    command
         .arg(format!("--age-plugin={}", phase.as_str()))
         // The plugin must not use the working directory of Envelope, as in Go.
         .current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(plugin_stderr())
-        .spawn()?;
+        .stderr(plugin_stderr(controls.debug.is_some()))
+        .envs(controls.env.iter().map(|(key, value)| (key, value)));
+    // The check is immediately before the start. A cancel after it sets
+    // the token before the watcher starts, so the watcher stops the plugin.
+    if controls.canceled() {
+        return Err(io::Error::other(Canceled));
+    }
+    let child = command.spawn()?;
+    let teardown = Arc::new(Teardown::of(Pid::from_child(&child)));
     // From here, a drop of the plugin sends SIGINT and waits.
-    let mut plugin = PluginChild { child: Some(child) };
+    let mut plugin = PluginChild {
+        child: Some(child),
+        watcher: None,
+        teardown: Arc::clone(&teardown),
+    };
     let pipes = plugin
         .child
         .as_mut()
@@ -277,20 +459,296 @@ fn start(path: &Path, phase: Phase, dir: &Path) -> io::Result<Connection> {
             "the plugin has no stdin or no stdout pipe",
         ));
     };
+    let stdin = Arc::new(Mutex::new(Some(stdin)));
+    if let Some(cancel) = &controls.cancel {
+        // With no thread, a cancel still closes the stdin at the next
+        // write, and a Ctrl-C of the terminal still stops the plugin.
+        plugin.watcher = Watcher::start(Arc::clone(cancel), Arc::downgrade(&stdin), teardown);
+    }
+    let to_plugin = PluginStdin {
+        pipe: stdin,
+        cancel: controls.cancel.clone(),
+        debug: controls.debug.clone(),
+    };
+    let stdout = PluginStdout {
+        pipe: stdout,
+        cancel: controls.cancel.clone(),
+    };
+    let from_plugin: Box<dyn Read + Send> = match &controls.debug {
+        Some(debug) => Box::new(DebugReader {
+            inner: stdout,
+            debug: debug.clone(),
+        }),
+        None => Box::new(stdout),
+    };
     Ok(Connection::new(
-        Box::new(stdin),
-        Box::new(stdout),
+        Box::new(to_plugin),
+        from_plugin,
         Box::new(plugin),
     ))
 }
 
-/// The stderr of the plugin: `/dev/null`, as in Go with no `AGEDEBUG`.
+/// The stderr of the plugin. With no `AGEDEBUG=plugin` (`debug` false) it
+/// is `/dev/null`, as in Go. With it, the plugin gets the stderr of
+/// Envelope, as Go sets `cmd.Stderr = os.Stderr`.
+fn plugin_stderr(debug: bool) -> Stdio {
+    if debug {
+        Stdio::inherit()
+    } else {
+        Stdio::null()
+    }
+}
+
+/// The stdin of one plugin. The pipe is shared with the watcher of the
+/// plugin, so a cancel can close it.
 ///
-/// Go `AGEDEBUG=plugin` gives the plugin the stderr of the process, and
-/// copies the two streams to it. That debug mode is not in this transport.
-/// It changes this function and the two streams of [`start`].
-fn plugin_stderr() -> Stdio {
-    Stdio::null()
+/// Each write goes to the pipe, and then to the debug copy if there is
+/// one, as Go `io.MultiWriter` does. After a cancel, the write closes the
+/// pipe and drops the bytes. The plugin then reads the end of its input,
+/// and the client reads the end of the stream of the plugin. A Ctrl-C of
+/// the terminal stops the plugin at the same time, and Go also writes its
+/// answer before it reads that end. Thus the error of the exchange is the
+/// Go protocol error, and not the text of a broken pipe.
+struct PluginStdin<W> {
+    /// The pipe. `None` after a cancel.
+    pipe: Arc<Mutex<Option<W>>>,
+    /// The cancel token of the run, or `None`.
+    cancel: Option<Arc<AtomicBool>>,
+    /// The debug copy of `AGEDEBUG=plugin`, or `None`.
+    debug: Option<DebugStream>,
+}
+
+impl<W> PluginStdin<W> {
+    fn canceled(&self) -> bool {
+        is_set(self.cancel.as_ref())
+    }
+}
+
+impl<W: Write> Write for PluginStdin<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut pipe = self.pipe.lock().unwrap_or_else(PoisonError::into_inner);
+        // The check is immediately before the write.
+        if self.canceled() {
+            *pipe = None;
+        }
+        let Some(stdin) = pipe.as_mut() else {
+            return Ok(buf.len());
+        };
+        let written = match stdin.write(buf) {
+            Ok(written) => written,
+            // The plugin stopped in the write, after the cancel.
+            Err(_) if self.canceled() => {
+                *pipe = None;
+                return Ok(buf.len());
+            }
+            Err(error) => return Err(error),
+        };
+        drop(pipe);
+        if let Some(debug) = &self.debug {
+            debug.copy(&buf[..written])?;
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut pipe = self.pipe.lock().unwrap_or_else(PoisonError::into_inner);
+        match pipe.as_mut() {
+            Some(stdin) => stdin.flush(),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The stdout of one plugin. With a cancel token, each read ends at a
+/// cancel, also if another process holds the pipe open.
+///
+/// A plugin can be a wrapper with no `exec`, or have a background job. Then
+/// a second process holds the stdout, and the stdout does not end when the
+/// plugin stops. Thus each read first waits in `poll` until the pipe has a
+/// byte or its end, and reads the token each [`WATCH_INTERVAL`]. After a
+/// cancel, each read gives the end of the stream, as the exit of the
+/// plugin does. The client then fails with the same error as at the end of
+/// the stream, the Go protocol error.
+struct PluginStdout<R> {
+    pipe: R,
+    /// The cancel token of the run, or `None`.
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+impl<R: Read + AsFd> Read for PluginStdout<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if let Some(cancel) = &self.cancel
+            && !readable_before_cancel(&self.pipe, cancel)?
+        {
+            return Ok(0);
+        }
+        self.pipe.read(buf)
+    }
+}
+
+/// Waits until `pipe` has a byte or its end. Reads the token `cancel`
+/// before each wait of at most [`WATCH_INTERVAL`]. Gives false if the token
+/// is set.
+///
+/// # Errors
+///
+/// The error of `poll`. A signal in the wait is no error.
+fn readable_before_cancel(pipe: &impl AsFd, cancel: &AtomicBool) -> io::Result<bool> {
+    let interval = Timespec::try_from(WATCH_INTERVAL).map_err(io::Error::other)?;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+        let mut fds = [PollFd::new(pipe, PollFlags::IN)];
+        match poll(&mut fds, Some(&interval)) {
+            Ok(0) | Err(Errno::INTR) => {}
+            Ok(_) => return Ok(true),
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// The stdout of one plugin with the debug copy of `AGEDEBUG=plugin`. Each
+/// read also goes to the copy, as Go `io.TeeReader` does.
+struct DebugReader<R> {
+    inner: R,
+    debug: DebugStream,
+}
+
+impl<R: Read> Read for DebugReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        self.debug.copy(&buf[..read])?;
+        Ok(read)
+    }
+}
+
+/// The watcher thread of one plugin. See the module.
+#[derive(Debug)]
+struct Watcher {
+    /// The drop of the sender stops the thread.
+    stop: mpsc::Sender<()>,
+    thread: thread::JoinHandle<()>,
+}
+
+impl Watcher {
+    /// Starts the watcher of a plugin with the cancel token `cancel`, the
+    /// stdin pipe `stdin` and the teardown `teardown` of the plugin. `None`
+    /// tells that the system cannot start the thread.
+    fn start<W: Send + 'static>(
+        cancel: Arc<AtomicBool>,
+        stdin: Weak<Mutex<Option<W>>>,
+        teardown: Arc<Teardown>,
+    ) -> Option<Watcher> {
+        let (stop, stopped) = mpsc::channel();
+        let thread = thread::Builder::new()
+            .name("envelope-plugin-watch".to_owned())
+            .spawn(move || watch(&cancel, &stopped, &stdin, &teardown))
+            .ok()?;
+        Some(Watcher { stop, thread })
+    }
+
+    /// Stops the thread and waits for it. After the return, the thread
+    /// sends no signal.
+    fn stop(self) {
+        let Watcher { stop, thread } = self;
+        drop(stop);
+        let _ = thread.join();
+    }
+}
+
+/// The body of the watcher of a plugin. It returns when the receiver
+/// `stopped` disconnects, or after it stopped the plugin.
+///
+/// The thread sends a signal only before [`Watcher::stop`] returns, and
+/// [`PluginChild::end`] waits for the child only after that return. Thus
+/// the PID cannot go to another process before a signal of the thread.
+fn watch<W>(
+    cancel: &AtomicBool,
+    stopped: &mpsc::Receiver<()>,
+    stdin: &Weak<Mutex<Option<W>>>,
+    teardown: &Teardown,
+) {
+    while !cancel.load(Ordering::SeqCst) {
+        if stopped.recv_timeout(WATCH_INTERVAL) != Err(RecvTimeoutError::Timeout) {
+            return;
+        }
+    }
+    // The order of Go Close: the stdin first, then SIGINT. A write that
+    // holds the lock waits on a full pipe, and the exit of the plugin ends
+    // it. The next write after the cancel closes the pipe.
+    if let Some(pipe) = stdin.upgrade() {
+        match pipe.try_lock() {
+            Ok(mut pipe) => *pipe = None,
+            Err(TryLockError::Poisoned(poisoned)) => *poisoned.into_inner() = None,
+            Err(TryLockError::WouldBlock) => {}
+        }
+    }
+    let deadline = teardown.interrupt();
+    let left = deadline.saturating_duration_since(Instant::now());
+    if stopped.recv_timeout(left) == Err(RecvTimeoutError::Timeout) {
+        teardown.kill();
+    }
+}
+
+/// The one owner of the end of one plugin process: its SIGINT and the
+/// deadline of its SIGKILL. The watcher and [`PluginChild::end`] share it.
+///
+/// The first call of [`Teardown::interrupt`] sends SIGINT and starts the
+/// deadline. Each later call sends nothing and gives the same deadline.
+/// Thus a plugin gets at most one SIGINT from the transport, and SIGKILL
+/// comes [`KILL_AFTER`] after that SIGINT. Go ignores the error of the
+/// signal, and so does the teardown.
+struct Teardown {
+    /// Sends a signal to the plugin.
+    send: Box<dyn Fn(Signal) + Send + Sync>,
+    /// The time of the SIGINT, or `None` before it.
+    interrupted: Mutex<Option<Instant>>,
+}
+
+impl Teardown {
+    /// The teardown of the plugin `pid`.
+    fn of(pid: Pid) -> Teardown {
+        Teardown::with_sender(Box::new(move |signal| {
+            let _ = kill_process(pid, signal);
+        }))
+    }
+
+    /// The teardown that sends each signal with `send`.
+    fn with_sender(send: Box<dyn Fn(Signal) + Send + Sync>) -> Teardown {
+        Teardown {
+            send,
+            interrupted: Mutex::new(None),
+        }
+    }
+
+    /// Sends SIGINT if no SIGINT went to the plugin before. Gives the
+    /// deadline of SIGKILL: [`KILL_AFTER`] after the first SIGINT.
+    fn interrupt(&self) -> Instant {
+        let mut interrupted = self
+            .interrupted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let at = *interrupted.get_or_insert_with(|| {
+            (self.send)(Signal::INT);
+            Instant::now()
+        });
+        at + KILL_AFTER
+    }
+
+    /// Sends SIGKILL.
+    fn kill(&self) {
+        (self.send)(Signal::KILL);
+    }
+}
+
+impl fmt::Debug for Teardown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Teardown").finish_non_exhaustive()
+    }
 }
 
 /// The child process of one plugin. It ends the plugin one time: on
@@ -299,21 +757,52 @@ fn plugin_stderr() -> Stdio {
 struct PluginChild {
     /// The child. `None` after the wait.
     child: Option<Child>,
+    /// The watcher of the plugin, or `None`.
+    watcher: Option<Watcher>,
+    /// The SIGINT and the deadline of the plugin, shared with the watcher.
+    teardown: Arc<Teardown>,
 }
 
 impl PluginChild {
-    /// Sends SIGINT to the plugin and waits for it. The caller closed the
-    /// stdin and the stdout of the plugin before.
+    /// Sends SIGINT to the plugin if the watcher did not, and waits for it.
+    /// If the plugin does not stop [`KILL_AFTER`] after the SIGINT, the
+    /// function sends SIGKILL and waits again. The caller closed the stdin
+    /// and the stdout of the plugin before.
     ///
     /// The PID cannot go to another process before the wait, because only
-    /// this function waits for the child. Go ignores the error of the
-    /// signal, and so does this function. The exit status is not an error.
+    /// this function waits for the child, and it stops the watcher first.
+    /// The exit status is not an error.
     fn end(&mut self) -> io::Result<()> {
+        if let Some(watcher) = self.watcher.take() {
+            watcher.stop();
+        }
         let Some(mut child) = self.child.take() else {
             return Ok(());
         };
-        let _ = kill_process(Pid::from_child(&child), Signal::INT);
-        child.wait().map(drop)
+        let deadline = self.teardown.interrupt();
+        wait_until(&mut child, deadline)
+    }
+}
+
+/// Waits for `child` until `deadline`. Then it sends SIGKILL, which the
+/// child cannot catch, and waits again.
+///
+/// # Errors
+///
+/// The error of a wait or of the kill.
+fn wait_until(child: &mut Child, deadline: Instant) -> io::Result<()> {
+    let mut pause = Duration::from_millis(1);
+    loop {
+        if child.try_wait()?.is_some() {
+            return Ok(());
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            child.kill()?;
+            return child.wait().map(drop);
+        }
+        thread::sleep(pause.min(deadline - now));
+        pause = (pause + pause).min(WAIT_POLL_MAX);
     }
 }
 
@@ -335,16 +824,17 @@ mod tests {
     //!
     //! A test child is a shell script that the test writes into a new
     //! directory. The script logs what it sees into the file `log` of its own
-    //! directory. A child starts no other process that lives after the child.
-    //! Each test that starts a child also checks that the child is gone after
-    //! the close.
+    //! directory. Only [`CHILD_WITH_A_JOB`] starts a process that lives after
+    //! the child, and its test stops that process by its PID. Each test that
+    //! starts a child also checks that the child is gone after the close.
 
     use std::fs;
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Component, Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard, Once};
+    use std::time::{Duration, Instant};
 
     use envelope_pipeline::plugin::{Connection, PluginClass, PluginError};
     use rustix::process::{Pid, getpgid, getpgrp, test_kill_process};
@@ -427,12 +917,34 @@ mod tests {
 
         /// The PID that the test child logged.
         fn child_pid(&self) -> Pid {
+            self.logged_pid("pid=")
+        }
+
+        /// The PID that the test child logged after `prefix`.
+        fn logged_pid(&self, prefix: &str) -> Pid {
             let line = self
                 .log()
                 .into_iter()
-                .find_map(|line| line.strip_prefix("pid=").map(str::to_owned))
-                .expect("the child logged its PID");
+                .find_map(|line| line.strip_prefix(prefix).map(str::to_owned))
+                .expect("the child logged the PID");
             Pid::from_raw(line.parse().expect("a PID")).expect("a PID that is not 0")
+        }
+
+        /// Waits at most 10 s for a line of the log that starts with
+        /// `prefix`, and gives the first such line.
+        fn wait_for_line(&self, prefix: &str) -> String {
+            let start = Instant::now();
+            loop {
+                if let Some(line) = self.log().into_iter().find(|l| l.starts_with(prefix)) {
+                    return line;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "no {prefix:?} line in {:?}",
+                    self.log()
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
         }
     }
 
@@ -449,18 +961,20 @@ mod tests {
     /// SIGINT, it logs the state of its two pipes:
     ///
     /// - The stdout is closed if a write to it fails.
-    /// - The stdin is closed if a read gives the end of the file in at most
-    ///   2 s. Envelope closes the stdin before SIGINT, so the read ends
-    ///   immediately. If the stdin is still open, no read ends before the
-    ///   wait of Envelope ends. Thus the limit stops a hang.
+    /// - The stdin is closed if the first read after SIGINT gives the end of
+    ///   the file. Envelope closes the stdin before SIGINT, so that read
+    ///   ends immediately. If the stdin is still open, the read waits, and
+    ///   the log gets no `sigint` line before Envelope closes the stdin or
+    ///   sends SIGKILL.
+    ///
+    /// A shell cannot tell if the close came some microseconds before or
+    /// after SIGINT. `test_watcher_closes_the_stdin_before_sigint` records
+    /// the signals of the watcher, and it checks that order.
     ///
     /// The script ignores SIGPIPE, so a write to a closed pipe fails with EPIPE
     /// and does not stop the script. The background `sleep` is the wait. The
-    /// trap stops it. Only if the stdin stays open does a reader of the stdin
-    /// live after the script, until Envelope closes the stdin.
-    ///
-    /// A background command of `sh` reads `/dev/null`, so the reader gets the
-    /// stdin through the descriptor 3.
+    /// trap stops it. The `sleep` holds no handle of the stdout, so a read of
+    /// the stdout to its end does not wait for it.
     const CHILD: &str = r#"#!/bin/sh
     dir="$(dirname "$0")"
     log="$dir/log"
@@ -489,17 +1003,34 @@ mod tests {
         exit 0
     fi
     if /bin/echo probe 2>/dev/null; then stdout=open; else stdout=closed; fi
-    exec 3<&0
-    ( cat >/dev/null; : >"$dir/eof" ) <&3 3<&- &
-    reader=$!
-    exec 3<&-
-    stdin=open
-    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-        if [ -e "$dir/eof" ]; then stdin=closed; break; fi
-        sleep 0.1
-    done
-    if [ "$stdin" = closed ]; then wait "$reader"; fi
+    if read -r more; then stdin="open:$more"; else stdin=closed; fi
     echo "sigint stdin=$stdin stdout=$stdout" >>"$log"
+    "#;
+
+    /// A test child that is a wrapper with no `exec`: a background job of the
+    /// wrapper holds the stdout of the wrapper for at most 10 s. The wrapper
+    /// ignores SIGINT, so only SIGKILL stops it. It logs its PID and the PID
+    /// of the job, and writes `ready`. Then it waits for the job.
+    const CHILD_WITH_A_JOB: &str = r#"#!/bin/sh
+    dir="$(dirname "$0")"
+    trap '' INT
+    sleep 10 &
+    echo "pid=$$" >"$dir/log"
+    echo "job=$!" >>"$dir/log"
+    echo ready
+    wait
+    "#;
+
+    /// A test child that logs a `sigint` line for each SIGINT and does not
+    /// stop on it. It logs its PID and writes `ready`. Then it waits at most
+    /// 30 s. Only SIGKILL stops it before that time.
+    const CHILD_THAT_LOGS_EACH_SIGINT: &str = r#"#!/bin/sh
+    log="$(dirname "$0")/log"
+    trap 'echo sigint >>"$log"' INT
+    echo "pid=$$" >"$log"
+    echo ready
+    i=0
+    while [ "$i" -lt 600 ]; do sleep 0.05; i=$((i + 1)); done
     "#;
 
     /// A test child with no trap of SIGINT. SIGINT stops it, so its exit
@@ -511,11 +1042,72 @@ mod tests {
     exec sleep 30
     "#;
 
+    /// A test child that ignores SIGINT. It logs its PID and writes
+    /// `ready`. Then it waits at most 30 s, with its stdout open. Only
+    /// SIGKILL stops it before that time.
+    const CHILD_THAT_IGNORES_SIGINT: &str = r#"#!/bin/sh
+    trap '' INT
+    echo "pid=$$" >"$(dirname "$0")/log"
+    echo ready
+    exec sleep 30
+    "#;
+
     /// Starts the plugin `name` with the search path `path`.
     fn spawn(path: &Path, name: &str, phase: Phase) -> Result<Connection, PluginError> {
+        spawn_with(
+            &ProcessTransport::with_search_path(path.as_os_str()),
+            name,
+            phase,
+        )
+    }
+
+    /// Starts the plugin `name` with `transport`.
+    fn spawn_with(
+        transport: &ProcessTransport,
+        name: &str,
+        phase: Phase,
+    ) -> Result<Connection, PluginError> {
         handle_sigint_as_main_does();
         let _lock = spawn_lock();
-        ProcessTransport::with_search_path(path.as_os_str()).spawn(name, phase)
+        transport.spawn(name, phase)
+    }
+
+    /// The transport of the plugins in `dir` with the cancel flag `cancel`.
+    fn canceling(dir: &TestDir, cancel: &Arc<AtomicBool>) -> ProcessTransport {
+        ProcessTransport::with_search_path(dir.path().as_os_str()).with_cancel(Arc::clone(cancel))
+    }
+
+    /// Reads the `ready` line of a test child, and no byte after it.
+    fn read_ready(connection: &mut Connection) {
+        let mut line = Vec::new();
+        let mut byte = [0u8; 1];
+        let from_plugin = connection.streams().0;
+        while line.last() != Some(&b'\n') {
+            from_plugin.read_exact(&mut byte).expect("read the child");
+            line.push(byte[0]);
+        }
+        assert_eq!(line, b"ready\n");
+    }
+
+    /// A writer into a shared buffer.
+    #[derive(Clone, Default)]
+    struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
+
+    impl SharedBuffer {
+        fn bytes(&self) -> Vec<u8> {
+            self.0.lock().expect("the lock").clone()
+        }
+    }
+
+    impl io::Write for SharedBuffer {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().expect("the lock").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
 
     /// Reads the `ready` line of the test child, and writes `hello` to it.
@@ -717,7 +1309,14 @@ mod tests {
         let path = dir.path().join("age-plugin-x");
         let error = {
             let _lock = spawn_lock();
-            start_plugin("x", &path, Phase::Recipient, dir.path()).expect_err("no file")
+            start_plugin(
+                "x",
+                &path,
+                Phase::Recipient,
+                dir.path(),
+                &Controls::default(),
+            )
+            .expect_err("no file")
         };
         assert_eq!(error.class(), PluginClass::Protocol);
         assert_eq!(error.name(), "x");
@@ -737,7 +1336,8 @@ mod tests {
         let missing = dir.path().join("missing");
         let error = {
             let _lock = spawn_lock();
-            start_plugin("x", &path, Phase::Recipient, &missing).expect_err("no directory")
+            start_plugin("x", &path, Phase::Recipient, &missing, &Controls::default())
+                .expect_err("no directory")
         };
         assert_eq!(error.class(), PluginClass::Protocol);
         let want = format!(", in the working directory {}", missing.display());
@@ -759,7 +1359,14 @@ mod tests {
         let path = dir.install("x");
         let mut connection = {
             let _lock = spawn_lock();
-            start_plugin("x", &path, Phase::Recipient, &plugin_dir(PathBuf::new())).expect("start")
+            start_plugin(
+                "x",
+                &path,
+                Phase::Recipient,
+                &plugin_dir(PathBuf::new()),
+                &Controls::default(),
+            )
+            .expect("start")
         };
         talk(&mut connection);
         let pid = dir.child_pid();
@@ -841,8 +1448,8 @@ mod tests {
         let pid = dir.child_pid();
         connection.close().expect("close");
         // When SIGINT arrived, the stdin and the stdout of the child were
-        // closed. The child gives up the check of its stdin after 2 s, so a
-        // wrong order fails this assertion and does not hang.
+        // closed. With an open stdin, the child waits in its read, the close
+        // sends SIGKILL after KILL_AFTER, and the log has no sigint line.
         let log = dir.log();
         assert_eq!(
             log.last().map(String::as_str),
@@ -907,6 +1514,393 @@ mod tests {
             started.elapsed()
         );
         assert_gone(pid);
+    }
+
+    // A plugin that ignores SIGINT stops with SIGKILL after KILL_AFTER, so a
+    // close does not wait for it with no limit. The close waits the full
+    // limit first.
+    #[test]
+    fn test_close_kills_a_plugin_that_ignores_sigint_after_the_limit() {
+        let dir = TestDir::new();
+        dir.write("age-plugin-x", CHILD_THAT_IGNORES_SIGINT, 0o755);
+        let mut connection = spawn(dir.path(), "x", Phase::Recipient).expect("spawn");
+        read_ready(&mut connection);
+        let pid = dir.child_pid();
+        let started = Instant::now();
+        connection.close().expect("close");
+        let waited = started.elapsed();
+        assert!(waited >= KILL_AFTER, "{waited:?}");
+        assert!(waited < KILL_AFTER + Duration::from_secs(5), "{waited:?}");
+        assert_gone(pid);
+    }
+
+    // A set token starts no plugin: the check is immediately before the
+    // start.
+    #[test]
+    fn test_spawn_with_a_set_token_starts_no_plugin() {
+        let dir = TestDir::new();
+        dir.install("x");
+        let cancel = Arc::new(AtomicBool::new(true));
+        let error =
+            spawn_with(&canceling(&dir, &cancel), "x", Phase::Identity).expect_err("a set token");
+        assert_eq!(error.class(), PluginClass::Protocol);
+        assert_eq!(
+            error.line(),
+            "x plugin: couldn't start plugin: context canceled"
+        );
+        assert!(!dir.path().join("log").exists(), "the plugin started");
+    }
+
+    /// Reads the stdout of `connection` to its end. Gives the bytes and the
+    /// time of the read.
+    fn read_rest(connection: &mut Connection) -> (Vec<u8>, Duration) {
+        let started = Instant::now();
+        let mut rest = Vec::new();
+        connection
+            .streams()
+            .0
+            .read_to_end(&mut rest)
+            .expect("read to the end");
+        (rest, started.elapsed())
+    }
+
+    // A cancel while the client reads a plugin that does not answer, as at
+    // a touch: the watcher closes the stdin of the plugin, then sends
+    // SIGINT, while the client still holds the stdout. The child waits 5 s
+    // for SIGINT, so with no watcher the log has `no sigint`. After the
+    // cancel, the read of the client gives the end of the stream at once:
+    // the line that the child writes on SIGINT stays unread.
+    #[test]
+    fn test_cancel_closes_the_stdin_then_sends_sigint_to_a_blocked_plugin() {
+        let dir = TestDir::new();
+        dir.install("x");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut connection =
+            spawn_with(&canceling(&dir, &cancel), "x", Phase::Identity).expect("spawn");
+        talk(&mut connection);
+        let pid = dir.child_pid();
+        cancel.store(true, Ordering::SeqCst);
+        let line = dir.wait_for_line("sigint ");
+        assert_eq!(line, "sigint stdin=closed stdout=open");
+        let (rest, _) = read_rest(&mut connection);
+        assert!(rest.is_empty(), "{rest:?}");
+        connection.close().expect("close");
+        assert_gone(pid);
+    }
+
+    // A cancel while the client reads a plugin that ignores SIGINT: the
+    // read ends at the cancel, and the close sends SIGKILL KILL_AFTER after
+    // the SIGINT of the watcher.
+    #[test]
+    fn test_cancel_kills_a_blocked_plugin_that_ignores_sigint() {
+        let dir = TestDir::new();
+        dir.write("age-plugin-x", CHILD_THAT_IGNORES_SIGINT, 0o755);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut connection =
+            spawn_with(&canceling(&dir, &cancel), "x", Phase::Identity).expect("spawn");
+        read_ready(&mut connection);
+        let pid = dir.child_pid();
+        let started = Instant::now();
+        cancel.store(true, Ordering::SeqCst);
+        let (rest, read) = read_rest(&mut connection);
+        assert!(rest.is_empty(), "{rest:?}");
+        assert!(read < Duration::from_secs(1), "{read:?}");
+        connection.close().expect("close");
+        let waited = started.elapsed();
+        assert!(waited >= KILL_AFTER, "{waited:?}");
+        assert!(waited < KILL_AFTER + Duration::from_secs(5), "{waited:?}");
+        assert_gone(pid);
+    }
+
+    // A wrapper with no exec: a job of the wrapper holds the stdout for 10
+    // s, so the end of the stream comes only after 10 s. The read ends at
+    // the cancel, not at the end of the stream. The wrapper ignores SIGINT,
+    // so the close sends SIGKILL KILL_AFTER after the SIGINT, and returns.
+    #[test]
+    fn test_cancel_ends_the_read_while_a_job_of_the_plugin_holds_the_stdout() {
+        let dir = TestDir::new();
+        dir.write("age-plugin-x", CHILD_WITH_A_JOB, 0o755);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut connection =
+            spawn_with(&canceling(&dir, &cancel), "x", Phase::Identity).expect("spawn");
+        read_ready(&mut connection);
+        let pid = dir.child_pid();
+        let job = dir.logged_pid("job=");
+        let started = Instant::now();
+        cancel.store(true, Ordering::SeqCst);
+        let (rest, read) = read_rest(&mut connection);
+        let closed = connection.close();
+        let waited = started.elapsed();
+        // The job is a child of the wrapper, not of the test. The test
+        // stops it before an assertion can fail.
+        let _ = rustix::process::kill_process(job, Signal::KILL);
+        closed.expect("close");
+        assert!(rest.is_empty(), "{rest:?}");
+        assert!(read < Duration::from_secs(1), "{read:?}");
+        assert!(waited >= KILL_AFTER, "{waited:?}");
+        assert!(waited < KILL_AFTER + Duration::from_secs(3), "{waited:?}");
+        assert_gone(pid);
+    }
+
+    // After the SIGINT of the watcher, the close sends no second SIGINT,
+    // and it keeps the deadline of that SIGINT: it sends SIGKILL
+    // KILL_AFTER after it, not KILL_AFTER after the close. The test closes
+    // 1.5 s after the SIGINT. A second deadline would end the close 3.5 s
+    // after the SIGINT.
+    #[test]
+    fn test_cancel_then_close_sends_one_sigint_and_kills_at_its_deadline() {
+        let dir = TestDir::new();
+        dir.write("age-plugin-x", CHILD_THAT_LOGS_EACH_SIGINT, 0o755);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut connection =
+            spawn_with(&canceling(&dir, &cancel), "x", Phase::Identity).expect("spawn");
+        read_ready(&mut connection);
+        let pid = dir.child_pid();
+        let canceled = Instant::now();
+        cancel.store(true, Ordering::SeqCst);
+        dir.wait_for_line("sigint");
+        let seen = Instant::now();
+        thread::sleep(Duration::from_millis(1500));
+        let (rest, _) = read_rest(&mut connection);
+        assert!(rest.is_empty(), "{rest:?}");
+        connection.close().expect("close");
+        let after_sigint = seen.elapsed();
+        let after_cancel = canceled.elapsed();
+        assert_gone(pid);
+        let sigints = dir.log().iter().filter(|l| *l == "sigint").count();
+        assert_eq!(sigints, 1, "{:?}", dir.log());
+        assert!(after_cancel >= KILL_AFTER, "{after_cancel:?}");
+        assert!(
+            after_sigint < KILL_AFTER + Duration::from_millis(900),
+            "{after_sigint:?}"
+        );
+    }
+
+    /// A [`Teardown`] that records each signal, and if the pipe `stdin` was
+    /// closed at the signal.
+    fn recording(stdin: &Arc<Mutex<Option<SharedBuffer>>>) -> (Teardown, SignalLog) {
+        let log = SignalLog::default();
+        let teardown = {
+            let (stdin, log) = (Arc::clone(stdin), log.clone());
+            Teardown::with_sender(Box::new(move |signal| {
+                let closed = stdin.lock().expect("the lock").is_none();
+                log.0.lock().expect("the lock").push((signal, closed));
+            }))
+        };
+        (teardown, log)
+    }
+
+    /// The signals of a [`recording`] teardown, each with the state of the
+    /// stdin: true for a closed stdin.
+    #[derive(Clone, Default)]
+    struct SignalLog(Arc<Mutex<Vec<(Signal, bool)>>>);
+
+    impl SignalLog {
+        fn signals(&self) -> Vec<(Signal, bool)> {
+            self.0.lock().expect("the lock").clone()
+        }
+    }
+
+    // The order of Go Close: the watcher closes the stdin before it sends
+    // SIGINT. The stop of the watcher ends its wait before the deadline, so
+    // it sends no SIGKILL.
+    #[test]
+    fn test_watcher_closes_the_stdin_before_sigint() {
+        let stdin = Arc::new(Mutex::new(Some(SharedBuffer::default())));
+        let (teardown, log) = recording(&stdin);
+        let cancel = AtomicBool::new(true);
+        let (stop, stopped) = mpsc::channel::<()>();
+        drop(stop);
+        watch(&cancel, &stopped, &Arc::downgrade(&stdin), &teardown);
+        assert_eq!(log.signals(), [(Signal::INT, true)]);
+    }
+
+    // A watcher that nobody stops sends SIGKILL at the deadline of its
+    // SIGINT.
+    #[test]
+    fn test_watcher_sends_sigkill_at_the_deadline_of_its_sigint() {
+        let stdin = Arc::new(Mutex::new(Some(SharedBuffer::default())));
+        let (teardown, log) = recording(&stdin);
+        let cancel = AtomicBool::new(true);
+        let (_stop, stopped) = mpsc::channel::<()>();
+        let started = Instant::now();
+        watch(&cancel, &stopped, &Arc::downgrade(&stdin), &teardown);
+        let waited = started.elapsed();
+        assert_eq!(log.signals(), [(Signal::INT, true), (Signal::KILL, true)]);
+        assert!(waited >= KILL_AFTER, "{waited:?}");
+    }
+
+    // Only the first interrupt sends SIGINT. Each later interrupt gives the
+    // deadline of the first one.
+    #[test]
+    fn test_teardown_sends_sigint_one_time_and_keeps_its_deadline() {
+        let stdin = Arc::new(Mutex::new(None));
+        let (teardown, log) = recording(&stdin);
+        let first = teardown.interrupt();
+        thread::sleep(Duration::from_millis(20));
+        let second = teardown.interrupt();
+        assert_eq!(first, second);
+        assert_eq!(log.signals(), [(Signal::INT, true)]);
+    }
+
+    // With a token, a read waits until the pipe has a byte or the token is
+    // set. A byte before the cancel is read. After the cancel, the read
+    // gives the end of the stream, also while the writer holds the pipe
+    // open.
+    #[test]
+    fn test_stdout_read_ends_at_a_cancel_while_the_pipe_stays_open() {
+        let (pipe, mut writer) = io::pipe().expect("a pipe");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut stdout = PluginStdout {
+            pipe,
+            cancel: Some(Arc::clone(&cancel)),
+        };
+        writer.write_all(b"ok\n").expect("write the pipe");
+        let mut buf = [0u8; 8];
+        assert_eq!(stdout.read(&mut buf).expect("a read"), 3);
+        assert_eq!(&buf[..3], b"ok\n");
+        let (done, result) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let mut buf = [0u8; 8];
+            let _ = done.send(stdout.read(&mut buf).map_err(|error| error.kind()));
+        });
+        thread::sleep(Duration::from_millis(100));
+        cancel.store(true, Ordering::SeqCst);
+        let read = result.recv_timeout(Duration::from_secs(5));
+        assert_eq!(read, Ok(Ok(0)));
+        drop(writer);
+        reader.join().expect("the reader");
+    }
+
+    // With no token, a read is the read of the pipe.
+    #[test]
+    fn test_stdout_read_with_no_token_reads_the_pipe() {
+        let (pipe, mut writer) = io::pipe().expect("a pipe");
+        let mut stdout = PluginStdout { pipe, cancel: None };
+        writer.write_all(b"ok\n").expect("write the pipe");
+        drop(writer);
+        let mut rest = Vec::new();
+        stdout.read_to_end(&mut rest).expect("read to the end");
+        assert_eq!(rest, b"ok\n");
+    }
+
+    // Before a cancel, the stdin gives each byte to the pipe and to the
+    // debug copy. After a cancel, it closes the pipe, and it drops each
+    // byte. A failed write after a cancel is also no error.
+    #[test]
+    fn test_stdin_after_a_cancel_sends_nothing_and_closes_the_pipe() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (pipe, copy) = (SharedBuffer::default(), SharedBuffer::default());
+        let slot = Arc::new(Mutex::new(Some(pipe.clone())));
+        let mut stdin = PluginStdin {
+            pipe: Arc::clone(&slot),
+            cancel: Some(Arc::clone(&cancel)),
+            debug: Some(DebugStream::new(Box::new(copy.clone()))),
+        };
+        assert_eq!(stdin.write(b"ok\n").expect("a write"), 3);
+        cancel.store(true, Ordering::SeqCst);
+        assert_eq!(stdin.write(b"fail\n").expect("a dropped write"), 5);
+        stdin.flush().expect("a flush");
+        assert_eq!(pipe.bytes(), b"ok\n");
+        assert_eq!(copy.bytes(), b"ok\n");
+        assert!(slot.lock().expect("the lock").is_none(), "the pipe is open");
+    }
+
+    /// A pipe that sets the cancel flag `cancel` in each write, if it has
+    /// one, and then fails with EPIPE: a plugin that stops in the write.
+    struct BrokenPipe(Option<Arc<AtomicBool>>);
+
+    impl io::Write for BrokenPipe {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            if let Some(cancel) = &self.0 {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            Err(io::Error::from(io::ErrorKind::BrokenPipe))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn test_stdin_error_is_the_error_only_with_no_cancel() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let slot = Arc::new(Mutex::new(Some(BrokenPipe(Some(Arc::clone(&cancel))))));
+        let mut stdin = PluginStdin {
+            pipe: Arc::clone(&slot),
+            cancel: Some(cancel),
+            debug: None,
+        };
+        assert_eq!(stdin.write(b"fail\n").expect("a dropped write"), 5);
+        assert!(slot.lock().expect("the lock").is_none(), "the pipe is open");
+        let mut stdin = PluginStdin {
+            pipe: Arc::new(Mutex::new(Some(BrokenPipe(None)))),
+            cancel: Some(Arc::new(AtomicBool::new(false))),
+            debug: None,
+        };
+        let error = stdin.write(b"ok\n").expect_err("a broken pipe");
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    // AGEDEBUG=plugin: the plugin gets the stderr of Envelope, and the
+    // debug copy gets each byte that the client reads and writes, in
+    // order.
+    #[test]
+    fn test_debug_copies_the_two_streams_and_gives_the_stderr() {
+        let dir = TestDir::new();
+        dir.install("x");
+        let copy = SharedBuffer::default();
+        let transport = ProcessTransport::with_search_path(dir.path().as_os_str())
+            .with_debug(DebugStream::new(Box::new(copy.clone())));
+        let mut connection = spawn_with(&transport, "x", Phase::Recipient).expect("spawn");
+        talk(&mut connection);
+        let pid = dir.child_pid();
+        connection.close().expect("close");
+        assert_gone(pid);
+        assert_eq!(copy.bytes(), b"ready\nhello\n");
+        let log = dir.log();
+        assert!(log.iter().any(|l| l == "stderr=other"), "{log:?}");
+    }
+
+    // with_env gives the child more variables, and keeps the environment of
+    // the process for each other variable.
+    #[test]
+    fn test_with_env_gives_the_child_the_variables() {
+        let dir = TestDir::new();
+        dir.write(
+            "age-plugin-x",
+            "#!/bin/sh\necho \"probe=$ENVELOPE_TEST_PROBE home=${HOME:+set}\" \
+             >\"$(dirname \"$0\")/log\"\n",
+            0o755,
+        );
+        let transport = ProcessTransport::with_search_path(dir.path().as_os_str())
+            .with_env(vec![("ENVELOPE_TEST_PROBE".into(), "on".into())]);
+        let mut connection = spawn_with(&transport, "x", Phase::Recipient).expect("spawn");
+        let mut rest = Vec::new();
+        connection
+            .streams()
+            .0
+            .read_to_end(&mut rest)
+            .expect("read to the end");
+        connection.close().expect("close");
+        let home = if std::env::var_os("HOME").is_some_and(|home| !home.is_empty()) {
+            "set"
+        } else {
+            ""
+        };
+        assert_eq!(dir.log(), [format!("probe=on home={home}")]);
+    }
+
+    // Only the exact value `plugin` turns on the debug copy, as Go
+    // `os.Getenv("AGEDEBUG") == "plugin"`.
+    #[test]
+    fn test_debug_requested_only_for_plugin() {
+        assert!(debug_requested(Some(OsStr::new("plugin"))));
+        for value in ["", "1", "Plugin", "plugin ", " plugin", "plugin,x"] {
+            assert!(!debug_requested(Some(OsStr::new(value))), "{value:?}");
+        }
+        assert!(!debug_requested(None));
     }
 
     /// The variable that tells

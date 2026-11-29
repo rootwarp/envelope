@@ -172,6 +172,42 @@ fn test_split_fryk05_wrap_ok_unwrap_fails() {
     assert!(names(&options.out_dir).is_empty(), "a file was made");
 }
 
+// TestSplitPinFailureRemovesOnlyItsOwnFiles: the pin unwrap fails after the
+// encrypt and before the first shard write. Another process wrote
+// `shard-00`, `manifest.age` and `manifest.age.tmp` into -out in that
+// window. The split made no file yet, so the abort of the failed pin
+// removes none of these files and changes none of them.
+#[test]
+fn test_split_pin_failure_removes_only_its_own_files() {
+    let dir = PluginDir::new();
+    let fake = FakePlugin::default();
+    let bundle = dir.bind(&fake, &[&dir.stub], &[ENVTEST_RECIPIENT]);
+    let options = dir.options(&bundle, b"pin-cleanup", "out");
+    let foreign = ["shard-00", "manifest.age", "manifest.age.tmp"];
+    let out = options.out_dir.clone();
+    let deps = Deps {
+        at_ciphertext: Some(Box::new(move |_| {
+            for name in foreign {
+                fs::write(out.join(name), b"x").expect("write a foreign file");
+            }
+        })),
+        transport: Some(Arc::new(fake.clone())),
+        terminal: Some(crate::tests::kit::tty_source(Some(Arc::default())).0),
+        ..Deps::default()
+    };
+    let error = Session::with_deps(Cancel::default(), deps)
+        .split(&options, &mut Vec::new())
+        .expect_err("the pin does not unwrap");
+    assert!(matches!(error, Error::Pin(_)), "{error:?}");
+    let mut want: Vec<String> = foreign.iter().map(|name| (*name).to_owned()).collect();
+    want.sort();
+    assert_eq!(names(&options.out_dir), want);
+    for name in foreign {
+        let bytes = read_file(options.out_dir.join(name));
+        assert_eq!(bytes, b"x", "{name} changed");
+    }
+}
+
 // TestSplitFRYK05RecipientNeverAddIdentity: bind and split to the recorded
 // set start the plugin in recipient-v1 only. The client sends add-recipient
 // and never add-identity.

@@ -35,6 +35,9 @@ const INVOCATIONS_ENV: &str = "ENVELOPE_FAKEPLUGIN_INVOCATIONS";
 const PROTOCOL_ENV: &str = "ENVELOPE_FAKEPLUGIN_PROTOCOL";
 const PIDS_ENV: &str = "ENVELOPE_FAKEPLUGIN_PIDS";
 
+/// The variable of the file that counts the unwraps of [`Mode::LateTouch`].
+pub const UNWRAPS_ENV: &str = "ENVELOPE_FAKEPLUGIN_UNWRAPS";
+
 /// The mode of a fake recipient or identity: the first byte of its data.
 /// The values are the values of Go `fakeplugin.Mode`, and one more mode,
 /// [`Mode::LongFileKey`].
@@ -51,6 +54,11 @@ pub enum Mode {
     DebugFooter = 9,
     /// A file key of 17 bytes. The Go fake has no such mode.
     LongFileKey = 10,
+    /// The first two unwraps that the file of [`UNWRAPS_ENV`] counts
+    /// unwrap at once. Each later unwrap waits 6 s for the touch. With a
+    /// bundle, the wait is in the unwrap of the payload of a `restore` or a
+    /// `verify`. The Go fake has no such mode.
+    LateTouch = 11,
 }
 
 /// Gives the identity string `AGE-PLUGIN-<NAME>-1…` of a fake identity.
@@ -109,6 +117,14 @@ impl FakePlugins {
     /// The path of the plugin `age-plugin-<name>`.
     pub fn path(&self, name: &str) -> PathBuf {
         self.dir().join(format!("age-plugin-{name}"))
+    }
+
+    /// The environment of [`FakePlugins::env`], and the count file
+    /// `counter` of [`Mode::LateTouch`].
+    pub fn env_with_unwraps(&self, counter: &Path) -> Vec<(&'static str, OsString)> {
+        let mut env = self.env();
+        env.push((UNWRAPS_ENV, counter.as_os_str().to_owned()));
+        env
     }
 
     /// The environment that [`FakePlugins::apply`] sets.

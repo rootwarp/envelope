@@ -65,6 +65,8 @@ use std::time::Duration;
 use envelope_pipeline::{Secret, Terminal, TerminalSource};
 use rustix::termios::{self, InputModes, LocalModes, OptionalActions};
 
+use crate::plugin_process::DebugStream;
+
 /// The path of the controlling terminal.
 const DEV_TTY: &str = "/dev/tty";
 
@@ -119,12 +121,13 @@ impl Arming for NoArming {
 }
 
 /// The signals of a run: the cancel flag, the wakeup of the open prompt and
-/// the [`Arming`].
+/// the [`Arming`]. Also the debug copy of `AGEDEBUG=plugin`, which only
+/// `main.rs` can make, because it names the process streams.
 ///
 /// `main.rs` registers the signal handlers and makes this value. The
-/// default value has a cancel flag that is not set, no wakeup and an
-/// arming that does nothing. A caller with no signal handlers, for example
-/// a test, uses it. The clones share the state.
+/// default value has a cancel flag that is not set, no wakeup, an arming
+/// that does nothing and no debug copy. A caller with no signal handlers,
+/// for example a test, uses it. The clones share the state.
 #[derive(Debug, Clone)]
 pub struct Signals {
     /// The cancel flag of the run.
@@ -133,6 +136,8 @@ pub struct Signals {
     wake: Arc<WakeSlot>,
     /// The control of the default action of the signals.
     arming: Arc<dyn Arming>,
+    /// The debug copy of the plugin protocol, or `None`.
+    plugin_debug: Option<DebugStream>,
 }
 
 impl Default for Signals {
@@ -150,6 +155,7 @@ impl Signals {
             cancel,
             wake: Arc::default(),
             arming: Arc::new(NoArming),
+            plugin_debug: None,
         }
     }
 
@@ -157,6 +163,24 @@ impl Signals {
     #[must_use]
     pub fn with_arming(self, arming: Arc<dyn Arming>) -> Signals {
         Signals { arming, ..self }
+    }
+
+    /// The same signals with the debug copy `debug` of `AGEDEBUG=plugin`.
+    /// The run then writes the warning of `AGEDEBUG=plugin` first on
+    /// stderr, and each plugin of the run writes its protocol to `debug`.
+    /// `main.rs` gives it only if
+    /// [`debug_requested`](crate::plugin_process::debug_requested) is true.
+    #[must_use]
+    pub fn with_plugin_debug(self, debug: DebugStream) -> Signals {
+        Signals {
+            plugin_debug: Some(debug),
+            ..self
+        }
+    }
+
+    /// The debug copy of `AGEDEBUG=plugin`, or `None`.
+    pub(crate) fn plugin_debug(&self) -> Option<&DebugStream> {
+        self.plugin_debug.as_ref()
     }
 
     /// The cancel flag of the run.

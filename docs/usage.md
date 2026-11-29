@@ -527,11 +527,22 @@ trace lines to stderr. The traces carry paths and `k`/`n`, never payload or
 key material. It is a library debug switch, not an Envelope configuration
 source.
 
-If `AGEDEBUG=plugin` is set when the process starts, Envelope prints one
-warning line on stderr before any command runs, then the age plugin client
-tees both protocol directions to stderr. That includes any PIN, base64-encoded
-in an `ok` stanza. It is a debug switch, not an Envelope configuration source,
-and it is **unsafe with a real secret**.
+If `AGEDEBUG=plugin` is set when the process starts, each binary prints this
+line first on stderr, for each command except `-version`:
+
+```text
+AGEDEBUG=plugin is set; this is unsafe with a real secret because it writes the PIN to stderr
+```
+
+Then each plugin gets the stderr of Envelope, and the age plugin client
+copies the protocol in the two directions to stderr. The copy holds each
+PIN, base64-encoded in an `ok` stanza, and each file key. Only the exact
+value `plugin` has this effect. With no value or another value, no warning
+and no byte of the protocol goes to stderr. It is a debug switch, not an
+Envelope configuration source.
+
+> **Warning:** Do not set `AGEDEBUG=plugin` with a real key. Envelope then
+> writes the PIN and the file key to stderr.
 
 ## Hardware identities
 
@@ -606,7 +617,7 @@ later entry.
 
 Envelope starts the plugin in the temporary directory of the system, as age
 does. The plugin stays in the process group of Envelope. Its stderr goes to
-`/dev/null`, except under `AGEDEBUG=plugin` with `envelope-legacy`.
+`/dev/null`, except under `AGEDEBUG=plugin` (see [Exit codes](#exit-codes)).
 
 ## Prompts and touches
 
@@ -617,10 +628,25 @@ before any plugin starts, with `this identity needs a PIN and there is no
 terminal to ask on`, and writes nothing. Ctrl-C in a terminal cancels the run
 and leaves nothing behind — no `.partial`, no `-out`, no partial shard set,
 and no `age-plugin-*` process — because the plugin shares Envelope's process group,
-so the signal reaches it directly. A programmatic SIGTERM or timeout cannot
-interrupt a plugin that is blocked waiting for a card, which is why a run with
-no terminal is refused up front rather than started and killed.
+so the signal reaches it directly. A programmatic timeout cannot interrupt a
+plugin that is blocked waiting for a card, which is why a run with no
+terminal is refused up front rather than started and killed.
 Envelope never falls back to stdin, which may be the payload.
+
+A SIGINT or a SIGTERM that goes to Envelope only, for example from `kill`,
+also cancels the run. The Rust binary then stops the plugin:
+
+1. It stops the read of the plugin output. The read stops also if a second
+   process keeps that output open, for example a wrapper script with no
+   `exec`.
+2. It closes the stdin of the plugin and sends SIGINT to the plugin, as
+   age does when it closes a plugin. The plugin gets this one SIGINT only.
+3. If the plugin does not stop in 2 seconds after that SIGINT, it sends
+   SIGKILL.
+4. The run stops with exit code 1 and leaves nothing behind.
+
+`envelope-legacy` does not stop the plugin. It waits until the plugin
+answers, for example after the touch, and then stops the run.
 
 There is **no touch prompt for any key**, generated or imported. After five
 seconds Envelope prints a wait line (`waiting on age-plugin-<name>…`). Touch
@@ -636,8 +662,8 @@ reads one line from the terminal:
   terminal shows a line break.
 - Backspace deletes the last character.
 - The PIN goes only to the plugin. It is in no output, no error and no log
-  of Envelope. `AGEDEBUG=plugin` with `envelope-legacy` is the exception
-  (see [Exit codes](#exit-codes)).
+  of Envelope. `AGEDEBUG=plugin` is the one exception (see
+  [Exit codes](#exit-codes)).
 - A plugin can also ask for a value that is not a secret. Then echo stays
   on.
 
@@ -655,7 +681,13 @@ Ctrl-C at the PIN prompt cancels the run:
 
 After the restore, a second Ctrl-C stops Envelope immediately. SIGTERM at
 the prompt also turns echo on again. That signal goes to Envelope only, and
-Envelope then stops the plugin.
+Envelope then stops the plugin. After a cancel, the Rust binary sends
+nothing more to the plugin. Thus the error line of a Ctrl-C at the prompt
+of the unwrap of `manifest.age` is the same in each binary:
+
+```text
+age plugin protocol error: age-plugin-<name>: <path of the manifest.age>
+```
 
 ### The wait notice
 

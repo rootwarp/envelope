@@ -43,6 +43,9 @@
 //! as the deferred `Close` of Go does. A read that blocks on the plugin does
 //! not return on a signal. The plugin is in the process group of Envelope,
 //! so a Ctrl-C of the terminal also stops it, and its exit ends the read.
+//! The stdout of the process transport of the crate `envelope` also gives
+//! the end of the stream at a cancel, and the transport stops the plugin.
+//! Thus a signal to Envelope only ends the read in the same way.
 //!
 //! The identity string is a [`Secret`]. Only the `add-identity` stanza
 //! holds it, and the [`StanzaWriter`] clears its buffer. The client reads

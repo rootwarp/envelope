@@ -62,8 +62,9 @@ pub trait Transport {
 /// Ends a plugin after the client closes the two streams of the plugin.
 ///
 /// The process transport of the crate `envelope` sends SIGINT to the plugin
-/// and waits for it. An implementation also ends the plugin when it is
-/// dropped with no call to [`Shutdown::shutdown`].
+/// and waits for it. It sends SIGKILL to a plugin that does not stop in a
+/// short time. An implementation also ends the plugin when it is dropped
+/// with no call to [`Shutdown::shutdown`].
 pub trait Shutdown: Send {
     /// Ends the plugin.
     ///

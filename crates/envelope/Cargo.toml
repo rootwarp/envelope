@@ -29,13 +29,14 @@ fakeplugin = ["dep:envelope-age"]
 envelope-age = { path = "../envelope-age", optional = true }
 envelope-filetxn = { path = "../envelope-filetxn" }
 envelope-pipeline = { path = "../envelope-pipeline" }
-# The feature termios gives the echo-off of a PIN prompt on /dev/tty.
-rustix = { workspace = true, features = ["termios"] }
+# The feature termios gives the echo-off of a PIN prompt on /dev/tty. The
+# feature event gives poll, so a read of a plugin ends at a cancel.
+rustix = { workspace = true, features = ["event", "termios"] }
 signal-hook.workspace = true
 
 [dev-dependencies]
 # The tests open a pseudo-terminal (pty). A release build has no pty code.
-rustix = { workspace = true, features = ["pty", "termios"] }
+rustix = { workspace = true, features = ["event", "pty", "termios"] }
 serde_json.workspace = true
 sha2.workspace = true
 
@@ -83,4 +84,16 @@ required-features = ["fakeplugin"]
 # process, with the process transport and the fake age plugin.
 [[test]]
 name = "plugin_budget"
+required-features = ["fakeplugin"]
+
+# AGEDEBUG=plugin of the binary: the warning and the copy of the plugin
+# protocol, with the fake age plugin.
+[[test]]
+name = "plugin_agedebug"
+required-features = ["fakeplugin"]
+
+# A cancel at a prompt and at a touch wait of a plugin, in this process,
+# with the process transport and the fake age plugin.
+[[test]]
+name = "plugin_cancel"
 required-features = ["fakeplugin"]

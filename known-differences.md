@@ -183,7 +183,9 @@ The reasons:
 
 The Rust binary starts a plugin with the rules of the Go client: an
 absolute `PATH` entry, the temporary directory as the working directory,
-and the stderr of the plugin to `/dev/null`. The texts of a failed start are
+and the stderr of the plugin to `/dev/null`. With `AGEDEBUG=plugin`, each
+binary writes the same warning first on stderr, gives the plugin the stderr
+of the process, and copies the plugin protocol to stderr. The texts of a failed start are
 the Go texts. A first `age-plugin-<name>` in a relative entry of `PATH`
 gives the same text in each binary, and the diagnosis of a plugin identity
 puts it in the protocol class in each binary. Two kinds of input are
@@ -269,17 +271,15 @@ A signal sets the cancel token. The Rust identity set reads the token
 before each identity attempt and gives one error. The Go identity set
 reads it only before an attempt of a plugin identity, and it joins one
 error for each native identity that it tries. The age stream reader of Go
-also gives its own text for an error of the end check. A Ctrl-C at a PIN
-prompt also stops the plugin, and the two clients give different texts for
-the stopped plugin. Thus a signal in four windows gives a different
-stderr. The exit code and the file effect are the same:
+also gives its own text for an error of the end check. Thus a signal in
+three windows gives a different stderr. The exit code and the file effect
+are the same:
 
 | Window of the signal | Go binary | Rust binary |
 |---|---|---|
 | After the shard scan and before the first read of the payload header, for example in the reconstruction of a large set, in `restore` or `verify` | One line for each native identity in `-identity` order: `payload: failed to read header: parsing age header: failed to read intro: context canceled` for the first identity, and `failed to read header: parsing age header: failed to read intro: context canceled` for each other identity. Exit code 1, no report. `restore` removes its `.partial` and does not change `-out` | One line: `payload: context canceled`. Exit code 1, no report. `restore` removes its `.partial` and does not change `-out` |
 | In the decrypt of `manifest.age`, in `restore` or `verify`, also of the second or a later copy of `manifest.age` with many `-in` directories | `context canceled` (from the first shard read), exit code 1, no report, no file changes | One line: `context canceled: <path of the manifest.age of the decrypt>`, exit code 1, no report, no file changes |
 | After the last payload chunk authenticates and before the reader checks for the end of the file, in `restore` or `verify` | `payload: non-EOF error reading after end of encrypted file: context canceled` (`internal/stream/stream.go` of `filippo.io/age` v1.3.1), exit code 1, no report. `restore` removes its `.partial` and does not change `-out` | `payload: context canceled`, exit code 1, no report. `restore` removes its `.partial` and does not change `-out` |
-| A Ctrl-C at the PIN prompt of a plugin identity, in the unwrap of `manifest.age` of `restore` | `age plugin protocol error: age-plugin-<name>: <path of the manifest.age>`, exit code 1, no file changes. Echo is on after the run | the error of the answer `fail` to the stopped plugin, for example `age plugin failed: age-plugin-<name> (<path>): <name> plugin: Broken pipe (os error 32): <path of the manifest.age>`, exit code 1, no file changes. Echo is on after the run |
 
 The Go binary built from this tree gave the lines of the first row for
 `verify -identity other.txt -identity id.txt` and for `verify -identity
@@ -298,22 +298,49 @@ Thus these rows are different also in the file effect:
 | A Ctrl-C in the wrap of a plugin recipient in `split`, for the payload or for `manifest.age` | the wrap error of the plugin, for example `failed to wrap key for recipient #<i>: <name> plugin: failed to read line: EOF`, exit code 1. In the wrap of `manifest.age`, the shards stay in `-out` with no `manifest.age`, so a new split into the same `-out` fails | `context canceled`, exit code 1. The split removes each file that it made and keeps the empty `-out` with mode 0700 (I-15) |
 | A Ctrl-C in the wrap of a plugin recipient in `bind` | the wrap error of the plugin, exit code 1, no file changes | `context canceled`, exit code 1, no file changes |
 
-## AGEDEBUG=plugin
+A Ctrl-C at the PIN prompt or at the touch wait of a plugin identity gives
+the same stderr in each binary, for example
+`age plugin protocol error: age-plugin-<name>: <path of the manifest.age>`
+in the unwrap of `manifest.age`, and
+`payload: age plugin protocol error: age-plugin-<name>` in the unwrap of
+the payload. The terminal stops the plugin, and each client then reads the
+end of the stream of the plugin. The Rust binary sends nothing more to the
+plugin after a cancel, so it never writes to a plugin that stopped. In the
+unwrap of the payload, each `restore` removes its `.partial`. The tests
+`test_ctrl_c_at_the_pin_prompt_restores_echo` of
+`crates/envelope/tests/plugin_pin.rs`, and
+`test_signal_at_a_touch_wait_stops_the_plugin` and
+`test_signal_at_the_touch_of_the_payload_removes_the_partial` of
+`crates/envelope/tests/plugin_confirm.rs` compare the two binaries.
 
-With `AGEDEBUG=plugin`, the Go binary writes this line first on stderr for
-each command except `-version`:
+A SIGINT or a SIGTERM that goes to Envelope only does not reach the plugin.
+The Rust binary then stops the plugin: it closes the stdin of the plugin
+and sends SIGINT, the order of the `Close` of the age client. The Go binary
+does not stop the plugin, because its read of the plugin does not look at
+the cancel. These rows are different. The exit code is 1 in each binary,
+echo is on after the run, and no file changes:
 
-```text
-AGEDEBUG=plugin is set; this is unsafe with a real secret because it writes the PIN to stderr
-```
+| Window of the signal | Go binary | Rust binary |
+|---|---|---|
+| At the PIN prompt of a plugin identity, in the unwrap of `manifest.age` of `restore` | answers `fail`, and the plugin gives its own error: `age plugin failed: age-plugin-<name> (<path>): <name> plugin: client failed to request value: <path of the manifest.age>` | sends nothing to the plugin and stops it: `age plugin protocol error: age-plugin-<name>: <path of the manifest.age>` |
+| At the touch wait of a plugin identity, in the unwrap of `manifest.age` of `restore` | waits until the plugin answers, for example 6 s for the touch of the fake, then `context canceled: <path of the manifest.age>` | stops the plugin at once (the transport reads the token each 50 ms): `age plugin protocol error: age-plugin-<name>: <path of the manifest.age>` |
 
-The Rust binary writes no line, and the variable has no effect
-(architecture section 10). The Go binary also copies the plugin protocol
-and the stderr of the plugin to its stderr. The Rust binary does not, so no
-plugin protocol, no file key and no PIN can go to stderr. The Rust binary
-starts a plugin only to wrap a file key, and that wrap asks for no PIN. The
-exit codes, stdout and the file effects are the same. A later phase of the
-port adds the warning and the copy, and removes this section.
+The Rust binary sends SIGINT to a plugin one time: at a cancel, or at the
+close of the plugin if no cancel came before. It waits for the plugin at
+most 2 seconds after that SIGINT, also at the close after a good exchange.
+Then it sends SIGKILL. The Go client waits with no limit, so a plugin that
+ignores SIGINT can stop a Go run. A plugin that stops on SIGINT, as
+`age-plugin-yubikey` does, sees no difference. A plugin that needs more
+than 2 seconds after SIGINT gets SIGKILL from the Rust binary only.
+
+After a cancel, the Rust binary stops its read of the plugin at once. It
+does not wait for the end of the output of the plugin. A second process
+can keep that output open, for example a wrapper script with no `exec`,
+or a background job of the plugin. The Go client reads until the end of
+the output, so it waits for that second process also after a Ctrl-C. A
+background job of a shell script ignores SIGINT, so a Ctrl-C does not
+stop it. The Rust binary does not stop the second process. It stops only
+the plugin that it started, and the run ends.
 
 ## Age headers with no stanza or with an scrypt stanza
 
@@ -454,6 +481,3 @@ The section of each row gives the reason.
 | `completion/hidden-flag-root` | exit, stdout, stderr | 2, 0 | [Shell completion](#shell-completion) |
 | `completion/hidden-flag-keygen` | exit, stderr | 2, 0 | [Shell completion](#shell-completion) |
 | `hybrid/split-mixed` | files | 1, 1 | [Recipient strings](#recipient-strings) |
-| `env/agedebug-keygen` | stderr | 2, 2 | [AGEDEBUG=plugin](#agedebugplugin) |
-| `env/agedebug-restore` | stderr | 0, 0 | [AGEDEBUG=plugin](#agedebugplugin) |
-| `env/agedebug-recipient` | stderr | 0, 0 | [AGEDEBUG=plugin](#agedebugplugin) |

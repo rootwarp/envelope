@@ -11,10 +11,12 @@
 //! - The binary on a pseudo-terminal (pty) of the test. The binary runs in
 //!   a new session with the pty as its controlling terminal, so its
 //!   `/dev/tty` is the pty. The test reads the prompts at the master end,
-//!   waits until echo is off, and types the PIN or a Ctrl-C. These are the
-//!   exit of the milestone and item 18 of `docs/hardware-checklist.md`
-//!   with the fake: a marker in the payload and the PIN of the fake are in
-//!   no output, no log and no shard.
+//!   waits until echo is off, and types the PIN or a Ctrl-C, or sends a
+//!   signal to the binary only. These are the exit of the milestone, item
+//!   18 of `docs/hardware-checklist.md` with the fake (a marker in the
+//!   payload and the PIN of the fake are in no output, no log and no
+//!   shard), and the ports of the SIGINT tests of
+//!   `cmd/envelope/plugin_signal_test.go`.
 //!
 //! Run these tests with `cargo test -p envelope --features fakeplugin`.
 
@@ -280,10 +282,16 @@ enum Answer {
     CtrlC,
     /// Sends SIGTERM to the binary at the first prompt.
     Sigterm,
+    /// Sends SIGINT to the binary only, not to the process group, at the
+    /// first prompt.
+    Sigint,
     /// Sends SIGTERM to the binary at the first prompt, and then SIGINT.
     /// SIGINT is a different signal, so it does not merge with a SIGTERM
     /// that the binary did not get yet.
     TwoSignals(SecondSignal),
+    /// Types the PIN at each prompt before the prompt of this index, from
+    /// 0. At that prompt, sends this signal to the binary only.
+    SignalAt(usize, rustix::process::Signal),
 }
 
 /// When the SIGINT of [`Answer::TwoSignals`] comes.
@@ -314,6 +322,9 @@ struct TerminalRun {
     prompts: usize,
     /// The output of `stty -a` after the run.
     stty: String,
+    /// Set if `<dir>/out.bin.partial` existed when the test sent the
+    /// signal of [`Answer::SignalAt`].
+    partial_at_signal: bool,
 }
 
 /// Runs `binary` with `args` in `dir` on a new pty, with the fake plugins
@@ -331,12 +342,18 @@ fn on_terminal(
     assert!(echo_on(&probe), "the pty starts with echo off");
     let mut running = new_session::start_on_terminal(binary, args, dir, &plugins.env(), pty.path());
     let mut answered = 0;
+    let mut partial_at_signal = false;
     let start = Instant::now();
     loop {
         let prompts = pty.transcript().matches(PROMPT).count();
         if prompts > answered {
+            let last = match answer {
+                Answer::Pin => usize::MAX,
+                Answer::SignalAt(at, _) => at,
+                _ => 0,
+            };
             assert!(
-                answer == Answer::Pin || answered == 0,
+                answered <= last,
                 "a prompt after the Ctrl-C: {}",
                 pty.transcript()
             );
@@ -344,8 +361,19 @@ fn on_terminal(
             wait_echo(&probe, false);
             match answer {
                 Answer::Pin => pty.type_text(format!("{}\n", pin()).as_bytes()),
+                Answer::SignalAt(at, _) if answered < at => {
+                    pty.type_text(format!("{}\n", pin()).as_bytes());
+                }
+                Answer::SignalAt(_, signal) => {
+                    partial_at_signal = dir.join("out.bin.partial").exists();
+                    let pid = i32::try_from(running.program_pid()).expect("a PID fits in i32");
+                    send(
+                        rustix::process::Pid::from_raw(pid).expect("a positive PID"),
+                        signal,
+                    );
+                }
                 Answer::CtrlC => pty.type_text(&[CTRL_C]),
-                Answer::Sigterm | Answer::TwoSignals(_) => {
+                Answer::Sigterm | Answer::Sigint | Answer::TwoSignals(_) => {
                     use rustix::process::Signal;
                     let pid = i32::try_from(running.program_pid()).expect("a PID fits in i32");
                     let pid = rustix::process::Pid::from_raw(pid).expect("a positive PID");
@@ -364,6 +392,7 @@ fn on_terminal(
                             // The binary can stop before the second signal.
                             let _ = rustix::process::kill_process(pid, Signal::INT);
                         }
+                        Answer::Sigint => send(pid, Signal::INT),
                         _ => send(pid, Signal::TERM),
                     }
                 }
@@ -390,6 +419,7 @@ fn on_terminal(
         prompts: transcript.matches(PROMPT).count(),
         transcript,
         stty: stty.expect("the modes after the run"),
+        partial_at_signal,
     }
 }
 
@@ -632,8 +662,9 @@ fn test_wrong_pin_on_a_terminal_is_the_go_text() {
 // group of the terminal. Each binary restores the terminal modes, so
 // `stty -a` shows echo on, and writes no line break after the prompt. The
 // run fails with exit code 1, and it makes no output file and no
-// `.partial`. No plugin is alive after the run. The diagnosis line of the
-// two binaries is different (known-differences.md).
+// `.partial`. No plugin is alive after the run. The stderr of the two
+// binaries is the same: the client sends nothing to the stopped plugin, and
+// the end of its stream is the protocol error of Go.
 #[test]
 fn test_ctrl_c_at_the_pin_prompt_restores_echo() {
     let plugins = install_fake_plugin();
@@ -648,8 +679,10 @@ fn test_ctrl_c_at_the_pin_prompt_restores_echo() {
         "-out",
         "out.bin",
     ];
+    let mut stderrs = Vec::new();
     for binary in [Path::new(RUST), go_binary()] {
         let run = on_terminal(&plugins, binary, root, &restore, Answer::CtrlC);
+        stderrs.push(run.stderr.clone());
         assert_eq!(run.transcript, PROMPT, "{binary:?}");
         assert!(stty_shows_echo(&run.stty), "{binary:?}: {}", run.stty);
         assert_eq!(run.code, Some(1), "{binary:?}: {}", run.stderr);
@@ -669,14 +702,23 @@ fn test_ctrl_c_at_the_pin_prompt_restores_echo() {
         assert_no_pin(&run.stderr, "the stderr");
         assert_no_plugin_left(&plugins);
     }
+    let (rust, go) = (&stderrs[0], &stderrs[1]);
+    assert!(rust.ends_with(STOPPED_LINE), "{rust}");
+    assert_eq!(rust, go);
 }
 
-// FR-RY-04: SIGTERM at the PIN prompt. The signal goes to the binary only,
-// not to the plugin. The binary restores the terminal modes, answers fail
-// to the plugin, and stops with exit code 1, with no output file. The
-// plugin then stops, and no plugin is alive after the run.
+/// The last stderr line of a restore whose plugin stopped at the prompt of
+/// the unwrap of `manifest.age`.
+const STOPPED_LINE: &str = "age plugin protocol error: age-plugin-envtest: shards/manifest.age\n";
+
+// FR-RY-04: SIGTERM or SIGINT to the binary only, at the PIN prompt. The
+// plugin gets no signal from the terminal. The binary restores the terminal
+// modes, sends nothing more to the plugin and stops it. The run stops with
+// exit code 1 and the protocol error of the stopped plugin, with no output
+// file. No plugin is alive after the run. The Go binary answers `fail`, and
+// the plugin then gives its own error (known-differences.md).
 #[test]
-fn test_sigterm_at_the_pin_prompt_restores_echo() {
+fn test_signal_to_the_binary_at_the_pin_prompt_restores_echo() {
     let plugins = install_fake_plugin();
     let (dir, _) = pin_shard_set(&plugins);
     let root = dir.root();
@@ -689,13 +731,53 @@ fn test_sigterm_at_the_pin_prompt_restores_echo() {
         "-out",
         "out.bin",
     ];
-    let run = on_terminal(&plugins, Path::new(RUST), root, &restore, Answer::Sigterm);
+    for answer in [Answer::Sigterm, Answer::Sigint] {
+        let run = on_terminal(&plugins, Path::new(RUST), root, &restore, answer);
+        assert_eq!(run.transcript, PROMPT, "{answer:?}");
+        assert!(stty_shows_echo(&run.stty), "{answer:?}: {}", run.stty);
+        assert_eq!(run.code, Some(1), "{answer:?}: {}", run.stderr);
+        assert!(
+            run.stderr.ends_with(STOPPED_LINE),
+            "{answer:?}: {}",
+            run.stderr
+        );
+        assert_eq!(run.stdout, "", "{answer:?}");
+        assert!(!root.join("out.bin").exists(), "{answer:?}");
+        assert!(!root.join("out.bin.partial").exists(), "{answer:?}");
+        assert_no_pin(&run.stderr, "the stderr");
+        assert_no_plugin_left(&plugins);
+    }
+}
+
+// Go TestSIGINTPluginPromptSplit: SIGINT to the binary only, at the PIN
+// prompt of the pin unwrap of a split. The split stops with exit code 1,
+// echo is on, `-out` has no shard and no manifest, and no plugin is alive.
+#[test]
+fn test_sigint_at_the_pin_prompt_of_a_split_leaves_no_shard() {
+    let plugins = install_fake_plugin();
+    let (dir, _) = pin_shard_set(&plugins);
+    let root = dir.root();
+    let split = [
+        "split",
+        "-identity",
+        "bundle.txt",
+        "-in",
+        "in.bin",
+        "-out",
+        "again",
+    ];
+    let run = on_terminal(&plugins, Path::new(RUST), root, &split, Answer::Sigint);
     assert_eq!(run.transcript, PROMPT);
     assert!(stty_shows_echo(&run.stty), "{}", run.stty);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert_eq!(run.stdout, "");
-    assert!(!root.join("out.bin").exists());
-    assert!(!root.join("out.bin.partial").exists());
+    let left: Vec<PathBuf> = match fs::read_dir(root.join("again")) {
+        Ok(entries) => entries
+            .map(|entry| entry.expect("an entry").path())
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    assert!(left.is_empty(), "{left:?}");
     assert_no_pin(&run.stderr, "the stderr");
     assert_no_plugin_left(&plugins);
 }
@@ -763,4 +845,76 @@ fn wait_no_plugin_left(plugins: &FakePlugins) {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+}
+
+/// The last stderr line of a run whose plugin stopped at the prompt of the
+/// unwrap of the payload.
+const PAYLOAD_STOPPED_LINE: &str = "payload: age plugin protocol error: age-plugin-envtest\n";
+
+/// The index of the PIN prompt of the unwrap of the payload of a restore
+/// or a verify: after the prompts of the pin and of `manifest.age`.
+const PAYLOAD_PROMPT: usize = 2;
+
+// FR-RY-04 at the PIN prompt of the unwrap of the payload: SIGTERM or
+// SIGINT to the binary only. The restore made its `.partial` before that
+// prompt. The binary restores the terminal modes and stops the plugin. The
+// run stops with exit code 1 and the protocol error of the stopped plugin.
+// The restore removes its `.partial` and makes no `-out`, and no plugin is
+// alive.
+#[test]
+fn test_signal_at_the_pin_prompt_of_the_payload_removes_the_partial() {
+    use rustix::process::Signal;
+    let plugins = install_fake_plugin();
+    let (dir, _) = pin_shard_set(&plugins);
+    let root = dir.root();
+    let restore = [
+        "restore",
+        "-identity",
+        "bundle.txt",
+        "-in",
+        "shards",
+        "-out",
+        "out.bin",
+    ];
+    for signal in [Signal::TERM, Signal::INT] {
+        let answer = Answer::SignalAt(PAYLOAD_PROMPT, signal);
+        let run = on_terminal(&plugins, Path::new(RUST), root, &restore, answer);
+        assert_eq!(run.prompts, PAYLOAD_PROMPT + 1, "{signal:?}");
+        assert!(
+            run.partial_at_signal,
+            "{signal:?}: no .partial at the signal"
+        );
+        assert!(stty_shows_echo(&run.stty), "{signal:?}: {}", run.stty);
+        assert_eq!(run.code, Some(1), "{signal:?}: {}", run.stderr);
+        assert!(
+            run.stderr.ends_with(PAYLOAD_STOPPED_LINE),
+            "{signal:?}: {}",
+            run.stderr
+        );
+        assert_eq!(run.stdout, "", "{signal:?}");
+        assert!(!root.join("out.bin").exists(), "{signal:?}");
+        assert!(!root.join("out.bin.partial").exists(), "{signal:?}");
+        assert_no_pin(&run.stderr, "the stderr");
+        assert_no_plugin_left(&plugins);
+    }
+}
+
+// SIGINT to the binary only at the PIN prompt of the unwrap of the payload
+// of a verify: exit code 1, the protocol error of the stopped plugin and no
+// report. Echo is on, and no plugin is alive.
+#[test]
+fn test_signal_at_the_pin_prompt_of_the_payload_of_a_verify_gives_no_report() {
+    let plugins = install_fake_plugin();
+    let (dir, _) = pin_shard_set(&plugins);
+    let root = dir.root();
+    let verify = ["verify", "-identity", "bundle.txt", "-in", "shards"];
+    let answer = Answer::SignalAt(PAYLOAD_PROMPT, rustix::process::Signal::INT);
+    let run = on_terminal(&plugins, Path::new(RUST), root, &verify, answer);
+    assert_eq!(run.prompts, PAYLOAD_PROMPT + 1);
+    assert!(stty_shows_echo(&run.stty), "{}", run.stty);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(run.stderr.ends_with(PAYLOAD_STOPPED_LINE), "{}", run.stderr);
+    assert_eq!(run.stdout, "");
+    assert_no_pin(&run.stderr, "the stderr");
+    assert_no_plugin_left(&plugins);
 }

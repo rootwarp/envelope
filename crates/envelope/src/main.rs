@@ -9,6 +9,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use envelope::plugin_process::{DebugStream, debug_requested};
 use envelope::{Arming, ProcessStream, Signals};
 use signal_hook::SigId;
 use signal_hook::consts::{SIGINT, SIGPIPE, SIGTERM, SIGXFSZ};
@@ -45,7 +46,12 @@ fn main() {
     arming
         .register()
         .expect("SIGINT and SIGTERM accept a handler");
-    let signals = signals.with_arming(Arc::new(arming));
+    let mut signals = signals.with_arming(Arc::new(arming));
+    // Go AGEDEBUG=plugin: each plugin protocol goes to stderr, also the PIN.
+    // The run writes the warning first. With any other value, nothing.
+    if debug_requested(std::env::var_os("AGEDEBUG").as_deref()) {
+        signals = signals.with_plugin_debug(DebugStream::new(Box::new(std::io::stderr())));
+    }
 
     // The default action of SIGXFSZ stops the process. With a handler, a
     // write above the file size limit gives EFBIG, and the run gives exit
