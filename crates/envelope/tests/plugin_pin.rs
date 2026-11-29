@@ -664,12 +664,14 @@ fn test_wrong_pin_on_a_terminal_is_the_go_text() {
 
 // The exit of the milestone: a Ctrl-C at the PIN prompt. The terminal
 // sends SIGINT to the binary and to the plugin, which are in the process
-// group of the terminal. Each binary restores the terminal modes, so
+// group of the terminal. The binary restores the terminal modes, so
 // `stty -a` shows echo on, and writes no line break after the prompt. The
 // run fails with exit code 1, and it makes no output file and no
-// `.partial`. No plugin is alive after the run. The stderr of the two
-// binaries is the same: the client sends nothing to the stopped plugin, and
-// the end of its stream is the protocol error of Go.
+// `.partial`. No plugin is alive after the run. The client sends nothing to
+// the stopped plugin, and the end of its stream is the protocol error of
+// Go. The test does not run the Go binary: on a Ctrl-C the Go binary can
+// race the stopped plugin and fail with a broken pipe instead. The stderr
+// of Rust is the text that the Go binary gives when it does not race.
 #[test]
 fn test_ctrl_c_at_the_pin_prompt_restores_echo() {
     let plugins = install_fake_plugin();
@@ -684,32 +686,30 @@ fn test_ctrl_c_at_the_pin_prompt_restores_echo() {
         "-out",
         "out.bin",
     ];
-    let mut stderrs = Vec::new();
-    for binary in [Path::new(RUST), go_binary()] {
-        let run = on_terminal(&plugins, binary, root, &restore, Answer::CtrlC);
-        stderrs.push(run.stderr.clone());
-        assert_eq!(run.transcript, PROMPT, "{binary:?}");
-        assert!(stty_shows_echo(&run.stty), "{binary:?}: {}", run.stty);
-        assert_eq!(run.code, Some(1), "{binary:?}: {}", run.stderr);
-        assert_eq!(run.stdout, "", "{binary:?}");
-        let left: Vec<String> = fs::read_dir(root)
-            .expect("read the directory")
-            .map(|entry| {
-                entry
-                    .expect("an entry")
-                    .file_name()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .filter(|name| name.starts_with("out.bin"))
-            .collect();
-        assert!(left.is_empty(), "{binary:?}: {left:?}");
-        assert_no_pin(&run.stderr, "the stderr");
-        assert_no_plugin_left(&plugins);
-    }
-    let (rust, go) = (&stderrs[0], &stderrs[1]);
-    assert!(rust.ends_with(STOPPED_LINE), "{rust}");
-    assert_eq!(rust, go);
+    let run = on_terminal(&plugins, Path::new(RUST), root, &restore, Answer::CtrlC);
+    assert_eq!(run.transcript, PROMPT);
+    assert!(stty_shows_echo(&run.stty), "{}", run.stty);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(run.stdout, "");
+    let left: Vec<String> = fs::read_dir(root)
+        .expect("read the directory")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.starts_with("out.bin"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    assert_no_pin(&run.stderr, "the stderr");
+    let go = format!(
+        "using {}\nthis run needs 3 plugin interactions, each of which may prompt\n{STOPPED_LINE}",
+        plugins.path("envtest").display()
+    );
+    assert_eq!(run.stderr, go);
+    assert_no_plugin_left(&plugins);
 }
 
 /// The last stderr line of a restore whose plugin stopped at the prompt of
