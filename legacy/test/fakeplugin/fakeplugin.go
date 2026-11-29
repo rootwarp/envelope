@@ -214,6 +214,27 @@ func Recipient(name string, m Mode) string {
 	return plugin.EncodeRecipient(name, []byte{byte(m)})
 }
 
+// EncodeIdentity is plugin.EncodeIdentity. D9 lets only this package import
+// filippo.io/age/plugin, so the encode vectors of package test call it here.
+func EncodeIdentity(name string, data []byte) string {
+	return plugin.EncodeIdentity(name, data)
+}
+
+// EncodeRecipient is plugin.EncodeRecipient, for the encode vectors.
+func EncodeRecipient(name string, data []byte) string {
+	return plugin.EncodeRecipient(name, data)
+}
+
+// ParseIdentity is plugin.ParseIdentity, for the encode vectors.
+func ParseIdentity(s string) (string, []byte, error) {
+	return plugin.ParseIdentity(s)
+}
+
+// ParseRecipient is plugin.ParseRecipient, for the encode vectors.
+func ParseRecipient(s string) (string, []byte, error) {
+	return plugin.ParseRecipient(s)
+}
+
 func runGarbage() {
 	for _, a := range os.Args[1:] {
 		if a == "--age-plugin=identity-v1" {

@@ -63,6 +63,7 @@ pub fn decrypt<R: Read>(
         .map_err(|error| match error {
             UnwrapError::NoMatch => DecryptError::NoMatch,
             UnwrapError::Invalid(reason) => DecryptError::InvalidStanza(reason),
+            UnwrapError::Plugin(error) => DecryptError::Plugin(error),
         })?;
     primitives::verify_header_mac(&file_key, &header)?;
 
@@ -82,7 +83,7 @@ mod tests {
     use std::io;
 
     use super::*;
-    use crate::error::{InvalidStanza, PayloadError};
+    use crate::error::{InvalidStanza, PayloadError, PluginClass, PluginError};
     use crate::testkit::{other_stanza, plaintext, seal_file};
 
     const FILE_KEY: [u8; 16] = [0x5a; 16];
@@ -105,7 +106,7 @@ mod tests {
     impl Identity for Fake {
         fn unwrap(&self, stanzas: &[Stanza]) -> Result<FileKey, UnwrapError> {
             self.calls.borrow_mut().push(stanzas.to_vec());
-            self.answer.map(|key| FileKey::new(&key))
+            self.answer.clone().map(|key| FileKey::new(&key))
         }
     }
 
@@ -156,6 +157,17 @@ mod tests {
             decrypt(&file[..], &identity),
             Err(DecryptError::InvalidStanza(InvalidStanza::ShareLength))
         ));
+    }
+
+    #[test]
+    fn test_decrypt_plugin_error_is_the_plugin_error() {
+        let file = seal_file(&FILE_KEY, stanzas(), b"x");
+        let error = PluginError::new(PluginClass::Failed, "envtest", "no card");
+        let identity = Fake::new(Err(UnwrapError::Plugin(error.clone())));
+        match decrypt(&file[..], &identity) {
+            Err(DecryptError::Plugin(got)) => assert_eq!(got, error),
+            other => panic!("want the plugin error, got {other:?}"),
+        }
     }
 
     #[test]

@@ -15,13 +15,15 @@
 //! and including `---`. [`Header::marshal_without_mac`] gives those bytes
 //! from the parsed stanzas, as the Go code does.
 
-use std::io::{ErrorKind, Read};
+use core::fmt;
+use std::io::{self, ErrorKind, Read};
 use std::iter;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
+use zeroize::Zeroizing;
 
-use crate::error::{DecryptError, HeaderError};
+use crate::error::{DecryptError, HeaderError, MalformedStanza};
 
 /// The version line.
 const INTRO: &[u8] = b"age-encryption.org/v1\n";
@@ -36,7 +38,7 @@ const FOOTER_PREFIX: &[u8] = b"---";
 const COLUMNS_PER_LINE: usize = 64;
 
 /// The bytes that a full body line holds.
-const BYTES_PER_LINE: usize = COLUMNS_PER_LINE / 4 * 3;
+pub(crate) const BYTES_PER_LINE: usize = COLUMNS_PER_LINE / 4 * 3;
 
 /// The length of the header MAC.
 pub(crate) const MAC_SIZE: usize = 32;
@@ -55,7 +57,11 @@ const CLOSING_LINE_LIMIT: usize = FOOTER_PREFIX.len() + 1 + 43 + 1;
 ///
 /// A stanza of a type that the identity does not know is kept. The identity
 /// answers [`UnwrapError::NoMatch`](crate::UnwrapError::NoMatch) for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// The `Debug` output shows the type, the number of arguments and the length
+/// of the body only. The body of a plugin `file-key` stanza is the file key,
+/// and the argument of `add-identity` is an identity string (I-17).
+#[derive(Clone, PartialEq, Eq)]
 pub struct Stanza {
     /// The first argument of the stanza line, for example `X25519`.
     pub tag: String,
@@ -65,34 +71,72 @@ pub struct Stanza {
     pub body: Vec<u8>,
 }
 
+impl fmt::Debug for Stanza {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Stanza")
+            .field("tag", &self.tag)
+            .field("args_len", &self.args.len())
+            .field("body_len", &self.body.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Stanza {
     /// Tells if the parser accepts the stanza line: the type and each
     /// argument are not empty and have only the bytes 33 to 126.
     pub(crate) fn has_valid_line(&self) -> bool {
-        iter::once(&self.tag)
-            .chain(&self.args)
-            .all(|token| is_valid_arg(token.as_bytes()))
+        has_valid_line(&self.tag, &self.args)
     }
 
     /// Gives the encoded stanza to `put`, as `Stanza.Marshal` of Go writes it.
     pub(crate) fn marshal(&self, put: &mut impl FnMut(&[u8])) {
-        put(STANZA_PREFIX);
-        for arg in iter::once(&self.tag).chain(&self.args) {
-            put(b" ");
-            put(arg.as_bytes());
-        }
-        put(b"\n");
-        let body = encode(&self.body);
-        for line in body.as_bytes().chunks(COLUMNS_PER_LINE) {
-            put(line);
-            if line.len() == COLUMNS_PER_LINE {
-                put(b"\n");
-            }
-        }
-        // The last line is shorter than 64 columns. It is empty if the
-        // encoded body fills its last line.
-        put(b"\n");
+        marshal(&self.tag, &self.args, &self.body, put);
     }
+}
+
+/// Tells if the parser accepts a stanza line with this type and these
+/// arguments: each one is not empty and has only the bytes 33 to 126.
+pub(crate) fn has_valid_line<A: AsRef<str>>(tag: &str, args: &[A]) -> bool {
+    is_valid_arg(tag.as_bytes()) && args.iter().all(|a| is_valid_arg(a.as_ref().as_bytes()))
+}
+
+/// Gives the encoded stanza of these parts to `put`, as `Stanza.Marshal` of
+/// Go writes it. The base64 of the body is cleared on drop, because the body
+/// of a plugin command can be a secret.
+pub(crate) fn marshal<A: AsRef<str>>(
+    tag: &str,
+    args: &[A],
+    body: &[u8],
+    put: &mut impl FnMut(&[u8]),
+) {
+    put(STANZA_PREFIX);
+    for arg in iter::once(tag).chain(args.iter().map(AsRef::as_ref)) {
+        put(b" ");
+        put(arg.as_bytes());
+    }
+    put(b"\n");
+    let body = Zeroizing::new(encode(body));
+    for line in body.as_bytes().chunks(COLUMNS_PER_LINE) {
+        put(line);
+        if line.len() == COLUMNS_PER_LINE {
+            put(b"\n");
+        }
+    }
+    // The last line is shorter than 64 columns. It is empty if the
+    // encoded body fills its last line.
+    put(b"\n");
+}
+
+/// Gives the length of the encoded stanza of these parts.
+pub(crate) fn marshaled_len<A: AsRef<str>>(tag: &str, args: &[A], body_len: usize) -> usize {
+    let line = STANZA_PREFIX.len()
+        + 1
+        + tag.len()
+        + args.iter().map(|a| 1 + a.as_ref().len()).sum::<usize>()
+        + 1;
+    // Base64 with no padding gives 4 columns for each 3 bytes, rounded up.
+    let columns = (4 * body_len).div_ceil(3);
+    line + columns + columns / COLUMNS_PER_LINE + 1
 }
 
 /// A parsed header.
@@ -117,14 +161,17 @@ impl Header {
     /// [`DecryptError::Read`] for an I/O error of `src`.
     pub(crate) fn parse<R: Read>(src: &mut R) -> Result<(Header, Vec<u8>), DecryptError> {
         let mut lines = LineReader::new(src);
-        match lines.line(INTRO.len())? {
+        match lines.line(INTRO.len()).map_err(DecryptError::Read)? {
             Line::Complete(line) if line == INTRO => {}
             Line::Complete(_) | Line::TooLong => return Err(HeaderError::Intro.into()),
             Line::End => return Err(HeaderError::Empty.into()),
         }
         let mut stanzas = Vec::new();
         let mac = loop {
-            match lines.peek(FOOTER_PREFIX.len())? {
+            match lines
+                .peek(FOOTER_PREFIX.len())
+                .map_err(DecryptError::Read)?
+            {
                 None => return Err(HeaderError::Truncated.into()),
                 Some(start) if start == FOOTER_PREFIX => break closing_line(&mut lines)?,
                 Some(_) => stanzas.push(read_stanza(&mut lines)?),
@@ -170,42 +217,71 @@ pub(crate) fn encode(bytes: &[u8]) -> String {
     STANDARD_NO_PAD.encode(bytes)
 }
 
+/// An error of [`read_stanza`].
+#[derive(Debug)]
+pub(crate) enum ReadFault {
+    /// The source gave an I/O error.
+    Read(io::Error),
+    /// The bytes are not a valid stanza.
+    Malformed(MalformedStanza),
+}
+
+impl From<MalformedStanza> for ReadFault {
+    fn from(reason: MalformedStanza) -> ReadFault {
+        ReadFault::Malformed(reason)
+    }
+}
+
+impl From<ReadFault> for DecryptError {
+    fn from(fault: ReadFault) -> DecryptError {
+        match fault {
+            ReadFault::Read(error) => DecryptError::Read(error),
+            ReadFault::Malformed(reason) => DecryptError::Header(reason.into()),
+        }
+    }
+}
+
 /// Reads one stanza: the stanza line and the body lines.
-fn read_stanza<R: Read>(lines: &mut LineReader<'_, R>) -> Result<Stanza, DecryptError> {
-    let line = match lines.line(usize::MAX)? {
+///
+/// The stanza line has no length limit, as in Go. A body line has at most
+/// 64 columns. Each body line is decoded into a buffer that is cleared on
+/// drop, because the body of a plugin command can be a secret.
+pub(crate) fn read_stanza(lines: &mut impl LineSource) -> Result<Stanza, ReadFault> {
+    let line = match lines.line(usize::MAX).map_err(ReadFault::Read)? {
         Line::Complete(line) => line,
-        Line::End | Line::TooLong => return Err(HeaderError::Truncated.into()),
+        Line::End | Line::TooLong => return Err(MalformedStanza::Truncated.into()),
     };
     if !line.starts_with(STANZA_PREFIX) {
-        return Err(HeaderError::StanzaOpening.into());
+        return Err(MalformedStanza::Opening.into());
     }
     let (prefix, args) = split_args(line);
     if prefix != STANZA_PREFIX || args.is_empty() || !args.iter().all(|a| is_valid_arg(a)) {
-        return Err(HeaderError::Stanza.into());
+        return Err(MalformedStanza::Line.into());
     }
     let mut args = args
         .into_iter()
-        .map(|a| String::from_utf8(a.to_vec()).map_err(|_| HeaderError::Stanza));
-    let tag = args.next().ok_or(HeaderError::Stanza)??;
-    let args = args.collect::<Result<Vec<String>, HeaderError>>()?;
+        .map(|a| String::from_utf8(a.to_vec()).map_err(|_| MalformedStanza::Line));
+    let tag = args.next().ok_or(MalformedStanza::Line)??;
+    let args = args.collect::<Result<Vec<String>, MalformedStanza>>()?;
 
     let mut body = Vec::new();
+    let mut bytes = Zeroizing::new([0u8; BYTES_PER_LINE]);
     loop {
-        let line = match lines.line(BODY_LINE_LIMIT)? {
+        let line = match lines.line(BODY_LINE_LIMIT).map_err(ReadFault::Read)? {
             Line::Complete(line) => strip_line_feed(line),
-            Line::TooLong => return Err(HeaderError::LongLine.into()),
-            Line::End => return Err(HeaderError::Truncated.into()),
+            Line::TooLong => return Err(MalformedStanza::LongLine.into()),
+            Line::End => return Err(MalformedStanza::Truncated.into()),
         };
-        let Some(bytes) = decode(line) else {
+        // A body line has at most 64 columns, thus at most 48 bytes.
+        let Ok(n) = STANDARD_NO_PAD.decode_slice(line, bytes.as_mut_slice()) else {
             if line.starts_with(FOOTER_PREFIX) || line.starts_with(STANZA_PREFIX) {
-                return Err(HeaderError::NoShortLine.into());
+                return Err(MalformedStanza::NoShortLine.into());
             }
-            return Err(HeaderError::BodyLine.into());
+            return Err(MalformedStanza::BodyLine.into());
         };
-        body.extend_from_slice(&bytes);
-        // A body line has at most 64 columns, thus at most 48 bytes. The
-        // body ends with the first line that is shorter.
-        if bytes.len() < BYTES_PER_LINE {
+        body.extend_from_slice(&bytes[..n]);
+        // The body ends with the first line that is shorter.
+        if n < BYTES_PER_LINE {
             return Ok(Stanza { tag, args, body });
         }
     }
@@ -213,7 +289,7 @@ fn read_stanza<R: Read>(lines: &mut LineReader<'_, R>) -> Result<Stanza, Decrypt
 
 /// Reads the MAC line.
 fn closing_line<R: Read>(lines: &mut LineReader<'_, R>) -> Result<[u8; MAC_SIZE], DecryptError> {
-    let line = match lines.line(CLOSING_LINE_LIMIT)? {
+    let line = match lines.line(CLOSING_LINE_LIMIT).map_err(DecryptError::Read)? {
         Line::Complete(line) => line,
         Line::TooLong => return Err(HeaderError::ClosingLine.into()),
         Line::End => return Err(HeaderError::Truncated.into()),
@@ -248,8 +324,19 @@ fn is_valid_arg(arg: &[u8]) -> bool {
     !arg.is_empty() && arg.iter().all(|b| (33..=126).contains(b))
 }
 
-/// A line of the header.
-enum Line<'a> {
+/// A source of lines for the stanza grammar.
+pub(crate) trait LineSource {
+    /// Gives the next line with its line feed. A line of more than `limit`
+    /// bytes gives [`Line::TooLong`].
+    ///
+    /// # Errors
+    ///
+    /// Gives the I/O error of the source.
+    fn line(&mut self, limit: usize) -> io::Result<Line<'_>>;
+}
+
+/// A line of the header or of the plugin channel.
+pub(crate) enum Line<'a> {
     /// The line with its line feed.
     Complete(&'a [u8]),
     /// The source ends before the next line feed.
@@ -284,7 +371,7 @@ impl<'a, R: Read> LineReader<'a, R> {
     }
 
     /// Reads one more block. Gives false at the end of the source.
-    fn fill(&mut self) -> Result<bool, DecryptError> {
+    fn fill(&mut self) -> io::Result<bool> {
         if self.eof {
             return Ok(false);
         }
@@ -300,15 +387,33 @@ impl<'a, R: Read> LineReader<'a, R> {
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
                 Err(error) => {
                     self.buf.truncate(start);
-                    return Err(DecryptError::Read(error));
+                    return Err(error);
                 }
             }
         }
     }
 
-    /// Gives the next line with its line feed. A line of more than `limit`
-    /// bytes gives [`Line::TooLong`].
-    fn line(&mut self, limit: usize) -> Result<Line<'_>, DecryptError> {
+    /// Gives the next `n` bytes and does not consume them. Gives `None` if
+    /// the source ends before them.
+    fn peek(&mut self, n: usize) -> io::Result<Option<&[u8]>> {
+        self.compact();
+        while self.buf.len() < n {
+            if !self.fill()? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(&self.buf[..n]))
+    }
+
+    /// Gives the bytes after the last line.
+    fn into_rest(mut self) -> Vec<u8> {
+        self.compact();
+        self.buf
+    }
+}
+
+impl<R: Read> LineSource for LineReader<'_, R> {
+    fn line(&mut self, limit: usize) -> io::Result<Line<'_>> {
         self.compact();
         let mut searched = 0;
         loop {
@@ -325,24 +430,6 @@ impl<'a, R: Read> LineReader<'a, R> {
                 return Ok(Line::End);
             }
         }
-    }
-
-    /// Gives the next `n` bytes and does not consume them. Gives `None` if
-    /// the source ends before them.
-    fn peek(&mut self, n: usize) -> Result<Option<&[u8]>, DecryptError> {
-        self.compact();
-        while self.buf.len() < n {
-            if !self.fill()? {
-                return Ok(None);
-            }
-        }
-        Ok(Some(&self.buf[..n]))
-    }
-
-    /// Gives the bytes after the last line.
-    fn into_rest(mut self) -> Vec<u8> {
-        self.compact();
-        self.buf
     }
 }
 

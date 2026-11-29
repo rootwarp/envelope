@@ -53,6 +53,14 @@ const _: fn(&FileKey) = |key| {
 /// fn needs_clone<T: Clone>() {}
 /// needs_clone::<envelope_age::FileKey>();
 /// ```
+///
+/// The bytes are not public. Only the code of this crate reads them: the
+/// wraps of the recipients, the MAC and payload keys, and the plugin module.
+///
+/// ```compile_fail
+/// let key = envelope_age::FileKey::new(&[0; 16]);
+/// let _ = key.as_bytes();
+/// ```
 pub struct FileKey(Zeroizing<[u8; FILE_KEY_SIZE]>);
 
 impl FileKey {

@@ -139,7 +139,9 @@ impl fmt::Display for Canceled {
 impl std::error::Error for Canceled {}
 
 /// Maps an error of [`envelope_age::decrypt`] to a sentinel. The text of the
-/// age error is not kept.
+/// age error is not kept. A plugin error is a malformed file here, as in Go
+/// `crypt.Open`: the caller of a plugin identity keeps its own record of the
+/// plugin error.
 fn map_decrypt_error(error: DecryptError) -> Error {
     match error {
         DecryptError::NoMatch => Error::WrongIdentity,
@@ -147,7 +149,8 @@ fn map_decrypt_error(error: DecryptError) -> Error {
         DecryptError::Header(_)
         | DecryptError::InvalidStanza(_)
         | DecryptError::Mac
-        | DecryptError::Read(_) => Error::MalformedAge,
+        | DecryptError::Read(_)
+        | DecryptError::Plugin(_) => Error::MalformedAge,
     }
 }
 

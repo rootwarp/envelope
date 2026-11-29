@@ -72,6 +72,7 @@ files and bundles with hybrid lines are committed as written.
 | `age/` | Age files from `filippo.io/age` v1.3.1, and their keys |
 | `age/x25519-known/` | A known answer of `filippo.io/age` v1.3.1 with a fixed file key, ephemeral scalar and nonce. `TestGenerateAgeKnownAnswer` in `test/fixturegen_known_test.go` made it after the baseline. Its README gives the commands |
 | `malformed/` | Inputs that the Go binary refuses, with the exit code and the stderr |
+| `plugin-encode/` | The plugin key strings of `filippo.io/age/plugin` v1.3.1: the name check, the encoders and the parsers. `TestGeneratePluginEncodeVectors` in `test/fixturegen_plugin_test.go` made it after the baseline. Its README gives the commands |
 | `vectors/` | Public age and HPKE test vectors, with their licences (OQ-4) |
 
 Each shard set has `payload.sha256`: `<sha256 hex>  <length>` of the payload. No payload is
@@ -87,6 +88,8 @@ the Go binary from `legacy/` and do these checks:
 - `routes_test.go` restores `v2-native` with each identity alone, and restores
   `v2-plugin-and-native` through the fake plugin under script(1).
 - `vectors_test.go` checks the vectors against their upstream digests and the OQ-4 lists.
+- `fixturegen_plugin_test.go` makes the plugin encode vectors again with the library, and compares
+  them with `plugin-encode/vectors.json`.
 
 ```
 cd legacy

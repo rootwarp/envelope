@@ -13,7 +13,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use envelope_age::{
-    DecryptError, FileKey, HeaderError, InvalidStanza, PayloadError, Stanza, UnwrapError, x25519,
+    DecryptError, FileKey, HeaderError, InvalidStanza, PayloadError, PluginClass, PluginError,
+    Stanza, UnwrapError, x25519,
 };
 use sha2::{Digest, Sha256};
 
@@ -102,7 +103,7 @@ impl Counting {
 impl Identity for Counting {
     fn unwrap(&self, _: &[Stanza]) -> Result<FileKey, UnwrapError> {
         self.calls.set(self.calls.get() + 1);
-        self.answer.map(|bytes| FileKey::new(&bytes))
+        self.answer.clone().map(|bytes| FileKey::new(&bytes))
     }
 }
 
@@ -495,6 +496,11 @@ fn decrypt_errors() -> Vec<DecryptError> {
     errors.push(DecryptError::NoMatch);
     errors.push(DecryptError::Read(io::Error::other("disk")));
     errors.push(DecryptError::Read(Canceled.into_io()));
+    errors.push(DecryptError::Plugin(PluginError::new(
+        PluginClass::Failed,
+        "envtest",
+        "the plugin text",
+    )));
     errors
 }
 

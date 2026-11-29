@@ -1,8 +1,11 @@
-//! The errors of the key strings, of key generation and of decryption.
+//! The errors of the key strings, of key generation, of decryption and of
+//! the plugin channel.
 //!
-//! No error holds a part of the input: not a key string, not a header line
-//! and not a byte of the payload (I-17). The Go texts quote the input. These
-//! texts omit the quotes.
+//! No error holds a part of the input: not a key string, not a header line,
+//! not a line of the plugin channel and not a byte of the payload (I-17). The
+//! Go texts quote the input. These texts omit the quotes. A [`PluginError`]
+//! holds the plugin name and one line of the text of the plugin, as Go shows
+//! them.
 
 use core::fmt;
 use std::io;
@@ -116,6 +119,8 @@ pub enum DecryptError {
     Mac,
     /// The source gave an I/O error before the payload started.
     Read(io::Error),
+    /// The plugin of a plugin identity failed.
+    Plugin(PluginError),
 }
 
 impl DecryptError {
@@ -138,6 +143,7 @@ impl fmt::Display for DecryptError {
             DecryptError::InvalidStanza(reason) => reason.fmt(f),
             DecryptError::Mac => f.write_str("bad header MAC"),
             DecryptError::Read(error) => write!(f, "failed to read header: {error}"),
+            DecryptError::Plugin(error) => error.fmt(f),
         }
     }
 }
@@ -228,13 +234,237 @@ impl fmt::Display for HeaderError {
 
 impl std::error::Error for HeaderError {}
 
-/// An error of [`Identity::unwrap`](crate::Identity::unwrap).
+/// The reason that the stanza grammar refused a stanza of a header or of the
+/// plugin channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MalformedStanza {
+    /// The source ends inside a stanza.
+    Truncated,
+    /// A stanza line does not start with `->`.
+    Opening,
+    /// A stanza line has no type, an empty argument, or a byte outside the
+    /// range 33 to 126.
+    Line,
+    /// A body line is not canonical base64 with no padding.
+    BodyLine,
+    /// The body has no short last line before the next stanza or the MAC.
+    NoShortLine,
+    /// A body line has more than 64 columns.
+    LongLine,
+}
+
+impl From<MalformedStanza> for HeaderError {
+    fn from(reason: MalformedStanza) -> HeaderError {
+        match reason {
+            MalformedStanza::Truncated => HeaderError::Truncated,
+            MalformedStanza::Opening => HeaderError::StanzaOpening,
+            MalformedStanza::Line => HeaderError::Stanza,
+            MalformedStanza::BodyLine => HeaderError::BodyLine,
+            MalformedStanza::NoShortLine => HeaderError::NoShortLine,
+            MalformedStanza::LongLine => HeaderError::LongLine,
+        }
+    }
+}
+
+/// An error of the plugin channel: a
+/// [`StanzaReader`](crate::plugin::StanzaReader) or a
+/// [`StanzaWriter`](crate::plugin::StanzaWriter).
+///
+/// The texts of a malformed stanza are the texts of `format.StanzaReader`
+/// of `filippo.io/age` v1.3.1 with no quoted line. The errors hold no byte
+/// of the stream.
+#[derive(Debug)]
+pub enum ChannelError {
+    /// The peer sent bytes that are not a valid stanza.
+    Malformed(MalformedStanza),
+    /// The stream ends before the first byte of a stanza.
+    End,
+    /// An earlier read failed, so the reader does not read again. The stream
+    /// can stop inside a stanza after a failure.
+    Broken,
+    /// A stanza to write has a type or an argument that is empty or has a
+    /// byte outside the range 33 to 126. The writer wrote no byte of it.
+    InvalidStanza,
+    /// The stream gave an I/O error on a read.
+    Read(io::Error),
+    /// The stream gave an I/O error on a write or a flush.
+    Write(io::Error),
+}
+
+impl fmt::Display for ChannelError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            ChannelError::Malformed(MalformedStanza::Truncated) => {
+                "failed to read line: unexpected EOF"
+            }
+            ChannelError::Malformed(MalformedStanza::Opening) => "malformed stanza opening line",
+            ChannelError::Malformed(MalformedStanza::Line) => "malformed stanza",
+            ChannelError::Malformed(MalformedStanza::BodyLine) => {
+                "parsing age header: malformed body line"
+            }
+            ChannelError::Malformed(MalformedStanza::NoShortLine) => {
+                "malformed body line: stanza ended without a short line"
+            }
+            ChannelError::Malformed(MalformedStanza::LongLine) => {
+                "parsing age header: malformed body line: too long"
+            }
+            ChannelError::End => "failed to read line: EOF",
+            ChannelError::Broken => "failed to read line: an earlier read failed",
+            ChannelError::InvalidStanza => {
+                "malformed stanza: a type or an argument is empty or has a byte outside 33 to 126"
+            }
+            ChannelError::Read(error) => return write!(f, "failed to read line: {error}"),
+            ChannelError::Write(error) => return error.fmt(f),
+        };
+        f.write_str(text)
+    }
+}
+
+impl std::error::Error for ChannelError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ChannelError::Read(error) | ChannelError::Write(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// The longest line of a [`PluginError`], in bytes. Go `oneLineMax`.
+const ONE_LINE_MAX: usize = 240;
+
+/// The class of a [`PluginError`]. The classes are the failure classes of
+/// `diagnose.go` of the Go code of Envelope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginClass {
+    /// The plugin binary is not on `PATH`.
+    NotFound,
+    /// The plugin did not follow the protocol: it exited, closed the stream,
+    /// or sent a stanza that is not valid.
+    Protocol,
+    /// The plugin sent an `error` stanza, or the client refused its answer.
+    Failed,
+}
+
+/// An error of a plugin, or of the client that talks to it.
+///
+/// The line is the Go text of the error, `<name> plugin: <text>`, cut as
+/// `oneLine` of the Go code of Envelope cuts it:
+///
+/// - The line stops at the first carriage return or line feed.
+/// - The white space at the start and at the end is removed.
+/// - The line keeps at most 240 bytes. Go can cut inside a character. This
+///   type keeps only the full characters before the cut.
+///
+/// The caller gives a text that holds no identity line, PIN or file key
+/// (I-17). The text of an `error` stanza comes from the plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginError {
+    class: PluginClass,
+    name: String,
+    line: String,
+}
+
+impl PluginError {
+    /// Makes the error of the plugin `name` with the class and the text.
+    pub fn new(class: PluginClass, name: &str, text: &str) -> PluginError {
+        PluginError {
+            class,
+            name: name.to_owned(),
+            line: one_line(&format!("{name} plugin: {text}")).to_owned(),
+        }
+    }
+
+    /// Gives the class of the error.
+    pub fn class(&self) -> PluginClass {
+        self.class
+    }
+
+    /// Gives the plugin name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Gives the line of the error. It has at most 240 bytes.
+    pub fn line(&self) -> &str {
+        &self.line
+    }
+}
+
+impl fmt::Display for PluginError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.line)
+    }
+}
+
+impl std::error::Error for PluginError {}
+
+/// Gives the first line of `s`, trimmed, with at most [`ONE_LINE_MAX`]
+/// bytes, as `oneLine` of the Go code of Envelope does. Go `TrimSpace` and
+/// [`str::trim`] remove the same Unicode white space.
+fn one_line(s: &str) -> &str {
+    let first = s.split(['\r', '\n']).next().unwrap_or_default().trim();
+    let mut end = first.len().min(ONE_LINE_MAX);
+    while !first.is_char_boundary(end) {
+        end -= 1;
+    }
+    &first[..end]
+}
+
+/// The reason that a parser refused a plugin identity or a plugin recipient
+/// string.
+///
+/// The text is the Go text of `filippo.io/age/plugin` v1.3.1 with no part of
+/// the input. Go quotes the plugin name, and it adds `: <nil>` to the text
+/// of a string that is not a plugin string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginKeyError {
+    /// The identity string is not valid bech32.
+    IdentityEncoding(Malformed),
+    /// The human-readable part is not `AGE-PLUGIN-<name>-`.
+    NotIdentity,
+    /// The recipient string is not valid bech32.
+    RecipientEncoding(Malformed),
+    /// The human-readable part does not start with `age1`.
+    NotRecipient,
+    /// The plugin name is empty or has a character outside the letters, the
+    /// digits and `+-._`.
+    Name,
+}
+
+impl fmt::Display for PluginKeyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The bech32 decoder gives Malformed::Type only for a human-readable
+        // part that the crate refuses: one of more than 83 characters.
+        let encoding = |reason: Malformed| {
+            reason
+                .bech32_text()
+                .unwrap_or("human-readable part of more than 83 characters")
+        };
+        match *self {
+            PluginKeyError::IdentityEncoding(reason) => {
+                write!(f, "invalid identity encoding: {}", encoding(reason))
+            }
+            PluginKeyError::NotIdentity => f.write_str("not a plugin identity"),
+            PluginKeyError::RecipientEncoding(reason) => {
+                write!(f, "invalid recipient encoding: {}", encoding(reason))
+            }
+            PluginKeyError::NotRecipient => f.write_str("not a plugin recipient"),
+            PluginKeyError::Name => f.write_str("invalid plugin name"),
+        }
+    }
+}
+
+impl std::error::Error for PluginKeyError {}
+
+/// An error of [`Identity::unwrap`](crate::Identity::unwrap).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnwrapError {
     /// The identity matches no stanza. The caller can try the next identity.
     NoMatch,
     /// A stanza of the type of the identity is not valid. The caller stops.
     Invalid(InvalidStanza),
+    /// The plugin of a plugin identity failed. The caller stops.
+    Plugin(PluginError),
 }
 
 impl fmt::Display for UnwrapError {
@@ -242,6 +472,7 @@ impl fmt::Display for UnwrapError {
         match self {
             UnwrapError::NoMatch => f.write_str("incorrect identity for recipient block"),
             UnwrapError::Invalid(reason) => reason.fmt(f),
+            UnwrapError::Plugin(error) => error.fmt(f),
         }
     }
 }
@@ -344,6 +575,8 @@ pub enum EncryptError {
     HybridLowOrderPoint,
     /// The random source of the system failed.
     Random(getrandom::Error),
+    /// The plugin of a plugin recipient did not wrap the file key.
+    Plugin(PluginError),
 }
 
 /// The label of a post-quantum recipient.
@@ -386,6 +619,7 @@ impl fmt::Display for EncryptError {
                  low order point",
             ),
             EncryptError::Random(error) => write!(f, "internal error: {error}"),
+            EncryptError::Plugin(error) => error.fmt(f),
         }
     }
 }
@@ -744,6 +978,182 @@ mod tests {
             Some("crypto/ecdh: bad X25519 remote ECDH input: low order point")
         );
         assert!(EncryptError::NoRecipients.source().is_none());
+    }
+
+    #[test]
+    fn test_plugin_error_keeps_class_name_and_the_go_prefix() {
+        let error = PluginError::new(PluginClass::Failed, "envtest", "wrong PIN");
+        assert_eq!(error.class(), PluginClass::Failed);
+        assert_eq!(error.name(), "envtest");
+        assert_eq!(error.line(), "envtest plugin: wrong PIN");
+        assert_eq!(error.to_string(), "envtest plugin: wrong PIN");
+        for class in [PluginClass::NotFound, PluginClass::Protocol] {
+            assert_eq!(PluginError::new(class, "a", "b").class(), class);
+        }
+    }
+
+    #[test]
+    fn test_plugin_error_line_is_the_first_line_trimmed() {
+        let cases = [
+            ("one\ntwo", "x plugin: one"),
+            ("one\r\ntwo", "x plugin: one"),
+            ("one\rtwo", "x plugin: one"),
+            ("one  \t\nrest", "x plugin: one"),
+            ("one\u{a0}\u{2003}", "x plugin: one"),
+            ("  inner  space ", "x plugin:   inner  space"),
+            ("", "x plugin:"),
+            ("\nsecond", "x plugin:"),
+        ];
+        for (text, want) in cases {
+            let error = PluginError::new(PluginClass::Failed, "x", text);
+            assert_eq!(error.line(), want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn test_plugin_error_line_has_at_most_240_bytes() {
+        // The Go limit, as a literal: the test does not read the constant.
+        const MAX: usize = 240;
+        let prefix = "x plugin: ";
+        let fits = "a".repeat(MAX - prefix.len());
+        let error = PluginError::new(PluginClass::Failed, "x", &fits);
+        assert_eq!(error.line().len(), MAX);
+        let long = format!("{fits}bcd");
+        let error = PluginError::new(PluginClass::Failed, "x", &long);
+        assert_eq!(error.line(), format!("{prefix}{fits}"));
+        // A cut inside a character keeps only the full characters before it.
+        let wide = format!("{}\u{e9}", "a".repeat(MAX - prefix.len() - 1));
+        let error = PluginError::new(PluginClass::Failed, "x", &wide);
+        assert_eq!(error.line().len(), MAX - 1);
+        assert!(error.line().ends_with('a'));
+        // The cut comes after the trim, as in Go: a space at the cut stays.
+        let spaced = format!("{} b", "a".repeat(MAX - prefix.len() - 1));
+        let error = PluginError::new(PluginClass::Failed, "x", &spaced);
+        assert_eq!(error.line().len(), MAX);
+        assert!(error.line().ends_with(' '));
+    }
+
+    #[test]
+    fn test_plugin_variants_give_the_plugin_line() {
+        let error = PluginError::new(PluginClass::Protocol, "envtest", "malformed stanza");
+        let want = "envtest plugin: malformed stanza";
+        assert_eq!(UnwrapError::Plugin(error.clone()).to_string(), want);
+        assert_eq!(EncryptError::Plugin(error.clone()).to_string(), want);
+        assert_eq!(DecryptError::Plugin(error.clone()).to_string(), want);
+        assert!(!DecryptError::Plugin(error.clone()).is_no_match());
+        let wrapped = EncryptError::Wrap {
+            index: 1,
+            reason: Box::new(EncryptError::Plugin(error)),
+        };
+        assert_eq!(
+            wrapped.to_string(),
+            format!("failed to wrap key for recipient #1: {want}")
+        );
+    }
+
+    #[test]
+    fn test_malformed_stanza_maps_to_the_header_reason() {
+        let cases = [
+            (MalformedStanza::Truncated, HeaderError::Truncated),
+            (MalformedStanza::Opening, HeaderError::StanzaOpening),
+            (MalformedStanza::Line, HeaderError::Stanza),
+            (MalformedStanza::BodyLine, HeaderError::BodyLine),
+            (MalformedStanza::NoShortLine, HeaderError::NoShortLine),
+            (MalformedStanza::LongLine, HeaderError::LongLine),
+        ];
+        for (reason, want) in cases {
+            assert_eq!(HeaderError::from(reason), want, "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn test_channel_error_display_gives_go_text() {
+        let cases = [
+            (
+                ChannelError::Malformed(MalformedStanza::Opening),
+                "malformed stanza opening line",
+            ),
+            (
+                ChannelError::Malformed(MalformedStanza::Line),
+                "malformed stanza",
+            ),
+            (
+                ChannelError::Malformed(MalformedStanza::BodyLine),
+                "parsing age header: malformed body line",
+            ),
+            (
+                ChannelError::Malformed(MalformedStanza::NoShortLine),
+                "malformed body line: stanza ended without a short line",
+            ),
+            (
+                ChannelError::Malformed(MalformedStanza::LongLine),
+                "parsing age header: malformed body line: too long",
+            ),
+            (
+                ChannelError::Malformed(MalformedStanza::Truncated),
+                "failed to read line: unexpected EOF",
+            ),
+            (ChannelError::End, "failed to read line: EOF"),
+            (
+                ChannelError::Broken,
+                "failed to read line: an earlier read failed",
+            ),
+            (
+                ChannelError::InvalidStanza,
+                "malformed stanza: a type or an argument is empty or has a byte outside 33 to 126",
+            ),
+            (
+                ChannelError::Read(io::Error::other("pipe")),
+                "failed to read line: pipe",
+            ),
+            (ChannelError::Write(io::Error::other("pipe")), "pipe"),
+        ];
+        for (error, want) in cases {
+            assert_eq!(error.to_string(), want, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn test_channel_error_source_is_the_io_error() {
+        use std::error::Error as _;
+        for error in [
+            ChannelError::Read(io::Error::other("pipe")),
+            ChannelError::Write(io::Error::other("pipe")),
+        ] {
+            assert_eq!(
+                error.source().map(ToString::to_string).as_deref(),
+                Some("pipe")
+            );
+        }
+        assert!(ChannelError::End.source().is_none());
+    }
+
+    #[test]
+    fn test_plugin_key_error_display_gives_go_text() {
+        let cases = [
+            (
+                PluginKeyError::IdentityEncoding(Malformed::Checksum),
+                "invalid identity encoding: invalid checksum",
+            ),
+            (
+                PluginKeyError::IdentityEncoding(Malformed::Type),
+                "invalid identity encoding: human-readable part of more than 83 characters",
+            ),
+            (PluginKeyError::NotIdentity, "not a plugin identity"),
+            (
+                PluginKeyError::RecipientEncoding(Malformed::MixedCase),
+                "invalid recipient encoding: mixed case",
+            ),
+            (
+                PluginKeyError::RecipientEncoding(Malformed::Type),
+                "invalid recipient encoding: human-readable part of more than 83 characters",
+            ),
+            (PluginKeyError::NotRecipient, "not a plugin recipient"),
+            (PluginKeyError::Name, "invalid plugin name"),
+        ];
+        for (error, want) in cases {
+            assert_eq!(error.to_string(), want, "{error:?}");
+        }
     }
 
     #[test]

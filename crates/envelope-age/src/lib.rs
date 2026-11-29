@@ -9,6 +9,8 @@
 //! - Hybrid `mlkem768x25519` recipients and identities, and their bech32 key
 //!   strings. The private module `hpke` has their HPKE base mode for one
 //!   suite.
+//! - The stanza channel of the age plugin protocol, and the plugin key
+//!   strings ([`plugin`]).
 //!
 //! The crate writes format code only (AD-2). Each primitive comes from a
 //! crate: `x25519-dalek` for the curve, `chacha20poly1305` for the AEAD,
@@ -110,8 +112,7 @@
 //! an scrypt recipient stops a mix with other recipients. The file
 //! `known-differences.md` gives the Go and the Rust results of `restore`.
 //!
-//! The crate does not support ASCII armor, scrypt, SSH keys, `age1tag` or
-//! plugins.
+//! The crate does not support ASCII armor, scrypt, SSH keys or `age1tag`.
 //!
 //! The [`StreamReader`] gives no byte of a chunk before the tag of that
 //! chunk is verified (I-1). It refuses a payload with no last chunk, an
@@ -149,6 +150,37 @@
 //! manifest v2 comes from the pin of a bundle, and the bundle also holds the
 //! hybrid identity line (ADR-0013).
 //!
+//! # Plugins
+//!
+//! The module [`plugin`] has the parts of the age plugin protocol that need
+//! no process:
+//!
+//! - [`plugin::StanzaReader`] and [`plugin::StanzaWriter`] read and write
+//!   the stanzas of the protocol over a byte stream. The grammar is the
+//!   grammar of the header, with the command name in the type position. The
+//!   channel has no version line and no MAC line. Each malformed stanza
+//!   gives a [`ChannelError`] that holds no byte of the stream.
+//! - [`plugin::encode_identity`], [`plugin::parse_identity`],
+//!   [`plugin::encode_recipient`], [`plugin::parse_recipient`] and
+//!   [`plugin::valid_plugin_name`] give the results of `plugin/encode.go`.
+//!   The tests compare them with the Go vectors of
+//!   `fixtures/plugin-encode`. The `bech32` crate refuses a human-readable
+//!   part of more than 83 characters, and Go has no limit. Thus the Rust
+//!   code refuses a plugin name that makes a longer part.
+//! - [`PluginError`] holds the class of a plugin failure (not found,
+//!   protocol, failed), the plugin name and one line of text of 240 bytes or
+//!   less. [`UnwrapError::Plugin`], [`DecryptError::Plugin`] and
+//!   [`EncryptError::Plugin`] hold it.
+//!
+//! The module does no I/O of its own and starts no process. It reads and
+//! writes only the streams that the caller gives. The crate does not have
+//! the state machines of `recipient-v1` and `identity-v1`, so it cannot wrap
+//! or unwrap a file key through a plugin.
+//!
+//! The Go reader has no limit on the length of a stanza line. The channel
+//! also has none. A plugin can thus make the line buffer of the reader as
+//! large as its output.
+//!
 //! # Test vectors
 //!
 //! The tests run each C2SP CCTV age vector of `fixtures/vectors/age` that
@@ -181,7 +213,11 @@
 //! no content. Its memory is cleared when it is dropped (AD-6). This applies
 //! to [`FileKey`], to the identities, to the key and the plaintext buffer
 //! of the [`StreamReader`], and to the payload key of the [`SealedHeader`]
-//! and the [`StreamWriter`]. The file key of [`seal_header`] is cleared when
+//! and the [`StreamWriter`]. It also applies to a plugin identity string and
+//! its data, to the line buffer of a [`plugin::StanzaReader`], and to the
+//! encoded stanza of a [`plugin::StanzaWriter`]. The body of a [`Stanza`]
+//! that the reader gives is not cleared. A caller that reads a secret body
+//! clears it. The file key of [`seal_header`] is cleared when
 //! the function returns. [`StreamWriter::finish_from`] clears the plaintext
 //! in the vector after an error or a panic of the source, and each old
 //! buffer when the vector grows.
@@ -194,9 +230,9 @@
 //! payload key can stay in released memory. The safe API of these crates
 //! has no other way.
 //!
-//! No error text holds a part of an input
-//! string or a line of a header, because an identity string is a secret
-//! (I-17).
+//! No error text holds a part of an input string, a line of a header or a
+//! line of the plugin channel, because an identity string is a secret
+//! (I-17). A [`PluginError`] holds the text of the plugin, cut to one line.
 #![forbid(unsafe_code)]
 
 mod bech;
@@ -206,6 +242,7 @@ mod error;
 mod format;
 mod hpke;
 pub mod hybrid;
+pub mod plugin;
 mod primitives;
 mod stream;
 #[cfg(test)]
@@ -216,8 +253,8 @@ pub use bech::decode_hrp;
 pub use decrypt::{Identity, decrypt};
 pub use encrypt::{Recipient, SealedHeader, seal_header};
 pub use error::{
-    DecryptError, EncryptError, HeaderError, InvalidStanza, KeyError, Malformed, PayloadError,
-    UnwrapError,
+    ChannelError, DecryptError, EncryptError, HeaderError, InvalidStanza, KeyError, Malformed,
+    MalformedStanza, PayloadError, PluginClass, PluginError, PluginKeyError, UnwrapError,
 };
 pub use format::Stanza;
 pub use primitives::FileKey;
