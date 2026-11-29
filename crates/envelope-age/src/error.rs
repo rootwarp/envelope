@@ -564,8 +564,8 @@ pub enum EncryptError {
     /// read. Go has no such check.
     NoStanza,
     /// A recipient gave a stanza with a type or an argument that is empty or
-    /// has a byte outside the range 33 to 126. The reader refuses such a
-    /// header. Go has no such check.
+    /// has a byte outside the range 33 to 126, or a stanza of the type
+    /// `scrypt`. The reader refuses such a header. Go has no such check.
     MalformedStanza,
     /// The X25519 recipient is a low-order point, so the shared secret is
     /// all zero.
@@ -607,7 +607,8 @@ impl fmt::Display for EncryptError {
                 f.write_str("no stanza: the recipients gave no stanza for the header")
             }
             EncryptError::MalformedStanza => f.write_str(
-                "malformed stanza: a type or an argument is empty or has a byte outside 33 to 126",
+                "malformed stanza: a type or an argument is empty or has a byte outside 33 to \
+                 126, or the type is scrypt",
             ),
             // Go 1.26 with golang.org/x/crypto v0.45.0: curve25519.X25519
             // goes through crypto/ecdh.

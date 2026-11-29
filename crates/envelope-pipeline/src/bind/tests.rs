@@ -213,8 +213,8 @@ fn test_bind_create_no_recipient() {
 }
 
 // TestBindCreateBadRecipient: a bad string gives ErrBadRecipient, and no
-// file. A plugin recipient gives the same sentinel with the reason of this
-// build (FR-RS-11).
+// file. A plugin recipient before the bad string does not change the
+// error, and the parse starts no plugin.
 #[test]
 fn test_bind_create_bad_recipient() {
     let dir = TempDir::new();
@@ -226,12 +226,25 @@ fn test_bind_create_bad_recipient() {
             r#"not an age recipient: "not-a-recipient""#,
         ),
         (
-            "age1envfixture1qy94xp7l",
-            r#"not an age recipient: "age1envfixture1qy94xp7l": this build has no plugin support (use envelope-legacy)"#,
+            "age1envfixture1qy94xp7l bogus",
+            r#"not an age recipient: "age1envfixture1qy94xp7l bogus""#,
         ),
     ] {
-        let error = run(create(std::slice::from_ref(&path), &[&rec, bad], &out))
+        let fake = crate::tests::kit::FakePlugin::default();
+        let error = fake
+            .session()
+            .bind(
+                &BindOptions {
+                    mode: create(
+                        std::slice::from_ref(&path),
+                        &[&rec, crate::tests::kit::FIXTURE_PLUGIN_RECIPIENT, bad],
+                        &out,
+                    ),
+                },
+                &mut Vec::new(),
+            )
             .expect_err("a bad recipient");
+        assert_eq!(fake.spawns(), 0, "{bad}: a plugin started");
         assert!(error.is_bad_recipient(), "{bad}: {error:?}");
         assert_eq!(error.to_string(), want);
         assert!(!out.exists(), "{bad}: wrote a bundle");
@@ -491,9 +504,7 @@ fn test_bind_add_recipient_native() {
 }
 
 // The -add-recipient strings are parsed before the bundle is loaded: a bad
-// string gives ErrBadRecipient, and the bundle does not change. A bundle
-// that records a plugin recipient is refused with the reason of this build,
-// because this build cannot wrap the seed to it.
+// string gives ErrBadRecipient, and the bundle does not change.
 #[test]
 fn test_bind_add_recipient_refuses_a_bad_set() {
     let dir = TempDir::new();
@@ -505,21 +516,6 @@ fn test_bind_add_recipient_refuses_a_bad_set() {
     assert!(error.is_bad_recipient(), "{error:?}");
     assert_eq!(error.to_string(), r#"not an age recipient: "bogus""#);
     assert_eq!(fs::read(&out).expect("read"), before);
-
-    let plugin = dir.join("plugin.txt");
-    fs::copy(
-        crate::tests::kit::fixture("v2-plugin-and-native/bundle.txt"),
-        &plugin,
-    )
-    .expect("copy");
-    let before = fs::read(&plugin).expect("read");
-    let error = run(add(&plugin, &[&rec_a])).expect_err("a recorded plugin recipient");
-    assert!(error.is_bad_recipient(), "{error:?}");
-    assert_eq!(
-        error.to_string(),
-        r#"not an age recipient: "age1envfixture1qy94xp7l": this build has no plugin support (use envelope-legacy)"#
-    );
-    assert_eq!(fs::read(&plugin).expect("read"), before);
 }
 
 /// The text of the label error of age v1.3.1 for a mixed recipient set.

@@ -48,7 +48,7 @@ The Rust binary on the hardware set of item 9: the complete `(3,5)` v2 set, with
 
 21. `out21.bin` does not exist. `envelope restore -identity bundle.txt -in shards/ -out out21.bin` (the stubs alone) exits 1. stderr has one line `plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy)` for each stub in the bundle, and the last line ends with `: shards/manifest.age`. No `out21.bin` and no `out21.bin.partial` exist after the run.
 
-22. `envelope split -identity bundle.txt -in secret.bin -out new/` exits 1 with `the identity bundle records a recipient that this build cannot encrypt to; give native recipients with -recipient: ...`. `new/` is not made.
+22. `envelope split -identity bundle.txt -in secret.bin -out new/` exits 1. The plugin wraps the payload with no PIN and no touch, and then stderr starts with `identity bundle pin: plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy)`. `new/` is empty.
 
 ## Recurring: every six months
 

@@ -13,7 +13,7 @@ use std::io::{self, Write};
 use zeroize::Zeroizing;
 
 use crate::error::EncryptError;
-use crate::format::{Header, MAC_SIZE, Stanza};
+use crate::format::{Header, MAC_SIZE, SCRYPT_TAG, Stanza};
 use crate::primitives::{self, FILE_KEY_SIZE, FileKey, KEY_SIZE, PAYLOAD_NONCE_SIZE, TAG_SIZE};
 use crate::stream::{CHUNK_SIZE, StreamWriter};
 
@@ -77,7 +77,8 @@ type Fill<'a> = &'a mut dyn FnMut(&mut [u8]) -> Result<(), getrandom::Error>;
 /// - [`EncryptError::Wrap`] if a recipient fails. It holds the position of
 ///   the recipient and its error.
 /// - [`EncryptError::Wrap`] with [`EncryptError::MalformedStanza`] if a
-///   recipient gives a stanza line that the reader refuses.
+///   recipient gives a stanza line that the reader refuses, or a stanza of
+///   the type `scrypt`.
 /// - [`EncryptError::IncompatibleLabels`] if the sorted label set of a
 ///   recipient is not equal to the label set of the first recipient.
 /// - [`EncryptError::NoStanza`] if the recipients give no stanza in total.
@@ -109,9 +110,13 @@ fn seal_header_with(
             reason: Box::new(reason),
         };
         let (stanzas, mut labels) = recipient.wrap(&file_key).map_err(wrap_error)?;
-        // A public recipient can give any text. The header must stay one
-        // that the reader parses.
-        if !stanzas.iter().all(Stanza::has_valid_line) {
+        // A public recipient, for example a plugin, can give any text. The
+        // header must stay one that the reader parses and does not refuse:
+        // the reader refuses each header with an scrypt stanza.
+        if !stanzas
+            .iter()
+            .all(|stanza| stanza.has_valid_line() && stanza.tag != SCRYPT_TAG)
+        {
             return Err(wrap_error(EncryptError::MalformedStanza));
         }
         labels.sort();

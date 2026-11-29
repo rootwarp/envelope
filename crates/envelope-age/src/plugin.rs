@@ -1,7 +1,7 @@
-//! The parts of the age plugin protocol that need no process.
+//! The age plugin protocol, with no process of its own.
 //!
-//! The Go source is `plugin/encode.go` and the stanza code of
-//! `plugin/client.go` of `filippo.io/age` v1.3.1. The module has:
+//! The Go source is `plugin/encode.go` and `plugin/client.go` of
+//! `filippo.io/age` v1.3.1. The module has:
 //!
 //! - The stanza channel. [`StanzaReader`] reads stanzas from a [`BufRead`],
 //!   and [`StanzaWriter`] writes stanzas to a [`Write`]. The command name is
@@ -14,25 +14,30 @@
 //!   [`Phase`] and gives a [`Connection`] to its stdin and stdout.
 //!   [`Connection::close`] closes the two streams and then ends the plugin
 //!   through its [`Shutdown`].
+//! - The client of the state machine `recipient-v1`. A [`PluginRecipient`]
+//!   is a [`Recipient`](crate::Recipient): each wrap starts the plugin
+//!   through the transport, sends the file key, and gives the stanzas and
+//!   the labels of the plugin. The client never sends `add-identity`.
 //!
 //! The module does no I/O of its own. It reads and writes only the streams
-//! that the caller gives. It starts no process, and it does not find a
-//! plugin binary. Only the crate `envelope` may start a process (AD-13). Its
-//! module `plugin_process` implements [`Transport`].
+//! that the caller or the transport gives. It starts no process, and it does
+//! not find a plugin binary. Only the crate `envelope` may start a process
+//! (AD-13). Its module `plugin_process` implements [`Transport`].
 //!
-//! The module does not have the protocol state machines of `recipient-v1`
-//! and `identity-v1`. Thus this crate cannot wrap or unwrap a file key
-//! through a plugin. [`PluginError`](crate::PluginError) is the error
-//! of such a wrap or unwrap.
+//! The module does not have the state machine `identity-v1`. Thus this crate
+//! cannot unwrap a file key through a plugin. [`PluginError`](crate::PluginError)
+//! is the error of a wrap or an unwrap through a plugin.
 //!
 //! [`BufRead`]: std::io::BufRead
 //! [`Write`]: std::io::Write
 
 mod channel;
+mod client;
 mod encode;
 mod transport;
 
 pub use channel::{StanzaReader, StanzaWriter};
+pub use client::PluginRecipient;
 pub use encode::{
     encode_identity, encode_recipient, parse_identity, parse_recipient, valid_plugin_name,
 };

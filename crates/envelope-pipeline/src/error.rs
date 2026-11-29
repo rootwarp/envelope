@@ -40,12 +40,6 @@ pub enum Error {
     /// split. Go `identity bundle pin: %w` of `pinErr`. The value is the
     /// error of the unwrap. No shard and no manifest was written.
     Pin(envelope_key::Error),
-    /// `split` has no `-recipient`, and the identity bundle records a plugin
-    /// recipient. This build cannot encrypt to it (FR-RS-11), so the split
-    /// refuses the recorded set before `-out` is touched. The value is the
-    /// refusal of [`envelope_key::parse_recipients`]. This error is not a Go
-    /// error: the Go binary uses the plugin.
-    RecordedPluginRecipient(envelope_key::Error),
     /// `recipient` of a file with a plugin identity and no bundle: the stub
     /// holds no public key. Go `ErrNoLocalRecipient` with the hint of
     /// `errNoLocalRecipient`.
@@ -188,13 +182,6 @@ impl Error {
         match self {
             Error::Key(error) => error.render(),
             Error::Pin(error) => [b"identity bundle pin: ".as_slice(), &error.render()].concat(),
-            Error::RecordedPluginRecipient(error) => [
-                b"the identity bundle records a recipient that this build cannot encrypt to; \
-                  give native recipients with -recipient: "
-                    .as_slice(),
-                &error.render(),
-            ]
-            .concat(),
             Error::NoLocalRecipient => [
                 envelope_key::Error::NoLocalRecipient.render().as_slice(),
                 b": record it with envelope bind, or get it from the plugin's own listing",
@@ -289,9 +276,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Error::Key(error) | Error::Pin(error) | Error::RecordedPluginRecipient(error) => {
-                Some(error)
-            }
+            Error::Key(error) | Error::Pin(error) => Some(error),
             Error::File(error)
             | Error::InDir(error)
             | Error::CreatePartial(error)

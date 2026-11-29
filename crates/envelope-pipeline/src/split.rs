@@ -10,16 +10,21 @@
 //!    bare file identity and there is no `-recipient` (I-9).
 //! 3. Resolve the recipient set: for v1 the recipient of the identity, for
 //!    v2 the `-recipient` set or the recorded set of the bundle. A bad
-//!    string, and a recorded plugin recipient, fail here, before `-out` is
-//!    touched. A `-recipient` set that shares no string with the recorded
-//!    set gives a warning on the status writer.
+//!    string fails here, before `-out` is touched. A set of one plugin
+//!    recipient gives a warning on the status writer, before any plugin
+//!    starts. A `-recipient` set that shares no string with the recorded
+//!    set gives a second warning.
 //! 4. Check that `-out` is absent or empty. Then the label rule of age
-//!    refuses a mixed set. Go refuses a mixed set at the encrypt, after it
-//!    makes `-out` and opens `-in`. The port makes no file: it gives the Go
-//!    error of these two steps if a check with no change finds it, and then
-//!    the label error. Make `-out` with mode 0700.
-//! 5. Seal the header. Size the ciphertext buffer one time to `k · stripe`
-//!    from the header length and the size of the input file.
+//!    refuses a mixed set of native recipients only. Go refuses a mixed set
+//!    at the encrypt, after it makes `-out` and opens `-in`. The port makes
+//!    no file: it gives the Go error of these two steps if a check with no
+//!    change finds it, and then the label error. A set with a plugin
+//!    recipient is not checked here, so no plugin starts. Make `-out` with
+//!    mode 0700.
+//! 5. Seal the header. Each plugin recipient starts its plugin here. The
+//!    labels of a set with a plugin recipient are checked here, in list
+//!    order, with the Go texts. Size the ciphertext buffer one time to
+//!    `k · stripe` from the header length and the size of the input file.
 //! 6. Encrypt the input into the buffer. Check the token. Pad with zeros.
 //! 7. v2 only: unwrap the pin and get the MAC key and its id. This is after
 //!    the payload encryption and before the first shard write. A failure
@@ -28,10 +33,13 @@
 //!    shard from one reused row buffer, in index order. Each write is
 //!    `O_EXCL` with mode 0644, and each shard is hashed. The token is
 //!    checked immediately before each write.
-//! 9. Seal the manifest. Sync the directory. Write `manifest.age.tmp`, and
+//! 9. Seal the manifest: each plugin recipient starts its plugin a second
+//!    time, as in Go. Sync the directory. Write `manifest.age.tmp`, and
 //!    commit by rename (I-8). The rename checks the token.
 //!
 //! A cancel removes each file that the split made and keeps `-out` (I-15).
+//! A Ctrl-C also stops the plugin of a wrap. Thus a wrap that fails with the
+//! token set is a cancel, also in the seal of the manifest after the shards.
 //! Each other failure keeps the files, as in Go: a crash between the
 //! shards and the manifest leaves shards that no restore uses, and never a
 //! false success.
@@ -54,7 +62,7 @@ use std::sync::Arc;
 use envelope_crypt::Canceled;
 use envelope_erasure::{Coder, ShardHasher};
 use envelope_filetxn::{OsError, Txn};
-use envelope_key::{BadRecipient, IdentityFile, MacKey, RecipientSet, Set};
+use envelope_key::{IdentityFile, MacKey, RecipientSet, Set};
 use envelope_manifest::{Fields, MAC_SOURCE_PIN, MAC_SOURCE_SCALAR, Sealer, VERSION, VERSION_PIN};
 
 use crate::error::Error;
@@ -70,8 +78,8 @@ const FILE_MODE: u32 = 0o644;
 const MANIFEST: &str = "manifest.age";
 
 /// The options of [`Session::split`]. The Go source is `SplitOptions` in
-/// `internal/pipeline/split.go`, with no `Terminal`: the Rust binary starts
-/// no plugin.
+/// `internal/pipeline/split.go`, with no `Terminal`: the plugin of a wrap
+/// needs no terminal, and the session gives the transport.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SplitOptions {
     /// The identity file of `-identity`.
@@ -181,7 +189,11 @@ pub(crate) fn split(
     let mut txn = envelope_filetxn::begin(out, session.deps().txn_options());
     let input = File::open(&options.in_path)
         .map_err(|error| OsError::new("open", &options.in_path, error))?;
-    let mut buffer = ciphertext(session, &keys.recipients, input, &options.in_path, k)?;
+    let mut buffer = or_canceled(
+        session,
+        &mut txn,
+        ciphertext(session, &keys.recipients, input, &options.in_path, k),
+    )?;
     abort_canceled(session, &mut txn)?;
     let ciphertext_len = buffer.len() as u64;
     // The coder never sees a ciphertext shorter than k, so no shard is
@@ -224,8 +236,12 @@ pub(crate) fn split(
         digests,
     };
     let mac_key = envelope_manifest::MacKey::new(mac_key.key.as_bytes());
-    let sealed = envelope_manifest::seal(&fields, &mac_key, &SetSealer(&keys.recipients))
-        .map_err(Error::Seal)?;
+    let sealed = or_canceled(
+        session,
+        &mut txn,
+        envelope_manifest::seal(&fields, &mac_key, &SetSealer(&keys.recipients))
+            .map_err(Error::Seal),
+    )?;
 
     abort_canceled(session, &mut txn)?;
     txn.sync_dir().map_err(|error| Error::DirSync {
@@ -280,8 +296,13 @@ fn split_keys(
         let mac_key = identity.manifest_mac_key()?;
         (envelope_key::new_recipient_set(identity)?, Some(mac_key))
     } else {
-        (v2_recipients(&file, &set, &options.recipients)?, None)
+        let transport = session.transport();
+        (
+            v2_recipients(&file, &set, &options.recipients, &transport)?,
+            None,
+        )
     };
+    warn_sole_plugin(&recipients, status);
     warn_disjoint(&options.recipients, set.recorded_recipients(), status);
     Ok(SplitKeys {
         recipients,
@@ -311,17 +332,17 @@ fn refused_set(out: &Path, in_path: &Path, error: envelope_key::Error) -> Error 
 /// set of the bundle.
 ///
 /// A file with no recorded set and no `-recipient` gives the error of Go:
-/// the parse error of `Single`, else `ErrNoPin`. A recorded plugin
-/// recipient gives [`Error::RecordedPluginRecipient`], because this build
-/// cannot encrypt to it (FR-RS-11). Each other refusal of a recorded string
-/// is the error of [`envelope_key::parse_recipients`], as in Go.
+/// the parse error of `Single`, else `ErrNoPin`. Each refusal of a string is
+/// the error of [`envelope_key::parse_recipients`], as in Go. The plugin
+/// recipients of the set start their plugins through `transport`.
 fn v2_recipients(
     file: &IdentityFile,
     set: &Set,
     recipients: &[OsString],
+    transport: &Arc<dyn envelope_key::plugin::Transport>,
 ) -> Result<RecipientSet, Error> {
     if !recipients.is_empty() {
-        return Ok(envelope_key::parse_recipients(recipients)?);
+        return Ok(envelope_key::parse_recipients(recipients, transport)?);
     }
     let recorded = set.recorded_recipients();
     if recorded.is_empty() {
@@ -330,12 +351,28 @@ fn v2_recipients(
             .err()
             .map_or(Error::Key(envelope_key::Error::NoPin), Error::Key));
     }
-    envelope_key::parse_recipients(recorded).map_err(|error| match error {
-        envelope_key::Error::BadRecipient(BadRecipient::Plugin(_)) => {
-            Error::RecordedPluginRecipient(error)
-        }
-        other => Error::Key(other),
-    })
+    Ok(envelope_key::parse_recipients(recorded, transport)?)
+}
+
+/// The warning of Go `solePluginWarningFmt`, before and after the string.
+const SOLE_PLUGIN_WARNING: [&str; 2] = [
+    "only one recipient (",
+    "): if that key is lost, reset or replaced by a firmware recall, this payload is gone. \
+     `envelope bind -add-recipient` adds a recovery recipient, but only for future splits.\n",
+];
+
+/// Writes the warning for a set of one plugin recipient. Go
+/// `warnSolePluginRecipient`. The split calls it before any plugin starts.
+/// A warning that cannot be written does not fail the split.
+fn warn_sole_plugin(recipients: &RecipientSet, status: &mut dyn Write) {
+    if recipients.sole_plugin().is_none() {
+        return;
+    }
+    let [string] = recipients.strings() else {
+        return;
+    };
+    let [before, after] = SOLE_PLUGIN_WARNING;
+    let _ = status.write_all(format!("{before}{string}{after}").as_bytes());
 }
 
 /// The warning of Go `warnDisjointRecipients`.
@@ -483,6 +520,17 @@ fn abort_canceled(session: &Session, txn: &mut Txn) -> Result<(), Error> {
         return Err(Error::Canceled);
     }
     Ok(())
+}
+
+/// Gives `result`, but a failure with the token set is the cancel, and
+/// aborts the transaction. A Ctrl-C of the terminal also stops the plugin of
+/// a wrap, so the wrap fails with an error of the plugin. The token tells
+/// the cancel from a failure of the plugin.
+fn or_canceled<T>(session: &Session, txn: &mut Txn, result: Result<T, Error>) -> Result<T, Error> {
+    if result.is_err() {
+        abort_canceled(session, txn)?;
+    }
+    result
 }
 
 /// The reader of the input: it reads the token before each read, so a

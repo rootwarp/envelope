@@ -42,10 +42,15 @@ each binary reads the files of the other. Select the binary from the key:
 | `envelope` (Rust) | `cargo build --release` gives `target/release/envelope` | File identities (X25519), identity bundles with native keys, and hybrid keys (`AGE-SECRET-KEY-PQ-1`, `age1pq1`) |
 | `envelope-legacy` (Go) | `make -C legacy build` gives `legacy/bin/envelope-legacy` | A hardware identity, for example a YubiKey through `age-plugin-yubikey` |
 
-The Rust binary has no plugin support. It starts no `age-plugin-*` process.
-For a plugin identity or a plugin recipient, it gives an error that names
-`envelope-legacy`. A native identity of the same run, for example a paper
-identity, still restores the set.
+The Rust binary encrypts to a plugin recipient: `bind` and `split` start the
+`age-plugin-*` binary of the recipient. The Rust binary supports only a plugin
+that asks for no input in a wrap, for example `age-plugin-yubikey`, which
+needs no card for a wrap. The Rust binary answers `fail` to a plugin that
+asks for input in a wrap, and the Go binary asks on the terminal
+([known-differences.md](known-differences.md)). The Rust binary cannot yet
+decrypt with a plugin identity. For a plugin identity,
+it gives an error that names `envelope-legacy`. A native identity of the same
+run, for example a paper identity, still restores the set.
 
 The Go module in `legacy/` is frozen. It gets security fixes and dependency
 updates only. Its module path is `github.com/rootwarp/envelope`, as before.

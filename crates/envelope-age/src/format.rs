@@ -43,6 +43,10 @@ pub(crate) const BYTES_PER_LINE: usize = COLUMNS_PER_LINE / 4 * 3;
 /// The length of the header MAC.
 pub(crate) const MAC_SIZE: usize = 32;
 
+/// The type of an scrypt stanza. Envelope has no passphrase, so the reader
+/// refuses a header with an scrypt stanza, and the writer makes none.
+pub(crate) const SCRYPT_TAG: &str = "scrypt";
+
 /// The parser reads the source in blocks of this size.
 const READ_SIZE: usize = 4096;
 

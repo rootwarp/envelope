@@ -8,12 +8,9 @@
 use std::io::Read;
 
 use crate::error::{DecryptError, HeaderError, UnwrapError};
-use crate::format::{Header, Stanza};
+use crate::format::{Header, SCRYPT_TAG, Stanza};
 use crate::primitives::{self, FileKey, PAYLOAD_NONCE_SIZE};
 use crate::stream::{Source, StreamReader};
-
-/// The type of an scrypt stanza.
-const SCRYPT_TAG: &str = "scrypt";
 
 /// A key that can unwrap the file key from a stanza of its type.
 ///

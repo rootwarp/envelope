@@ -1163,7 +1163,8 @@ fn test_manifest_that_a_set_of_two_seals_opens_with_each_identity() {
                 .expect("recipient"),
         );
     }
-    let set = envelope_key::parse_recipients(&recipients[..2]).expect("two recipients");
+    let none: Arc<dyn crate::plugin::Transport> = Arc::new(crate::plugin::NoTransport);
+    let set = envelope_key::parse_recipients(&recipients[..2], &none).expect("two recipients");
     assert_eq!(set.len(), 2);
     let fields = Fields {
         version: VERSION,
@@ -1230,9 +1231,8 @@ fn test_split_bad_recipient_is_err_bad_recipient_before_out() {
             r#"not an age recipient: "bogus""#.to_owned(),
         ),
         (
-            vec!["age1envfixture1qy94xp7l"],
-            r#"not an age recipient: "age1envfixture1qy94xp7l": this build has no plugin support (use envelope-legacy)"#
-                .to_owned(),
+            vec!["age1envfixture1qy94xp7l", "bogus"],
+            r#"not an age recipient: "bogus""#.to_owned(),
         ),
     ] {
         let options = with_recipients(scratch.options("out"), &recipients);
@@ -1651,4 +1651,5 @@ fn test_split_reads_the_identity_before_the_recipients() {
     assert!(!options.out_dir.exists(), "-out was made");
 }
 
+mod plugin;
 mod v2;

@@ -150,24 +150,9 @@ fn test_error_texts_are_the_go_texts() {
     }
 }
 
-// The texts of the errors of the bundle phase that are not Go errors, and
-// the Go texts of the pin prefix and of ErrNoLocalRecipient.
+// The Go texts of the pin prefix and of ErrNoLocalRecipient.
 #[test]
 fn test_texts_of_the_bundle_errors() {
-    let plugin = || {
-        envelope_key::Error::BadRecipient(envelope_key::BadRecipient::Plugin(
-            "age1envfixture1qy94xp7l".to_owned(),
-        ))
-    };
-    let recorded = Error::RecordedPluginRecipient(plugin());
-    assert_eq!(
-        recorded.to_string(),
-        "the identity bundle records a recipient that this build cannot encrypt to; give \
-         native recipients with -recipient: not an age recipient: \"age1envfixture1qy94xp7l\": \
-         this build has no plugin support (use envelope-legacy)"
-    );
-    assert!(!recorded.is_bad_recipient(), "a usage error");
-    assert!(std::error::Error::source(&recorded).is_some());
     let pin = Error::Pin(envelope_key::Error::NoPluginSupport);
     assert_eq!(
         pin.to_string(),

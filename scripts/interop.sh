@@ -150,6 +150,9 @@
 #   3. The Go tests of the plugin path run with the Rust fake in place of
 #      the Go fake: each mode, the logs, and the restore of
 #      fixtures/v2-plugin-and-native through the fake as envfixture.
+#   4. The Rust client runs against the Go fake: the Rust binary (a release
+#      build of cargo) binds and splits with the Go fake on its PATH, and
+#      the Go binary restores that set through the Go fake.
 #
 # ENVELOPE_INTEROP_DIR is the build directory. A relative value resolves
 # from the directory of the caller. The default is legacy/bin/ of the
@@ -241,15 +244,22 @@ print(paths[0])
 
 # The stages matrix and differential build the release Rust binary. The
 # stage matrix also builds the example parity-check of envelope-erasure for
-# the geometry sweep.
+# the geometry sweep. The stage plugin builds the release Rust binary as
+# $rust_envelope, because its argument is the Rust fake plugin.
 parity_check=
+rust_envelope=
 case $stage in
-matrix | differential)
+matrix | differential | plugin)
 	if ! command -v python3 >/dev/null; then
 		printf 'interop: the stage %s needs python3\n' "$stage" >&2
 		exit 1
 	fi
-	rust=$(cargo_build envelope bin -p envelope --bin envelope)
+	if [ "$stage" = plugin ]; then
+		rust_envelope=$(cargo_build envelope bin -p envelope --bin envelope)
+		printf 'rust envelope: %s\n' "$rust_envelope"
+	else
+		rust=$(cargo_build envelope bin -p envelope --bin envelope)
+	fi
 	if [ "$stage" = matrix ]; then
 		parity_check=$(cargo_build parity-check example -p envelope-erasure --example parity-check)
 		printf 'parity-check: %s\n' "$parity_check"

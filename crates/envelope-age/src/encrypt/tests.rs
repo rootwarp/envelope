@@ -500,6 +500,8 @@ fn test_seal_header_stanza_that_the_parser_refuses_is_refused() {
         stanza("test", &["a", "b c"]),
         stanza("test", &["\u{7f}"]),
         stanza("test", &["\u{1f}"]),
+        // The reader refuses each header with an scrypt stanza.
+        stanza("scrypt", &["c2FsdA", "10"]),
     ];
     for (i, bad) in bad_stanzas.into_iter().enumerate() {
         let bad = Gives(vec![stanza("ok", &[]), bad]);
@@ -514,8 +516,12 @@ fn test_seal_header_stanza_that_the_parser_refuses_is_refused() {
     }
     assert_eq!(
         EncryptError::MalformedStanza.to_string(),
-        "malformed stanza: a type or an argument is empty or has a byte outside 33 to 126"
+        "malformed stanza: a type or an argument is empty or has a byte outside 33 to 126, or \
+         the type is scrypt"
     );
+    // The check is for the type scrypt only: a type that holds it is valid.
+    let near = Gives(vec![stanza("scrypt2", &["a"]), stanza("Scrypt", &[])]);
+    assert!(seal(&[&near]).is_ok());
     // The edges of the range are accepted, and the reader parses them.
     let edges = Gives(vec![stanza("!~", &["!", "~", "-->"])]);
     let sealed = seal(&[&edges]).expect("seal");

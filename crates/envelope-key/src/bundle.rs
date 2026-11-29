@@ -388,9 +388,8 @@ impl Bundle {
     ///
     /// - [`Error::BundleNoRecipient`] for an empty `extra`.
     /// - The errors of [`parse_recipients`] for the full set, before the
-    ///   unwrap. A recorded plugin recipient gives
-    ///   [`crate::BadRecipient::Plugin`], because this build cannot wrap to
-    ///   it.
+    ///   unwrap. The full set uses the plugin transport of `extra`, as Go
+    ///   uses the UI of the set.
     /// - [`Error::PinCorrupt`] if no identity of `set` unwraps the pin, or if
     ///   the seed does not derive the recorded key id.
     /// - The errors of [`RecipientSet::encrypt_bytes`] if the new pin cannot
@@ -406,7 +405,7 @@ impl Bundle {
             .chain(extra.strings())
             .map(String::as_str)
             .collect();
-        let recipients = parse_recipients(&all)?;
+        let recipients = parse_recipients(&all, extra.transport())?;
         let seed = unwrap_pin(set, &self.pin, &self.mac_key_id)?;
         let pin = recipients.encrypt_bytes(seed.as_bytes())?;
         self.recipients = recipients.strings().to_vec();

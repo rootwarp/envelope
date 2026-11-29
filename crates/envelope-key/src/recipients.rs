@@ -7,9 +7,11 @@
 //! 1. `age` is a native X25519 recipient.
 //! 2. `age1pq` is a native hybrid recipient, not the plugin `pq`. A string
 //!    that is not a hybrid key of age is not an age recipient.
-//! 3. `age1<name>`, with a valid plugin name, is a plugin recipient. This
-//!    build has no plugin support (FR-RS-11), so it refuses the string with
-//!    [`BadRecipient::Plugin`]. It starts no process (I-13).
+//! 3. `age1<name>`, with a valid plugin name, is a plugin recipient: an
+//!    [`envelope_age::plugin::PluginRecipient`]. The parse starts no
+//!    process. Each encrypt of the set starts the plugin `age-plugin-<name>`
+//!    through the transport of the set, one time for each header, as Go
+//!    `plugin.NewRecipient` does. The plugin needs no card for a wrap.
 //!
 //! Each other string is not an age recipient: [`BadRecipient::Malformed`].
 //! Each refusal of a string comes from the parse, before a set exists. Thus
@@ -21,7 +23,10 @@
 //! recipient and an X25519 recipient parses, and
 //! [`RecipientSet::check_labels`] and each encrypt refuse it with
 //! [`Error::IncompatibleRecipients`]. A caller that must refuse the set
-//! before it touches a file calls [`RecipientSet::check_labels`] first.
+//! before it touches a file calls [`RecipientSet::check_labels`] first. That
+//! check starts no plugin. It passes a set with a plugin recipient, because
+//! a plugin gives its labels in its wrap. The encrypt checks that set in
+//! list order, as age does, so the texts are the Go texts.
 //!
 //! The pipeline does not depend on `envelope-age` (D2). Thus the set holds
 //! the age recipients, and it gives the two steps of the encrypt of
@@ -32,13 +37,16 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::sync::Arc;
 
+use envelope_age::plugin::{PluginRecipient, Transport};
 use envelope_age::{EncryptError, Recipient, hybrid, x25519};
 
 use crate::error::{BadRecipient, Error};
 use crate::gostr::trim_space;
 use crate::identity::Identity;
 use crate::identity_file::{PLUGIN_PREFIX, X25519_HRP};
+use crate::plugin::NoTransport;
 
 /// The human-readable part of an X25519 recipient.
 const X25519_RECIPIENT_HRP: &str = "age";
@@ -54,9 +62,13 @@ const PLUGIN_RECIPIENT_PREFIX: &str = "age1";
 /// The recipients of one split: the strings, in order, and the parsed
 /// recipients, in the same order. A recipient is public, so the `Debug`
 /// output shows the strings.
+///
+/// The set keeps the transport of its plugin recipients. Go keeps the UI of
+/// the client in each plugin recipient for the same reason.
 pub struct RecipientSet {
     strings: Vec<String>,
     recipients: Vec<Parsed>,
+    transport: Arc<dyn Transport>,
 }
 
 /// One parsed recipient of a set.
@@ -66,6 +78,8 @@ enum Parsed {
     /// A hybrid recipient of 1216 bytes, in a box. age gives it the label
     /// `postquantum`.
     Hybrid(Box<hybrid::Recipient>),
+    /// A plugin recipient. The plugin gives its labels in each wrap.
+    Plugin(PluginRecipient),
 }
 
 impl Parsed {
@@ -74,6 +88,7 @@ impl Parsed {
         match self {
             Parsed::X25519(recipient) => recipient,
             Parsed::Hybrid(recipient) => recipient.as_ref(),
+            Parsed::Plugin(recipient) => recipient,
         }
     }
 }
@@ -97,6 +112,7 @@ pub fn new_recipient_set(identity: &Identity) -> Result<RecipientSet, Error> {
     Ok(RecipientSet {
         strings: vec![recipient.to_string()],
         recipients: vec![Parsed::X25519(recipient)],
+        transport: Arc::new(NoTransport),
     })
 }
 
@@ -111,21 +127,28 @@ pub fn new_recipient_set(identity: &Identity) -> Result<RecipientSet, Error> {
 /// A set of a hybrid string and an X25519 string is not refused here, as in
 /// Go. See [`RecipientSet::check_labels`].
 ///
+/// Each plugin recipient of the set starts its plugin through `transport`
+/// when the set encrypts. The parse starts no plugin. Go
+/// `ParseRecipients` takes the UI of the client for the same reason.
+///
 /// # Errors
 ///
 /// The error of the first string that is refused, in list order:
 ///
 /// - [`Error::BadRecipient`] with [`BadRecipient::Malformed`] for a string
 ///   that is not a bech32 age recipient, with the Go text. That includes an
-///   `age1pq` string that is not a hybrid key of age.
-/// - [`Error::BadRecipient`] with [`BadRecipient::Plugin`] for a plugin
-///   recipient.
+///   `age1pq` string that is not a hybrid key of age, and a plugin recipient
+///   whose name makes a human-readable part of more than 83 characters.
 /// - [`Error::BadRecipient`] with [`BadRecipient::IdentityLine`] for a
 ///   string that holds an identity line. The error holds no part of it.
-pub fn parse_recipients<S: AsRef<OsStr>>(strs: &[S]) -> Result<RecipientSet, Error> {
+pub fn parse_recipients<S: AsRef<OsStr>>(
+    strs: &[S],
+    transport: &Arc<dyn Transport>,
+) -> Result<RecipientSet, Error> {
     let mut set = RecipientSet {
         strings: Vec::with_capacity(strs.len()),
         recipients: Vec::with_capacity(strs.len()),
+        transport: Arc::clone(transport),
     };
     let mut seen: HashSet<&[u8]> = HashSet::with_capacity(strs.len());
     for raw in strs {
@@ -133,7 +156,7 @@ pub fn parse_recipients<S: AsRef<OsStr>>(strs: &[S]) -> Result<RecipientSet, Err
         if seen.contains(s) {
             continue;
         }
-        let (string, recipient) = parse_recipient(s)?;
+        let (string, recipient) = parse_recipient(s, transport)?;
         seen.insert(s);
         set.strings.push(string);
         set.recipients.push(recipient);
@@ -142,7 +165,7 @@ pub fn parse_recipients<S: AsRef<OsStr>>(strs: &[S]) -> Result<RecipientSet, Err
 }
 
 /// Finds the class of one trimmed string and parses it. Go `parseRecipient`.
-fn parse_recipient(s: &[u8]) -> Result<(String, Parsed), Error> {
+fn parse_recipient(s: &[u8], transport: &Arc<dyn Transport>) -> Result<(String, Parsed), Error> {
     // Before any decode, so that no copy of a secret goes into an error.
     if holds_identity_line(s) {
         return Err(Error::BadRecipient(BadRecipient::IdentityLine));
@@ -161,7 +184,9 @@ fn parse_recipient(s: &[u8]) -> Result<(String, Parsed), Error> {
         }
         other => match other.strip_prefix(PLUGIN_RECIPIENT_PREFIX) {
             Some(name) if valid_plugin_name(name) => {
-                Err(Error::BadRecipient(BadRecipient::Plugin(text.to_owned())))
+                let recipient =
+                    PluginRecipient::new(text, Arc::clone(transport)).map_err(|_| malformed())?;
+                Ok((text.to_owned(), Parsed::Plugin(recipient)))
             }
             _ => Err(malformed()),
         },
@@ -204,18 +229,40 @@ impl RecipientSet {
         self.strings.is_empty()
     }
 
+    /// Gives the plugin name if the set is exactly one plugin recipient. Go
+    /// `SolePlugin`: `None` for two plugin recipients, for a plugin and a
+    /// native recipient, and for native recipients only.
+    pub fn sole_plugin(&self) -> Option<&str> {
+        match self.recipients.as_slice() {
+            [Parsed::Plugin(recipient)] => Some(recipient.name()),
+            _ => None,
+        }
+    }
+
+    /// The transport of the plugin recipients of the set.
+    pub(crate) fn transport(&self) -> &Arc<dyn Transport> {
+        &self.transport
+    }
+
     /// Checks the label rule of age for the set, before an encrypt. Go
     /// applies the rule in the encrypt. A caller that must refuse the set
     /// before it touches a file calls this function first. Each encrypt of
     /// the set also calls it.
     ///
-    /// A set with one class of recipients passes, with no work. For a mixed
-    /// set, the function gives the error of the encrypt of age in Go:
-    /// `encryptHdr` wraps each recipient in list order, and compares the
-    /// labels of each recipient with the labels of the first one after its
-    /// wrap. Thus the function seals a header in memory and drops it. A wrap
-    /// that fails before the first label mismatch, for example of a
-    /// low-order X25519 key, gives its error with its index, as in Go.
+    /// The check starts no plugin. A set with a plugin recipient passes,
+    /// with no work: the encrypt checks that set, as Go does. Thus the
+    /// order and the texts are the Go order and texts, for example the wrap
+    /// error of a plugin that does not start, or the labels of a plugin at
+    /// position 0. A set whose native recipients have one class also
+    /// passes, with no work.
+    ///
+    /// For a mixed set of native recipients only, the function gives the
+    /// error of the encrypt of age in Go: `encryptHdr` wraps each recipient
+    /// in list order, and compares the labels of each recipient with the
+    /// labels of the first one after its wrap. Thus the function seals a
+    /// header of the set in memory and drops it. A wrap that fails before
+    /// the first label mismatch, for example of a low-order X25519 key,
+    /// gives its error with its position, as in Go.
     ///
     /// # Errors
     ///
@@ -224,8 +271,19 @@ impl RecipientSet {
     /// - [`Error::IncompatibleRecipients`] for each other set of a hybrid
     ///   recipient and an X25519 recipient, in each order.
     pub fn check_labels(&self) -> Result<(), Error> {
-        let hybrid = |recipient: &Parsed| matches!(recipient, Parsed::Hybrid(_));
-        if !self.recipients.iter().any(hybrid) || self.recipients.iter().all(hybrid) {
+        if self
+            .recipients
+            .iter()
+            .any(|recipient| matches!(recipient, Parsed::Plugin(_)))
+        {
+            return Ok(());
+        }
+        let hybrids = self
+            .recipients
+            .iter()
+            .filter(|recipient| matches!(recipient, Parsed::Hybrid(_)))
+            .count();
+        if hybrids == 0 || hybrids == self.recipients.len() {
             return Ok(());
         }
         match envelope_crypt::seal(&self.age()) {

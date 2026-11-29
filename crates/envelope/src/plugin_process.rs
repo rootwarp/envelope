@@ -85,10 +85,16 @@ impl Transport for ProcessTransport {
             None => std::env::var_os("PATH"),
         };
         let path = find_plugin(&file, search_path.as_deref()).map_err(|reason| {
+            // Go wraps exec.ErrNotFound in plugin.NotFoundError, which adds
+            // the quoted name. exec.ErrDot has no such wrap.
+            let found = match reason {
+                LookupError::NotFound => format!("\"{name}\" plugin not found: "),
+                LookupError::Relative => String::new(),
+            };
             start_error(
                 PluginClass::NotFound,
                 name,
-                &format!("exec: \"{file}\": {reason}"),
+                &format!("{found}exec: \"{file}\": {reason}"),
             )
         })?;
         start_plugin(name, &path, phase, &plugin_dir(std::env::temp_dir()))
@@ -644,7 +650,7 @@ mod tests {
         assert_eq!(error.name(), "x");
         assert_eq!(
             error.line(),
-            "x plugin: couldn't start plugin: exec: \"age-plugin-x\": \
+            "x plugin: couldn't start plugin: \"x\" plugin not found: exec: \"age-plugin-x\": \
              executable file not found in $PATH"
         );
     }
@@ -948,13 +954,13 @@ mod tests {
     }
 
     #[test]
-    fn test_each_command_that_can_start_a_plugin_uses_the_process_transport() {
-        // A per-command test with a plugin needs the fake plugin. Until it
-        // exists, this test reads the source: the command function makes its
-        // session with session(), and no other code of the file makes one.
+    fn test_restore_and_verify_use_the_process_transport() {
+        // bind and split start the fake plugin in the tests of
+        // tests/plugin_encrypt.rs, through this transport. restore and verify
+        // start no plugin yet, so this test reads their source: the command
+        // function makes its session with session(), and no other code of
+        // the file makes one.
         for (command, file) in [
-            ("bind", include_str!("bind.rs")),
-            ("split", include_str!("split.rs")),
             ("restore", include_str!("restore.rs")),
             ("verify", include_str!("verify.rs")),
         ] {

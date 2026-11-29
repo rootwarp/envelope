@@ -17,11 +17,14 @@
 //!   [`RecipientSet::encrypt_bytes`] encrypts the manifest body.
 //! - [`parse_recipients`] trims the recipient strings, removes the
 //!   duplicates and finds the class of each string from its bech32
-//!   human-readable part. It parses X25519 and hybrid recipients. It refuses
-//!   a plugin recipient with [`BadRecipient::Plugin`], because this build
-//!   has no plugin support. [`RecipientSet::check_labels`] and each encrypt
-//!   of the set refuse a mixed set of hybrid and X25519 recipients with
-//!   [`Error::IncompatibleRecipients`], as age does. It starts no process.
+//!   human-readable part. It parses X25519, hybrid and plugin recipients,
+//!   and it starts no process. Each encrypt of a set with a plugin
+//!   recipient starts the plugin through the [`plugin::Transport`] of the
+//!   parse. [`RecipientSet::sole_plugin`] tells if the set is one plugin
+//!   recipient only. [`RecipientSet::check_labels`] and each encrypt of the
+//!   set refuse a mixed set of hybrid and X25519 recipients with
+//!   [`Error::IncompatibleRecipients`], as age does. For a set with a plugin
+//!   recipient, only the encrypt checks the labels, in list order.
 //! - [`new_bundle`] makes an identity bundle of format v1 (ADR-0013): a new
 //!   seed from `getrandom`, its public MAC key id, and the pin, that is the
 //!   seed wrapped to the recipients. [`Bundle::parse`] and
@@ -93,4 +96,21 @@ pub use set::{ManifestKeys, Set};
 pub mod plugin {
     pub use envelope_age::plugin::{Connection, Phase, Shutdown, Transport, valid_plugin_name};
     pub use envelope_age::{PluginClass, PluginError};
+
+    /// A transport that starts no plugin. Each spawn fails with the class
+    /// [`PluginClass::NotFound`]. A run with no transport of the binary, for
+    /// example a test, uses it. The set of a v1 split also holds it, because
+    /// that set has no plugin recipient.
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct NoTransport;
+
+    impl Transport for NoTransport {
+        fn spawn(&self, name: &str, _phase: Phase) -> Result<Connection, PluginError> {
+            Err(PluginError::new(
+                PluginClass::NotFound,
+                name,
+                "couldn't start plugin: this run has no plugin transport",
+            ))
+        }
+    }
 }

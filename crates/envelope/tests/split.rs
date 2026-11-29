@@ -475,17 +475,13 @@ impl RecipientDir {
 // TestSplitPassphraseRecipientUsage: a -recipient string that is not a
 // recipient is a usage error that names -recipient and quotes the string,
 // with the usage line of split. -out is not made. The Go binary gives each
-// text. A plugin recipient gets the same prefix, with the reason of this
-// build (known-differences.md).
+// text. A plugin recipient is a recipient, and a bad string after it is
+// still the usage error.
 #[test]
 fn test_split_bad_recipient_is_a_usage_error() {
     let dir = RecipientDir::new();
     let valid = dir.recipient();
     let plugin = "age1envfixture1qy94xp7l";
-    let plugin_reason = format!(
-        "-recipient: not an age recipient: \"{plugin}\": this build has no plugin support \
-         (use envelope-legacy)"
-    );
     let rows: Vec<(Vec<&str>, String)> = vec![
         (
             vec!["-recipient", "not-a-recipient"],
@@ -507,7 +503,10 @@ fn test_split_bad_recipient_is_a_usage_error() {
             vec!["-recipient", " bogus\t"],
             r#"-recipient: not an age recipient: "bogus""#.to_owned(),
         ),
-        (vec!["-recipient", plugin], plugin_reason),
+        (
+            vec!["-recipient", plugin, "-recipient", "bogus"],
+            r#"-recipient: not an age recipient: "bogus""#.to_owned(),
+        ),
     ];
     for (extra, reason) in rows {
         let name = format!("{extra:?}");

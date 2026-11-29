@@ -3,7 +3,7 @@
 //! rule of I-9, and the mixed v1 and v2 refusal of the input sets.
 
 use super::*;
-use crate::tests::kit::{bind_create, native};
+use crate::tests::kit::{FakePlugin, bind_create, native};
 use crate::{BindMode, BindOptions};
 
 /// A scratch directory with two native identities `a.txt` and `b.txt`, and
@@ -407,32 +407,30 @@ fn test_split_plugin_stub_with_no_recipient() {
     assert!(!include_str!("../../split.rs").contains("recipient_string("));
 }
 
-// A bundle that records a plugin recipient cannot be the recipient set of a
-// split in this build (FR-RS-11): with no -recipient, the split fails
-// before -out is touched and names -recipient. split -recipient with a
-// native recipient works with a bundle of the same pin, and the bundle and
-// the paper identity restore that set.
+// The Go-written bundle that records a plugin recipient and a native
+// recipient. With no -recipient, the split encrypts the payload to the
+// recorded set through the plugin. The only identity of that bundle is the
+// plugin stub, and this build cannot unwrap the pin with it. Thus the split
+// fails after the encrypt and writes no shard. A copy of the bundle with
+// the paper identity splits to the recorded set: the payload and the
+// manifest start the plugin one time each, and the paper identity restores
+// the set.
 #[test]
-fn test_split_recorded_plugin_recipient_needs_recipient() {
+fn test_split_recorded_plugin_recipient_encrypts_through_the_plugin() {
     let set = Bundled::new();
     let fixture_bundle = fixture("v2-plugin-and-native/bundle.txt");
+    let fake = FakePlugin::default();
     let mut options = set.options(&opaque_bytes(100), "out", &[]);
     options.identity_path = fixture_bundle.clone();
-    let (result, got) = split(&options, Deps::default());
-    let error = result.expect_err("a recorded plugin recipient");
-    assert!(
-        matches!(error, Error::RecordedPluginRecipient(_)),
-        "{error:?}"
-    );
-    assert!(!error.is_bad_recipient(), "not a usage error");
-    assert_eq!(
-        error.to_string(),
-        "the identity bundle records a recipient that this build cannot encrypt to; give \
-         native recipients with -recipient: not an age recipient: \"age1envfixture1qy94xp7l\": \
-         this build has no plugin support (use envelope-legacy)"
-    );
-    assert!(got.is_empty(), "{got}");
-    assert!(!options.out_dir.exists(), "-out was made");
+    let mut got = Vec::new();
+    let error = fake
+        .session()
+        .split(&options, &mut got)
+        .expect_err("the stub does not unwrap the pin");
+    assert!(matches!(error, Error::Pin(_)), "{error:?}");
+    assert_eq!(fake.spawns(), 1, "the payload only");
+    assert!(got.is_empty(), "{got:?}");
+    assert!(names(&options.out_dir).is_empty(), "a file was made");
 
     let paper = set.dir.join("paper.txt");
     crate::tests::kit::write_split_identity(
@@ -448,15 +446,22 @@ fn test_split_recorded_plugin_recipient_needs_recipient() {
     Session::new(Cancel::default())
         .bind(&BindOptions { mode }, &mut Vec::new())
         .expect("replace the identity");
-    let paper_recipient = Session::new(Cancel::default())
-        .recipient(&paper)
-        .expect("recipient")
-        .remove(0);
-    let mut options = set.options(&opaque_bytes(100), "paper", &[&paper_recipient]);
+    let fake = FakePlugin::default();
+    let mut options = set.options(&opaque_bytes(100), "paper", &[]);
     options.identity_path = paper_bundle;
-    let (result, got) = split(&options, Deps::default());
-    let report = result.expect("split -recipient");
-    assert_eq!(got, status(report.ciphertext_len, &options.out_dir));
+    let mut got = Vec::new();
+    let report = fake
+        .session()
+        .split(&options, &mut got)
+        .expect("split to the recorded set");
+    assert_eq!(
+        String::from_utf8(got).expect("UTF-8"),
+        status(report.ciphertext_len, &options.out_dir)
+    );
+    assert_eq!(
+        fake.seen().spawns,
+        vec![("envfixture".to_owned(), crate::plugin::Phase::Recipient); 2]
+    );
     let got = restore(
         &[fixture_bundle, paper],
         &options.out_dir,

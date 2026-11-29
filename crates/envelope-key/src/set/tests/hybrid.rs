@@ -164,7 +164,7 @@ fn test_set_of_two_hybrid_identities_decrypts_with_each() {
     assert_eq!(set.identities().len(), 2);
     for identity in set.identities() {
         let recipient = identity.recipient_string().expect("recipient");
-        let blob = crate::parse_recipients(&[recipient])
+        let blob = crate::recipients::tests::parse_recipients(&[recipient])
             .expect("parse")
             .encrypt_bytes(b"hybrid")
             .expect("encrypt");

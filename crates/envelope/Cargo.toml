@@ -52,3 +52,8 @@ required-features = ["fakeplugin"]
 [[test]]
 name = "fake_plugin"
 required-features = ["fakeplugin"]
+
+# bind and split of the binary with the fake age plugin.
+[[test]]
+name = "plugin_encrypt"
+required-features = ["fakeplugin"]

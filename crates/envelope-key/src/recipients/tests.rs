@@ -1,18 +1,34 @@
-//! The ported cases of `recipients_test.go` that need no plugin, and the
-//! classes of the recipient strings.
+//! The ported cases of `recipients_test.go`, and the classes of the
+//! recipient strings. A plugin recipient wraps through the in-memory fake
+//! plugin of the module `fake`.
 //!
 //! The tests make each test recipient string at run time with a small bech32
 //! encoder. A plugin name of a hardware key is assembled from two parts, so
 //! that the name of the key is not a literal under `crates/` (R1).
+
+pub(crate) mod fake;
 
 use std::ffi::OsStr;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use envelope_age::plugin::Phase;
+
 use super::*;
 use crate::error::BadRecipient;
 use crate::identity::Identity;
+use fake::{FakeTransport, LABELS, WRAP_MASK, fake_recipient};
+
+/// The transport of a set of native recipients: it starts no plugin.
+pub(crate) fn no_transport() -> Arc<dyn Transport> {
+    Arc::new(NoTransport)
+}
+
+/// Parses `strs` with no plugin transport.
+pub(crate) fn parse_recipients<S: AsRef<OsStr>>(strs: &[S]) -> Result<RecipientSet, Error> {
+    super::parse_recipients(strs, &no_transport())
+}
 
 fn decrypt(file: &[u8], identity: &Identity) -> Vec<u8> {
     let mut out = Vec::new();
@@ -167,6 +183,7 @@ fn parsed_order(set: &RecipientSet) -> Vec<String> {
         .map(|recipient| match recipient {
             Parsed::X25519(recipient) => recipient.to_string(),
             Parsed::Hybrid(recipient) => recipient.to_string(),
+            Parsed::Plugin(recipient) => recipient.as_str().to_owned(),
         })
         .collect()
 }
@@ -537,37 +554,239 @@ fn test_two_hybrid_recipients_give_their_stanzas_in_set_order() {
 }
 
 // TestParseRecipientsHRP, plugin: each other `age1<name>` is a plugin
-// recipient. This build refuses it with the plugin reason (FR-RS-11).
+// recipient. The parse starts no plugin. The encrypt starts the plugin
+// through the transport of the set, in the phase recipient-v1, and the
+// header holds the stanza of the plugin.
 #[test]
-fn test_parse_recipients_hardware_plugin_recipient_is_refused() {
+fn test_parse_recipients_hardware_plugin_recipient_is_a_plugin_recipient() {
     let s = plugin_recipient(&hardware_plugin());
     assert!(s.starts_with(&format!("age1{}1", hardware_plugin())), "{s}");
-    let error = parse_error(&[&s]);
-    assert_eq!(
-        error.to_string(),
-        format!(
-            "not an age recipient: \"{s}\": this build has no plugin support (use \
-             envelope-legacy)"
-        )
-    );
-    assert_eq!(bad_recipient(error), BadRecipient::Plugin(s));
+    let fake = FakeTransport::default();
+    let set = super::parse_recipients(&[&s], &fake.arc()).expect("a plugin recipient");
+    assert_eq!(set.strings(), std::slice::from_ref(&s));
+    assert_eq!(set.sole_plugin(), Some(hardware_plugin().as_str()));
+    assert!(fake.log().spawns.is_empty(), "the parse started a plugin");
+    let blob = set.encrypt_bytes(b"hardware").expect("encrypt");
+    let stanzas = header_stanzas(&blob);
+    assert_eq!(stanzas.len(), 1);
+    assert_eq!(stanzas[0].tag, hardware_plugin());
+    assert_eq!(fake.log().spawns, [(hardware_plugin(), Phase::Recipient)]);
 }
 
 // The plugin recipient of the Go fake plugin in a Go-written bundle is a
-// plugin recipient. The X25519 recipient of the same bundle parses.
+// plugin recipient. With the X25519 recipient of the same bundle, the
+// header has one stanza for each, in set order, and the X25519 identity
+// decrypts it.
 #[test]
-fn test_parse_recipients_go_written_plugin_recipient_is_refused() {
+fn test_parse_recipients_go_written_plugin_recipient_wraps_with_the_native() {
     let recorded = recorded_recipients(&fixture("v2-plugin-and-native/bundle.txt"));
     let [plugin, native] = recorded.as_slice() else {
         panic!("want two recorded recipients, got {}", recorded.len());
     };
     assert!(plugin.starts_with("age1envfixture1"), "{plugin}");
+    let fake = FakeTransport::default();
+    let set = super::parse_recipients(&[native, plugin], &fake.arc()).expect("the set");
+    assert_eq!(set.strings(), [native.clone(), plugin.clone()]);
+    assert_eq!(set.sole_plugin(), None);
+    assert_eq!(parsed_order(&set), [native.clone(), plugin.clone()]);
+    let identity = Identity::generate().expect("generate");
+    let mine = recipient(&identity);
+    let set = super::parse_recipients(&[&mine, plugin], &fake.arc()).expect("the set");
+    let blob = set.encrypt_bytes(b"either").expect("encrypt");
+    let tags: Vec<String> = header_stanzas(&blob).into_iter().map(|s| s.tag).collect();
+    assert_eq!(tags, ["X25519", "envfixture"]);
+    assert_eq!(decrypt(&blob, &identity), b"either");
+}
+
+// The plugin wraps the file key that the header MAC uses: the body of its
+// stanza is that key XOR 0x5a. Thus the key in the stanza opens the header.
+#[test]
+fn test_plugin_stanza_holds_the_file_key_of_the_header() {
+    let fake = FakeTransport::default();
+    let s = fake_recipient("envtest", 1);
+    let set = super::parse_recipients(&[&s], &fake.arc()).expect("the set");
+    let blob = set.encrypt_bytes(b"through the plugin").expect("encrypt");
+    struct Xor;
+    impl envelope_age::Identity for Xor {
+        fn unwrap(
+            &self,
+            stanzas: &[envelope_age::Stanza],
+        ) -> Result<envelope_age::FileKey, envelope_age::UnwrapError> {
+            let body: Vec<u8> = stanzas[0].body.iter().map(|b| b ^ WRAP_MASK).collect();
+            let key: [u8; 16] = body
+                .try_into()
+                .map_err(|_| envelope_age::UnwrapError::NoMatch)?;
+            Ok(envelope_age::FileKey::new(&key))
+        }
+    }
+    let mut out = Vec::new();
+    envelope_crypt::open(blob.as_slice(), &Xor)
+        .expect("the header MAC")
+        .read_to_end(&mut out)
+        .expect("the payload");
+    assert_eq!(out, b"through the plugin");
+}
+
+// TestSolePlugin: one plugin recipient is the sole plugin. Two plugins, a
+// plugin and a native recipient, and a native recipient are not.
+#[test]
+fn test_sole_plugin() {
+    let fake = FakeTransport::default();
+    let parse = |strs: &[&String]| super::parse_recipients(strs, &fake.arc()).expect("the set");
+    let (p1, p2) = (fake_recipient("envtest", 1), fake_recipient("envtest", 2));
+    let identity = Identity::generate().expect("generate");
+    let ns = recipient(&identity);
+    let one = |set: &RecipientSet| set.sole_plugin().map(str::to_owned);
+    assert_eq!(one(&parse(&[&p1])), Some("envtest".to_owned()));
     assert_eq!(
-        bad_recipient(parse_error(&[native, plugin])),
-        BadRecipient::Plugin(plugin.clone())
+        one(&parse(&[&p1, &format!(" {p1} ")])),
+        Some("envtest".to_owned())
     );
-    let set = parse_recipients(&[native]).expect("the native recipient parses");
-    assert_eq!(set.strings(), std::slice::from_ref(native));
+    assert_eq!(one(&parse(&[&p1, &p2])), None);
+    assert_eq!(one(&parse(&[&p1, &ns])), None);
+    assert_eq!(one(&parse(&[&ns, &p1])), None);
+    assert_eq!(one(&parse(&[&ns])), None);
+    assert_eq!(
+        new_recipient_set(&identity).expect("v1").sole_plugin(),
+        None
+    );
+    let (_, hybrid) = new_hybrid();
+    assert_eq!(one(&parse(&[&hybrid])), None, "age1pq is not the plugin pq");
+    assert!(fake.log().spawns.is_empty());
+}
+
+// The Labels mode of the fake plugin with a native recipient, in each
+// order: the label check of the natives passes and starts no plugin, and
+// the encrypt gives the label error of age, with the labels. The plugin
+// alone encrypts.
+#[test]
+fn test_labelled_plugin_with_a_native_recipient_gives_the_label_error() {
+    let fake = FakeTransport::default();
+    let labelled = fake_recipient("envtest", LABELS);
+    let identity = Identity::generate().expect("generate");
+    let ns = recipient(&identity);
+    for (strs, want) in [
+        (
+            [&labelled, &ns],
+            "incompatible recipients: [\"envelope-exclusive\"] and [] can't be mixed",
+        ),
+        (
+            [&ns, &labelled],
+            "incompatible recipients: [] and [\"envelope-exclusive\"] can't be mixed",
+        ),
+    ] {
+        let set = super::parse_recipients(&strs, &fake.arc()).expect("the set");
+        set.check_labels().expect("the natives are one class");
+        assert!(fake.log().spawns.is_empty(), "the check started a plugin");
+        let error = set.encrypt_bytes(b"labels").expect_err("a label mix");
+        assert_eq!(error.to_string(), want);
+        assert!(matches!(error, Error::Crypt(_)), "{error:?}");
+        fake.log().spawns.clear();
+    }
+    let alone = super::parse_recipients(&[&labelled], &fake.arc()).expect("the set");
+    assert!(alone.encrypt_bytes(b"labels").is_ok());
+}
+
+// A plugin recipient in a mixed native set: the label check passes and
+// starts no plugin, so the order and the texts are the order and the texts
+// of Go encryptHdr. The encrypt wraps each recipient in list order: a
+// plugin that does not start fails at #0, the labels of a plugin at #0
+// come before the mix of the natives, and a low-order key after the plugin
+// gives its index in the full set.
+#[test]
+fn test_mixed_natives_with_a_plugin_get_the_go_order_and_texts() {
+    let fake = FakeTransport::default();
+    let plugin = fake_recipient("envtest", 1);
+    let labelled = fake_recipient("envtest", LABELS);
+    let identity = Identity::generate().expect("generate");
+    let (x25519, (_, hybrid)) = (recipient(&identity), new_hybrid());
+    let low = low_order_x25519();
+    let rows: [(&[&String], &str); 4] = [
+        (
+            &[&labelled, &x25519, &hybrid],
+            "incompatible recipients: [\"envelope-exclusive\"] and [] can't be mixed",
+        ),
+        (&[&plugin, &x25519, &hybrid], MIXED),
+        (&[&x25519, &plugin, &hybrid], MIXED),
+        (
+            &[&plugin, &low, &hybrid],
+            "failed to wrap key for recipient #1: crypto/ecdh: bad X25519 remote ECDH input: \
+             low order point",
+        ),
+    ];
+    for (n, (strs, want)) in rows.iter().enumerate() {
+        let set = super::parse_recipients(strs, &fake.arc()).expect("the set");
+        assert!(
+            set.check_labels().is_ok(),
+            "row {n}: a set with a plugin is checked in the encrypt"
+        );
+        assert!(
+            fake.log().spawns.is_empty(),
+            "row {n}: the check started a plugin"
+        );
+        let error = set.seal().expect_err("a refused set");
+        assert_eq!(error.to_string(), *want, "row {n}");
+        assert_eq!(
+            fake.log().spawns.len(),
+            1,
+            "row {n}: the plugin did not wrap"
+        );
+        fake.log().spawns.clear();
+    }
+
+    // A plugin that does not start fails at #0, before the mix of the
+    // natives, as Go with no plugin on PATH.
+    let set = parse_recipients(&[&plugin, &x25519, &hybrid]).expect("the set");
+    assert!(
+        set.check_labels().is_ok(),
+        "a set with a plugin is checked in the encrypt"
+    );
+    assert_eq!(
+        set.encrypt_bytes(b"x").expect_err("no plugin").to_string(),
+        "failed to wrap key for recipient #0: envtest plugin: couldn't start plugin: this run \
+         has no plugin transport"
+    );
+}
+
+// FRYK05RecipientNeverAddIdentity, at the set: each encrypt starts the
+// plugin one time, in recipient-v1, and the client sends add-recipient and
+// never add-identity.
+#[test]
+fn test_each_encrypt_starts_the_plugin_once_and_never_sends_add_identity() {
+    let fake = FakeTransport::default();
+    let s = fake_recipient("envtest", 1);
+    let set = super::parse_recipients(&[&s], &fake.arc()).expect("the set");
+    set.encrypt_bytes(b"one").expect("encrypt");
+    set.seal().expect("seal");
+    let mut sink = Vec::new();
+    set.encrypt(&mut sink, &b"three"[..]).expect("encrypt");
+    let log = fake.log();
+    assert_eq!(
+        log.spawns,
+        vec![("envtest".to_owned(), Phase::Recipient); 3]
+    );
+    assert_eq!(log.commands.len(), 3);
+    for commands in &log.commands {
+        assert_eq!(commands.first().map(String::as_str), Some("add-recipient"));
+        assert!(
+            !commands.iter().any(|c| c == "add-identity"),
+            "{commands:?}"
+        );
+    }
+}
+
+// A plugin that is not on the transport gives the error of the transport
+// in the wrap error of age, with the index of the recipient.
+#[test]
+fn test_a_plugin_recipient_with_no_transport_fails_at_the_encrypt() {
+    let s = fake_recipient("envtest", 1);
+    let set = parse_recipients(&[&s]).expect("the parse needs no plugin");
+    let error = set.encrypt_bytes(b"x").expect_err("no plugin");
+    assert_eq!(
+        error.to_string(),
+        "failed to wrap key for recipient #0: envtest plugin: couldn't start plugin: this run \
+         has no plugin transport"
+    );
 }
 
 // Each plugin name of Go `validPluginName` is a plugin. A name that is not
@@ -577,11 +796,8 @@ fn test_parse_recipients_go_written_plugin_recipient_is_refused() {
 fn test_parse_recipients_plugin_names_of_go() {
     for name in ["envtest", "a", "a.b-c_d+0", "pq2", "pqx", "age"] {
         let s = plugin_recipient(name);
-        assert_eq!(
-            bad_recipient(parse_error(&[&s])),
-            BadRecipient::Plugin(s.clone()),
-            "{name}"
-        );
+        let set = parse_recipients(&[&s]).expect(name);
+        assert_eq!(set.sole_plugin(), Some(name));
     }
     for hrp in [
         "age1",
@@ -602,16 +818,14 @@ fn test_parse_recipients_plugin_names_of_go() {
 }
 
 // The bech32 crate refuses a human-readable part of more than 83
-// characters. Go accepts it as a plugin recipient. Both binaries refuse the
-// string as an age recipient (known-differences.md).
+// characters. Go accepts it as a plugin recipient. The Rust binary refuses
+// the string as an age recipient (known-differences.md).
 #[test]
 fn test_parse_recipients_long_plugin_name_is_malformed() {
     // 79 characters give a part of 83 characters: the limit of the crate.
     let longest = plugin_recipient(&"n".repeat(79));
-    assert_eq!(
-        bad_recipient(parse_error(&[&longest])),
-        BadRecipient::Plugin(longest.clone())
-    );
+    let set = parse_recipients(&[&longest]).expect("the longest name");
+    assert_eq!(set.sole_plugin(), Some("n".repeat(79).as_str()));
     let s = plugin_recipient(&"n".repeat(80));
     assert_eq!(
         bad_recipient(parse_error(&[&s])),
@@ -719,7 +933,8 @@ fn test_parse_recipients_bytes_that_are_not_utf8() {
     );
 }
 
-// The parse stops at the first refused string, in the order of the list.
+// The parse stops at the first refused string, in the order of the list. A
+// plugin recipient is not refused.
 #[test]
 fn test_parse_recipients_gives_the_first_error() {
     let plugin = plugin_recipient("envtest");
@@ -728,16 +943,11 @@ fn test_parse_recipients_gives_the_first_error() {
         bad_recipient(parse_error(&["bad", &plugin])),
         BadRecipient::Malformed(_)
     ));
-    assert!(matches!(
+    assert_eq!(
         bad_recipient(parse_error(&[&plugin, "bad"])),
-        BadRecipient::Plugin(_)
-    ));
-    // A refused string wins over the hybrid class, as the parse error of
-    // Go comes before the encrypt.
-    assert!(matches!(
-        bad_recipient(parse_error(&[&hybrid, &plugin])),
-        BadRecipient::Plugin(_)
-    ));
+        BadRecipient::Malformed(b"bad".to_vec())
+    );
+    assert!(parse_recipients(&[&hybrid, &plugin]).is_ok());
     assert!(matches!(
         bad_recipient(parse_error(&[&hybrid, "bad"])),
         BadRecipient::Malformed(_)
@@ -781,18 +991,4 @@ fn test_parse_recipients_identity_line_is_not_quoted() {
             "case {case}"
         );
     }
-}
-
-// The refusal comes before any encryption work: the parse gives no set, so
-// no header is sealed. A set holds X25519 recipients only, so it can never
-// wrap to a plugin, and no process starts (I-13).
-#[test]
-fn test_plugin_refusal_comes_before_any_encryption() {
-    let identity = Identity::generate().expect("generate");
-    let plugin = plugin_recipient(&hardware_plugin());
-    let result = parse_recipients(&[recipient(&identity), plugin]);
-    assert!(
-        matches!(result, Err(Error::BadRecipient(BadRecipient::Plugin(_)))),
-        "{result:?}"
-    );
 }

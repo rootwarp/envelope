@@ -10,7 +10,8 @@
 //!   strings. The private module `hpke` has their HPKE base mode for one
 //!   suite.
 //! - The stanza channel of the age plugin protocol, the plugin key strings,
-//!   and the interface to a plugin process ([`plugin`]).
+//!   the interface to a plugin process, and the plugin recipient
+//!   ([`plugin`]).
 //!
 //! The crate writes format code only (AD-2). Each primitive comes from a
 //! crate: `x25519-dalek` for the curve, `chacha20poly1305` for the AEAD,
@@ -152,8 +153,8 @@
 //!
 //! # Plugins
 //!
-//! The module [`plugin`] has the parts of the age plugin protocol that need
-//! no process:
+//! The module [`plugin`] has the age plugin protocol, with no process of
+//! its own:
 //!
 //! - [`plugin::StanzaReader`] and [`plugin::StanzaWriter`] read and write
 //!   the stanzas of the protocol over a byte stream. The grammar is the
@@ -176,11 +177,20 @@
 //!   plugin, then its stdout, and then ends the plugin through a
 //!   [`plugin::Shutdown`]. The crate `envelope` implements the transport
 //!   with a process.
+//! - [`plugin::PluginRecipient`] is a [`Recipient`] of the string
+//!   `age1<name>1…`. Its wrap runs the state machine `recipient-v1` of the
+//!   client through a [`plugin::Transport`], as `plugin.Recipient` of Go
+//!   does: `add-recipient`, grease two times in three, `wrap-file-key`,
+//!   `extension-labels` and `done`. It accepts each `recipient-stanza 0`,
+//!   at most one `labels`, and `error`. It answers `unsupported` to each
+//!   command that it does not know, and it refuses an answer of no stanza.
+//!   It never sends `add-identity`. [`seal_header`] checks the labels of
+//!   the plugin as for each other recipient.
 //!
 //! The module does no I/O of its own and starts no process. It reads and
-//! writes only the streams that the caller gives. The crate does not have
-//! the state machines of `recipient-v1` and `identity-v1`, so it cannot wrap
-//! or unwrap a file key through a plugin.
+//! writes only the streams that the caller or the transport gives. The
+//! crate does not have the state machine `identity-v1`, so it cannot unwrap
+//! a file key through a plugin.
 //!
 //! The Go reader has no limit on the length of a stanza line. The channel
 //! also has none. A plugin can thus make the line buffer of the reader as

@@ -11,6 +11,8 @@
 //! The two update modes write `<bundle>.tmp` and commit it by rename. The
 //! cancel token is read immediately before the rename. create reads the
 //! token immediately before the create of `-out`. Only create makes a seed.
+//! A wrap that fails with the token set gives the cancel, because a Ctrl-C
+//! also stops the plugin of the wrap.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -24,8 +26,8 @@ use crate::Session;
 use crate::error::Error;
 
 /// The options of [`Session::bind`]. The Go source is `BindOptions` in
-/// `internal/pipeline/bind.go`, with no `Terminal`: the Rust binary starts
-/// no plugin.
+/// `internal/pipeline/bind.go`, with no `Terminal`: the plugin of a wrap
+/// needs no terminal, and the session gives the transport.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindOptions {
     /// The mode and its inputs.
@@ -115,13 +117,14 @@ fn create(
     out: &Path,
 ) -> Result<BindReport, Error> {
     let lines = identity_lines(identity_paths)?;
-    let recipients = parse_recipients(recipients)?;
+    let recipients = parse_recipients(recipients, &session.transport())?;
     // Go NewBundle refuses an empty set before it checks the lines, so an
     // empty set wins over a line that is not UTF-8.
     if recipients.is_empty() {
         return Err(envelope_key::Error::BundleNoRecipient { listing: true }.into());
     }
-    let mut bundle = new_bundle(&as_strs(&lines)?, &recipients)?;
+    let mut bundle =
+        new_bundle(&as_strs(&lines)?, &recipients).map_err(|e| canceled_or(session, e.into()))?;
     before_commit(session);
     // The O_EXCL create of write_new is the commit. A cancel seen here
     // returns before -out exists.
@@ -143,25 +146,27 @@ fn add_recipient(
     // and the unwrap cannot see a file that replaced this one.
     let file = IdentityFile::read_bundle_file(path)?;
     let mut bundle = file.bundle()?;
-    let extra = parse_recipients(recipients)?;
+    let transport = session.transport();
+    let extra = parse_recipients(recipients, &transport)?;
     if extra.is_empty() {
         return Err(envelope_key::Error::BundleNoRecipient { listing: false }.into());
     }
-    // The full set is parsed before the set is loaded, as in Go. A recorded
-    // plugin recipient is refused here, because this build cannot wrap to
-    // it.
+    // The full set is parsed before the set is loaded, as in Go. The parse
+    // starts no plugin.
     let all: Vec<&str> = bundle
         .recipients()
         .iter()
         .chain(extra.strings())
         .map(String::as_str)
         .collect();
-    parse_recipients(&all)?;
+    parse_recipients(&all, &transport)?;
     let set = Set::from_files(
         std::slice::from_ref(&file),
         Arc::clone(session.cancel().flag()),
     )?;
-    bundle.add_recipients(&set, &extra)?;
+    bundle
+        .add_recipients(&set, &extra)
+        .map_err(|e| canceled_or(session, e.into()))?;
     commit(session, &mut bundle, path)
 }
 
@@ -191,6 +196,18 @@ fn commit(session: &Session, bundle: &mut Bundle, path: &Path) -> Result<BindRep
             other => Error::Key(other),
         })?;
     Ok(report(path, bundle))
+}
+
+/// Gives the cancel if the token is set, else `error`. A Ctrl-C of the
+/// terminal also stops the plugin of a wrap, so the wrap fails with an
+/// error of the plugin. The token tells the cancel from a failure of the
+/// plugin. The bind made no file at this point.
+fn canceled_or(session: &Session, error: Error) -> Error {
+    if session.cancel().is_set() {
+        Error::Canceled
+    } else {
+        error
+    }
 }
 
 /// Runs the seam `before_bundle_commit`. A test sets the token there.

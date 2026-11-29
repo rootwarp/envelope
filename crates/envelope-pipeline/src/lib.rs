@@ -26,6 +26,11 @@
 //!   shard counts of `split` with the Go rules. The Go source is
 //!   `internal/pipeline/split.go`.
 //!
+//! `bind` and `split` encrypt to a plugin recipient through the transport
+//! of the session. Each encrypt starts the plugin one time, in the phase
+//! `recipient-v1`, and needs no card. `split` warns before any plugin
+//! starts if its set is one plugin recipient only.
+//!
 //! `restore` and `verify` get manifest v2 through
 //! [`envelope_key::ManifestKeys`], with no code of their own. A plugin
 //! identity loads, and its attempt fails with the diagnosis of
@@ -140,6 +145,15 @@ impl Session {
         &self.deps
     }
 
+    /// The transport that starts each plugin of the run. A session with no
+    /// transport gives [`plugin::NoTransport`], which starts no plugin.
+    pub(crate) fn transport(&self) -> Arc<dyn plugin::Transport> {
+        match &self.deps.transport {
+            Some(transport) => Arc::clone(transport),
+            None => Arc::new(plugin::NoTransport),
+        }
+    }
+
     /// The cancellation token of the run.
     pub fn cancel(&self) -> &Cancel {
         &self.cancel
@@ -224,9 +238,9 @@ impl Session {
 
     /// Encrypts `options.in_path` and writes a shard set to
     /// `options.out_dir`. The status lines go to `status`: the warning for a
-    /// `-recipient` set that shares no string with the bundle, then
-    /// `encrypted <c> bytes`, then `wrote <n> shards to <out>`. The steps
-    /// are in the module `split`.
+    /// set of one plugin recipient, the warning for a `-recipient` set that
+    /// shares no string with the bundle, then `encrypted <c> bytes`, then
+    /// `wrote <n> shards to <out>`. The steps are in the module `split`.
     ///
     /// The set is v1 if and only if the identity is a bare file identity and
     /// `options.recipients` is empty (I-9). Else it is v2: the payload is
@@ -247,11 +261,17 @@ impl Session {
     ///   with no `-recipient`, and `ErrNoPin` at the pin step with one.
     /// - After the identity file and before `-out` is touched: the errors of
     ///   [`envelope_key::parse_recipients`], for which
-    ///   [`Error::is_bad_recipient`] can be true,
-    ///   [`Error::RecordedPluginRecipient`] for a recorded plugin recipient
-    ///   with no `-recipient`, and the errors of
-    ///   [`envelope_key::RecipientSet::check_labels`]. A mixed set gives
+    ///   [`Error::is_bad_recipient`] can be true, and the errors of
+    ///   [`envelope_key::RecipientSet::check_labels`]. A mixed set of
+    ///   native recipients gives
     ///   [`envelope_key::Error::IncompatibleRecipients`].
+    /// - After `-out` is made: the error of a plugin that does not wrap the
+    ///   file key, with the Go text `failed to wrap key for recipient #<i>`,
+    ///   and the label error of a set with a plugin recipient, in list
+    ///   order, as in Go.
+    /// - [`Error::Canceled`] for a wrap that fails with the token set: a
+    ///   Ctrl-C also stops the plugin. The abort removes each file that the
+    ///   split made.
     /// - For v2, after the encrypt and before the first shard write: the
     ///   error of the pin unwrap. No shard and no manifest is written.
     /// - [`Error::OutDirNotEmpty`] for an `-out` with an entry.

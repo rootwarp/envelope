@@ -141,67 +141,97 @@ as an empty directory with mode 0700 in both binaries.
 The Rust binary finds the class of a recipient string from its bech32
 human-readable part, as the Go binary does. The rules apply to each
 recipient string that the binary parses, for example a `-recipient` value
-and a recorded recipient of a bundle. These rows are different:
+and a recorded recipient of a bundle. Both binaries encrypt to a plugin
+recipient `age1<name>1…` through the plugin `age-plugin-<name>`, with the
+same texts. These rows are different:
 
 | Input | Go binary | Rust binary |
 |---|---|---|
-| A plugin recipient `age1<name>1…`, for example `age1envfixture1qy94xp7l` of `fixtures/v2-plugin-and-native/bundle.txt` | uses the recipient. The plugin `age-plugin-<name>` starts when the file key is wrapped | `ErrBadRecipient` with the text `not an age recipient: "<string>": this build has no plugin support (use envelope-legacy)`. No process starts |
-| A plugin recipient with a plugin name of more than 79 characters | uses the recipient, as in the row above | `ErrBadRecipient` with the text `not an age recipient: "<string>"`, with no plugin reason |
+| A plugin recipient with a plugin name of more than 79 characters, that is a human-readable part `age1<name>` of more than 83 characters | uses the recipient. The plugin `age-plugin-<name>` starts when the file key is wrapped | `ErrBadRecipient` with the text `not an age recipient: "<string>"`. No process starts |
 | An identity file or an identity bundle with a plugin identity line whose plugin name has more than 71 characters, that is a human-readable part `AGE-PLUGIN-<name>-` of more than 83 characters | reads the file, and the plugin line is an identity of the run | `identity file is invalid` for the full file. No process starts |
 | A string that holds the prefix of an identity line, in uppercase or in lowercase, for example an X25519 identity line in place of its recipient | `ErrBadRecipient` with the text `not an age recipient: "<the line>"` | `ErrBadRecipient` with the text `not an age recipient: the value is an identity line, which is secret` |
-| `split -recipient` with a mixed set: a hybrid recipient and an X25519 recipient, in each order, with each identity | `incompatible recipients: can't mix post-quantum and classic recipients, or the file would be vulnerable to quantum computers`, exit code 1. `-out` is made with mode 0700 before the encrypt refuses the set, and stays empty. A missing `-in` gives `open <in>: no such file or directory` after `-out` is made. A low-order X25519 key, also in a hybrid recipient, gives `failed to wrap key for recipient #<i>: …` if age wraps it before the first label mismatch | the same texts and exit code 1. `-out` is not made |
-| `split -recipient` with a mixed set, when the mkdir or the chmod of `-out` fails for a reason that a stat does not show, or when `-in` is a path that the mkdir of Go makes. Examples: a parent of `-out` with no write permission (`mkdir ro/o: permission denied`), an empty `-out` whose chmod fails (`-out /var/empty` gives `chmod /var/empty: operation not permitted`), and `-in same -out same` | the error of the mkdir or of the chmod, exit code 1. For `-in same -out same`, the text of the mixed set, exit code 1 | the next error that a check with no change finds, for example `open nope: no such file or directory` for a missing `-in`, else the error of the label check: the text of the mixed set, or the wrap error of a low-order key. Exit code 1. No file changes |
+| `split -recipient` with a mixed set of native recipients only: a hybrid recipient and an X25519 recipient, in each order, with each identity | `incompatible recipients: can't mix post-quantum and classic recipients, or the file would be vulnerable to quantum computers`, exit code 1. `-out` is made with mode 0700 before the encrypt refuses the set, and stays empty. A missing `-in` gives `open <in>: no such file or directory` after `-out` is made. A low-order X25519 key, also in a hybrid recipient, gives `failed to wrap key for recipient #<i>: …` if age wraps it before the first label mismatch | the same texts and exit code 1. `-out` is not made |
+| `split -recipient` with a mixed set of native recipients only, when the mkdir or the chmod of `-out` fails for a reason that a stat does not show, or when `-in` is a path that the mkdir of Go makes. Examples: a parent of `-out` with no write permission (`mkdir ro/o: permission denied`), an empty `-out` whose chmod fails (`-out /var/empty` gives `chmod /var/empty: operation not permitted`), and `-in same -out same` | the error of the mkdir or of the chmod, exit code 1. For `-in same -out same`, the text of the mixed set, exit code 1 | the next error that a check with no change finds, for example `open nope: no such file or directory` for a missing `-in`, else the error of the label check: the text of the mixed set, or the wrap error of a low-order key. Exit code 1. No file changes |
+| A plugin that fails the wrap with a line that is not a stanza, for example `age-plugin-envgarbage` of the tests | `failed to wrap key for recipient #<i>: <name> plugin: malformed stanza opening line: "<the line>"`, exit code 1 | the same text with no quoted line, exit code 1 |
+| A plugin that gives a stanza of the type `scrypt` in its wrap, in `bind` or `split` | writes the stanza in the header, exit code 0. A Go restore with a native identity of the set opens the set. A Rust restore refuses each header with an scrypt stanza | `failed to wrap key for recipient #<i>: malformed stanza: a type or an argument is empty or has a byte outside 33 to 126, or the type is scrypt`, exit code 1. `bind` writes no bundle. `split` leaves an empty `-out` |
 
 The reasons:
 
-- The Rust binary has no plugin support, and it starts no process (I-13).
-  The reason of the first row names the Go binary, which has plugin
-  support.
 - The `bech32` crate refuses a human-readable part of more than 83
   characters. The Go decoder has no limit.
-- No error text of the Rust binary holds an identity line (I-17). The Go
-  binary quotes each string that it refuses.
+- No error text of the Rust binary holds an identity line or a line of the
+  plugin channel (I-17). The Go binary quotes each string that it refuses.
 - The Rust binary checks the label rule of age for the `-recipient` set
   before it touches a file, with the wraps of age in list order. Go checks
   the rule in the encrypt, after it makes `-out` and opens `-in`. The Rust binary gives each error of these
   two steps that a check with no change finds: a `-out` with an entry, a
   `-out` that is not a directory, a parent of `-out` that is not a
   directory, and a `-in` that does not open.
+- The check before `-out` is for a set of native recipients only, so it
+  starts no plugin. A plugin gives its labels in its wrap. Thus a set with
+  a plugin recipient gets the order and the texts of Go in each binary:
+  `-out` is made, `-in` is opened, and the encrypt wraps in list order. For
+  example, a plugin that is not on `PATH` at position 0 gives `failed to
+  wrap key for recipient #0: …` before the text of a mixed set. The mode
+  `Labels` of the fake plugin gives its label error.
+- The Rust reader refuses each header with an scrypt stanza
+  ([Age headers with no stanza or with an scrypt stanza](#age-headers-with-no-stanza-or-with-an-scrypt-stanza)).
+  Thus the Rust writer refuses an scrypt stanza of a plugin. A set that
+  the Rust binary writes is a set that the Rust binary can restore.
+
+## The plugin process
+
+The Rust binary starts a plugin with the rules of the Go client: an
+absolute `PATH` entry, the temporary directory as the working directory,
+and the stderr of the plugin to `/dev/null`. The texts of a failed start are
+the Go texts. Two classes are different:
+
+| Input | Go binary | Rust binary |
+|---|---|---|
+| The first `age-plugin-<name>` on `PATH` is in a relative entry, for example `.` or an empty entry | the error `couldn't start plugin: exec: "age-plugin-<name>": cannot run executable found relative to current directory`. The diagnosis of a plugin identity puts it in the protocol class | the same text. The error has the class "not found" |
+| A plugin that sends `msg`, `request-secret`, `request-public` or `confirm` in a wrap of `bind` or `split` | with a terminal: shows the `msg` text on the terminal and answers `ok`, asks on the terminal for the value of a `request-secret` or a `request-public` and gives it, and answers a `confirm` after it shows the prompt. After 5 seconds with no answer of the plugin, it writes `waiting on age-plugin-<name>...` on the terminal. With no terminal: the answer `fail` | the answer `fail` to each of these commands, also with a terminal. No `waiting on` line |
+
+The reasons:
+
+- The Go binary gives the client of a wrap a UI (`key.NewClientUI`). The
+  Rust client has no UI for a wrap yet. Its answers are the answers of the
+  Go library with no UI callback. `age-plugin-yubikey` sends none of these
+  commands in a wrap, so a wrap to its recipient gives the same result in
+  each binary.
+- The transport of the Rust binary refuses the relative hit in its lookup,
+  before a start, as Go `execabs` does. The lookup gives each refusal the
+  class "not found". A wrap does not use the class, so `bind` and `split`
+  give the same stderr as Go. The diagnosis of a plugin identity uses the
+  class, and the Rust binary does not decrypt with a plugin identity yet.
 
 ## Plugin identities and hardware recipients
 
-The Rust binary has no plugin support (FR-RS-11). It loads an `AGE-PLUGIN-`
-identity line, and starts no process. The attempt of that identity fails
-with the diagnosis `plugin identity cannot decrypt: this build has no
-plugin support (use envelope-legacy)`, and the other identities are still
-tried. The Go binary starts the plugin `age-plugin-<name>` and asks for a
-PIN on the terminal. Thus these rows are different. Each row of the Go
-binary is for a machine with the plugin and a terminal. The Rust row is the
-same on each machine.
+The Rust binary cannot decrypt with a plugin identity yet (FR-RS-11). It
+loads an `AGE-PLUGIN-` identity line, and starts no process for it. The
+attempt of that identity fails with the diagnosis `plugin identity cannot
+decrypt: this build has no plugin support (use envelope-legacy)`, and the
+other identities are still tried. The Go binary starts the plugin
+`age-plugin-<name>` and asks for a PIN on the terminal. Thus these rows are
+different. Each row of the Go binary is for a machine with the plugin and a
+terminal. The Rust row is the same on each machine.
 
 | Input | Go binary | Rust binary |
 |---|---|---|
 | `restore` or `verify` with `fixtures/v2-plugin-and-native/bundle.txt` alone: the only identity is a plugin stub | stderr `using <path of the plugin>`, then the plugin unwraps the pin and decrypts, exit code 0. With no terminal: `this identity needs a PIN and there is no terminal to ask on`, exit code 1 | `plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy): <in>/manifest.age`, exit code 1, no report, no file changes |
 | `restore` or `verify` with a bundle that holds a plugin stub and a native identity that opens the set, for example `-identity bundle.txt -identity paper.txt` of `fixtures/v2-plugin-and-native`, or `-identity id.txt -identity stub.txt` | stderr `this run needs <n> plugin interactions, each of which may prompt` before the other lines. Exit code 0 | the same exit code, files and stdout. stderr has no line about the plugin |
-| `split` with a bundle that records a plugin recipient and no `-recipient`, for example `fixtures/v2-plugin-and-native/bundle.txt` | the plugin wraps the file key, and the split writes a v2 shard set, exit code 0. With no plugin on `PATH`: `failed to wrap key for recipient #0: ...`, exit code 1, and an empty `-out` | `the identity bundle records a recipient that this build cannot encrypt to; give native recipients with -recipient: not an age recipient: "<string>": this build has no plugin support (use envelope-legacy)`, exit code 1. `-out` is not made |
-| `split -recipient <native>` with a bundle whose only identity is a plugin stub | the plugin unwraps the pin, and the split writes a v2 shard set, exit code 0. With no terminal: `this identity needs a PIN and there is no terminal to ask on`, exit code 1, and an empty `-out` | `identity bundle pin: plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy)`, exit code 1, and an empty `-out` with mode 0700 |
-| `bind -bundle bundle.txt -add-recipient <native>` with a bundle that records a plugin recipient | the plugin unwraps the pin, and the seed is wrapped to the larger set, exit code 0. With no terminal: `this identity needs a PIN and there is no terminal to ask on`, exit code 1 | `not an age recipient: "<string>": this build has no plugin support (use envelope-legacy)`, the usage lines of `bind`, exit code 2, no file changes |
-| A split to one plugin recipient | the warning `only one recipient (<string>): if that key is lost, ...` | no warning: the Rust binary refuses each plugin recipient before the split |
+| `split` with a bundle whose only identity is a plugin stub, with or with no `-recipient`, for example `fixtures/v2-plugin-and-native/bundle.txt` | the plugin wraps the file key and unwraps the pin, and the split writes a v2 shard set, exit code 0. With no terminal: `this identity needs a PIN and there is no terminal to ask on`, exit code 1, and an empty `-out` | each plugin recipient wraps the file key. Then `identity bundle pin: plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy)`, exit code 1, and an empty `-out` with mode 0700 |
+| `bind -bundle bundle.txt -add-recipient <native>` with a bundle whose only identity is a plugin stub | the plugin unwraps the pin, and the seed is wrapped to the larger set, exit code 0. With no terminal: `this identity needs a PIN and there is no terminal to ask on`, exit code 1 | `identity bundle pin is corrupt: plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy)`, exit code 1, no file changes |
+
+With no plugin on `PATH`, `split` to a recorded plugin recipient gives the
+same stderr in both binaries: `failed to wrap key for recipient #0: ...`,
+exit code 1, and an empty `-out`.
 
 The reasons:
 
-- The Rust binary has no plugin support, and it starts no process (I-13).
-  Each Rust text that is not a Go text names `envelope-legacy`, the Go
-  binary.
-- The Go lines about the plugin describe the plugin interactions. The Rust
-  binary has none.
-- A recorded plugin recipient cannot be the recipient set of a Rust split.
-  The text names `-recipient`, because `split -recipient` with native
-  recipients works with that bundle if a native identity unwraps the pin.
-- `bind -add-recipient` parses the full recipient set before the unwrap, as
-  Go does. The Rust parse refuses the recorded plugin recipient with
-  `ErrBadRecipient`, and the binary gives the usage error of Go `bindAction`
-  for that sentinel.
+- The Rust binary has no client of the state machine `identity-v1` yet. Each
+  Rust text that is not a Go text names `envelope-legacy`, the Go binary.
+- The Go lines about the plugin describe the plugin interactions of an
+  unwrap. The Rust binary has none. A wrap needs no interaction.
 
 ## The text of a cancel
 
@@ -226,6 +256,16 @@ id.txt` with a SIGINT 0.15 s to 0.2 s after the start, on a `(3, 5)` set of
 point of the copy of the payload gives `payload: context canceled` in each
 binary. The second signal stops each binary.
 
+A Ctrl-C of the terminal also stops the plugin of a wrap, because the
+plugin is in the process group of Envelope. The wrap then fails. The Rust
+binary reads the token after a failed wrap, and the Go binary does not.
+Thus these rows are different also in the file effect:
+
+| Window of the signal | Go binary | Rust binary |
+|---|---|---|
+| A Ctrl-C in the wrap of a plugin recipient in `split`, for the payload or for `manifest.age` | the wrap error of the plugin, for example `failed to wrap key for recipient #<i>: <name> plugin: failed to read line: EOF`, exit code 1. In the wrap of `manifest.age`, the shards stay in `-out` with no `manifest.age`, so a new split into the same `-out` fails | `context canceled`, exit code 1. The split removes each file that it made and keeps the empty `-out` with mode 0700 (I-15) |
+| A Ctrl-C in the wrap of a plugin recipient in `bind` | the wrap error of the plugin, exit code 1, no file changes | `context canceled`, exit code 1, no file changes |
+
 ## AGEDEBUG=plugin
 
 With `AGEDEBUG=plugin`, the Go binary writes this line first on stderr for
@@ -236,10 +276,12 @@ AGEDEBUG=plugin is set; this is unsafe with a real secret because it writes the 
 ```
 
 The Rust binary writes no line, and the variable has no effect
-(architecture section 10). The reason: the Rust binary starts no plugin, so
-no plugin protocol and no PIN can go to stderr. The exit codes, stdout and
-the file effects are the same. A later phase of the port that adds plugins
-adds the warning and removes this section.
+(architecture section 10). The Go binary also copies the plugin protocol
+and the stderr of the plugin to its stderr. The Rust binary does not, so no
+plugin protocol, no file key and no PIN can go to stderr. The Rust binary
+starts a plugin only to wrap a file key, and that wrap asks for no PIN. The
+exit codes, stdout and the file effects are the same. A later phase of the
+port adds the warning and the copy, and removes this section.
 
 ## Age headers with no stanza or with an scrypt stanza
 
@@ -265,15 +307,19 @@ an scrypt stanza for a reader with no passphrase. Envelope has no passphrase.
 The C2SP vectors `scrypt_and_x25519` and `empty` expect a header failure, and
 the list of vectors in `fixtures/vectors/README.md` uses this rule.
 
-No set that the Go binary wrote has such a header:
+A set that the Go binary wrote has such a header only through a plugin:
 
 - `age.Encrypt` refuses a list of no recipients (`no recipients specified`),
   so each Go-written header has a stanza.
 - The Go binary has no passphrase path
-  (`legacy/internal/key/recipients.go`), so it writes no scrypt stanza.
+  (`legacy/internal/key/recipients.go`), so it makes no scrypt stanza.
 - An scrypt recipient of `filippo.io/age` has a random label. `age.Encrypt`
-  refuses recipients with different labels, so no age writer puts an scrypt
-  stanza and an X25519 stanza in one header.
+  refuses recipients with different labels, so no scrypt recipient of age
+  puts its stanza in a header with an X25519 stanza.
+- A plugin can give a stanza of the type `scrypt` in its wrap. The Go
+  binary writes that stanza in the header. The Rust binary refuses it in
+  the wrap ([Recipient strings](#recipient-strings)), so the Rust binary
+  writes no such header.
 
 ## The JSON reader of the manifest
 
@@ -343,9 +389,9 @@ binary. The run fails in these conditions:
   `hybrid/` and `mixed/`) gives exit code 0, or changes a file of the run
   directory. A Go run with an accepted `files` difference can change files.
 
-No case of `fixtures/malformed` differs. The exit code differs only for a
-plugin case and for the hidden completion flag and the Powershell shell of the
-Go completion scripts. The section of each row gives the reason.
+No case of `fixtures/malformed` differs. The exit code differs only for the
+hidden completion flag and the Powershell shell of the Go completion scripts.
+The section of each row gives the reason.
 
 | Key | Results | Exit codes (Rust, Go) | Section |
 |---|---|---|---|
@@ -380,9 +426,8 @@ Go completion scripts. The section of each row gives the reason.
 | `plugin/verify` | stderr | 1, 1 | [Plugin identities and hardware recipients](#plugin-identities-and-hardware-recipients) |
 | `plugin/restore-with-paper` | stderr | 0, 0 | [Plugin identities and hardware recipients](#plugin-identities-and-hardware-recipients) |
 | `plugin/verify-with-paper` | stderr | 0, 0 | [Plugin identities and hardware recipients](#plugin-identities-and-hardware-recipients) |
-| `plugin/split` | stderr, files | 1, 1 | [Plugin identities and hardware recipients](#plugin-identities-and-hardware-recipients) |
 | `plugin/split-native-recipient` | stderr | 1, 1 | [Plugin identities and hardware recipients](#plugin-identities-and-hardware-recipients) |
-| `plugin/add-recipient` | exit, stderr | 2, 1 | [Plugin identities and hardware recipients](#plugin-identities-and-hardware-recipients) |
+| `plugin/add-recipient` | stderr | 1, 1 | [Plugin identities and hardware recipients](#plugin-identities-and-hardware-recipients) |
 | `env/agedebug-keygen` | stderr | 2, 2 | [AGEDEBUG=plugin](#agedebugplugin) |
 | `env/agedebug-restore` | stderr | 0, 0 | [AGEDEBUG=plugin](#agedebugplugin) |
 | `env/agedebug-recipient` | stderr | 0, 0 | [AGEDEBUG=plugin](#agedebugplugin) |

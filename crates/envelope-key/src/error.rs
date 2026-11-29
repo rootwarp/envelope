@@ -112,10 +112,6 @@ pub enum BadRecipient {
     /// after the trim. A recipient is public, so the text quotes the string,
     /// as Go `%q` does.
     Malformed(Vec<u8>),
-    /// The string is a plugin recipient `age1<name>1…`. This build has no
-    /// plugin support, and it starts no process (I-13). The value is the
-    /// string after the trim.
-    Plugin(String),
     /// The string holds an identity line. The error holds no part of the
     /// string, because an identity line is a secret (I-17).
     IdentityLine,
@@ -129,19 +125,11 @@ impl BadRecipient {
             BadRecipient::Malformed(recipient) => {
                 text.extend_from_slice(quote(recipient).as_bytes());
             }
-            BadRecipient::Plugin(recipient) => {
-                text.extend_from_slice(quote(recipient.as_bytes()).as_bytes());
-                text.extend_from_slice(PLUGIN_REASON.as_bytes());
-            }
             BadRecipient::IdentityLine => text.extend_from_slice(IDENTITY_LINE_REASON.as_bytes()),
         }
         text
     }
 }
-
-/// The reason after the quoted plugin recipient. The text is not a Go text:
-/// the Go binary uses the plugin.
-const PLUGIN_REASON: &str = ": this build has no plugin support (use envelope-legacy)";
 
 /// The text of [`Error::NoPluginSupport`]. The text is not a Go text: the Go
 /// binary starts the plugin.
@@ -334,11 +322,6 @@ mod tests {
             (
                 Error::BadRecipient(BadRecipient::Malformed(b"identity.txt".to_vec())),
                 r#"not an age recipient: "identity.txt""#,
-            ),
-            (
-                Error::BadRecipient(BadRecipient::Plugin("age1envtest1qqqqqq".to_owned())),
-                "not an age recipient: \"age1envtest1qqqqqq\": this build has no plugin \
-                 support (use envelope-legacy)",
             ),
             (
                 Error::BadRecipient(BadRecipient::IdentityLine),

@@ -342,7 +342,7 @@ Either one alone restores it. Read [Hardware identities](#hardware-identities)
 for the full rules. Use test material only (see the v0 usage policy).
 
 The commands of this example call `envelope-legacy`, the Go binary. The Rust
-binary has no plugin support.
+binary cannot yet decrypt with a plugin identity.
 
 You need `age-plugin-yubikey` on `PATH` (see
 [Install the plugin](#install-the-plugin)). On Linux and BSD, `pcscd` must be
@@ -719,14 +719,11 @@ file is mode `0600`, valid UTF-8, and holds no 32-byte cleartext secret.
 Ctrl-C during `bind` leaves the bundle exactly as it was.
 
 The Rust binary and a bundle that records a hardware recipient: the Rust
-binary has no plugin support, so it cannot encrypt to a hardware recipient.
-`restore` and `verify` work with such a bundle if a native identity of the
-run, for example the paper identity, unwraps the pin. `split` to the
-recorded recipients fails before it writes a file, and the error names
-`-recipient`. `split -recipient` with native recipients works, and the
-warning for a set that shares no recipient with the bundle applies.
-`bind -add-recipient` on such a bundle fails, because the Rust binary cannot
-wrap the seed to the hardware recipient. Use the Go binary for these cases.
+binary encrypts to the hardware recipient with no card, but it cannot yet
+unwrap the pin with a plugin identity. `restore`, `verify`, `split` and
+`bind -add-recipient` work with such a bundle if a native identity of the
+run, for example the paper identity, unwraps the pin. See
+[Hardware identities and the Rust binary](#hardware-identities-and-the-rust-binary).
 
 #### The rotation trap
 
@@ -776,7 +773,7 @@ envelope split -identity bundle.txt -in secret.bin -out shards/ -k 3 -n 5
 - Recipient-side `Wrap` still starts plugin processes: a split to one plugin recipient spawns two (payload and manifest). For PIV both are card-free. Envelope does not budget those, because nothing under `internal/` may assume that of an arbitrary plugin.
 - `-recipient` takes only a bech32 age recipient. There is no passphrase path, ever.
 - A `-recipient` set of a hybrid recipient and an X25519 recipient is refused. See [Hybrid recipients](#hybrid-recipients).
-- The Rust binary has no plugin support, so it refuses a plugin recipient such as `age1yubikey1…` and names `envelope-legacy` in the error.
+- The Rust binary encrypts to a plugin recipient such as `age1yubikey1…` in the same way, with the same warning. It cannot yet unwrap the pin with a plugin identity, so a native identity of the run must unwrap it.
 
 #### Indirection (not the default)
 
@@ -845,10 +842,31 @@ A failed restore never leaves a partial output file behind.
 
 ## Hardware identities and the Rust binary
 
-The Rust binary has no plugin support. It never starts an `age-plugin-*`
-process. For a hardware identity such as a YubiKey, use the Go binary
+The Rust binary encrypts to a plugin recipient `age1<name>1…`, for example
+the recipient of a YubiKey. It cannot yet decrypt with a plugin identity.
+For a restore or a verify with a hardware identity only, use the Go binary
 `envelope-legacy`. `make -C legacy build` writes it to
 `legacy/bin/envelope-legacy`.
+
+`bind` and `split` start the plugin `age-plugin-<name>` from `PATH`, with
+the rules of [Install the plugin](#install-the-plugin). `age-plugin-yubikey`
+wraps the file key with no card, no PIN and no touch. Each wrap starts the
+plugin one time:
+
+- `bind` starts it one time for the pin.
+- `split` starts it one time for the payload and one time for the manifest.
+
+The recipient strings are public, so the Rust binary needs no card for
+these steps. The texts are the texts of the Go binary. For example, if the
+plugin is not on `PATH`, `bind` and `split` fail with exit code 1 and this
+error, and `split` leaves an empty `-out`:
+
+```
+failed to wrap key for recipient #0: <name> plugin: couldn't start plugin: "<name>" plugin not found: exec: "age-plugin-<name>": executable file not found in $PATH
+```
+
+A `split` to one plugin recipient only prints the warning of the Go binary
+before any plugin starts. See [split with a bundle](#split-with-a-bundle).
 
 The Rust identity set reads a line `AGE-PLUGIN-<NAME>-1…` as a plugin
 identity. The set keeps only the plugin name, and the load starts no
@@ -866,19 +884,27 @@ of the run, for example a paper identity, can decrypt the file and unwrap
 the pin of a bundle. If no identity decrypts, the error has one line for
 each identity that the set tried.
 
-A bundle from the Go binary can record a hardware recipient. The Rust binary
-cannot encrypt to such a recipient, because it has no plugin support.
-`restore` and `verify` work with such a bundle if a native identity of the
-run, for example the paper identity, unwraps the pin:
+With the Rust binary, a native identity must unwrap the pin of a
+`split`. Put the paper identity into a copy of the bundle, and split with
+the copy:
 
 ```sh
+envelope bind -identity stub.txt -recipient age1yubikey1… \
+  -recipient "$(envelope recipient -identity paper.txt)" -out bundle.txt
+cp bundle.txt paper-bundle.txt
+envelope bind -bundle paper-bundle.txt -replace-identity paper.txt
+envelope split -identity paper-bundle.txt -in secret.bin -out shards/
 envelope restore -identity bundle.txt -identity paper.txt -in shards/ -out secret.bin
 ```
 
-`split` to the recorded recipients fails with exit code 1 before it writes a
-file, and the error names `-recipient`. `split -recipient` with native
-recipients works, and the warning for a set that shares no recipient with
-the bundle applies.
+> **Warning:** Keep `paper-bundle.txt` as safe as `paper.txt`. The copy
+> holds the paper identity, and that identity decrypts each shard set with
+> no card.
+
+`split` encrypts to the recorded recipients, also to a recorded hardware
+recipient. A bundle whose only identity is a plugin stub cannot unwrap the
+pin in the Rust binary. Then `split` fails after the encrypt, and writes no
+shard.
 
 The Rust binary has the hybrid keys of the Go binary. It reads an
 `AGE-SECRET-KEY-PQ-1…` identity line, also in a bundle, as a native identity

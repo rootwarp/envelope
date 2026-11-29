@@ -2506,35 +2506,16 @@ fn test_verify_writes_nothing_scattered() {
 //
 // Each run has the scratch directory as its working directory and stdin from
 // /dev/null. Each expected stream is the stream of the Go binary of this
-// tree, except the refusals of a plugin recipient and of a plugin identity:
-// the Rust binary has no plugin support (FR-RS-11, known-differences.md).
+// tree, except the refusal of a plugin identity: the Rust binary cannot
+// decrypt with a plugin yet (FR-RS-11, known-differences.md).
 
 /// Runs the binary under test of this phase in `dir`.
 fn bundle_run<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Output {
     rust_in(dir, args)
 }
 
-/// The usage lines of `bind`. Go `usageBind`.
-const USAGE_BIND: &str = "\
-envelope bind    -identity stub.txt -recipient age1... -out bundle.txt
-envelope bind    -bundle bundle.txt -add-recipient age1...
-envelope bind    -bundle bundle.txt -replace-identity stub.txt
-";
-
-/// The usage line of `split`.
-const USAGE_SPLIT: &str =
-    "envelope split   -identity identity.txt -in secret.bin -out shards/ [-k 3] [-n 5]\n";
-
 /// The plugin recipient of `fixtures/v2-plugin-and-native/bundle.txt`.
 const PLUGIN_RECIPIENT: &str = "age1envfixture1qy94xp7l";
-
-/// The reason of the refusal of `PLUGIN_RECIPIENT` in this build.
-fn plugin_reason() -> String {
-    format!(
-        "not an age recipient: \"{PLUGIN_RECIPIENT}\": this build has no plugin support (use \
-         envelope-legacy)"
-    )
-}
 
 /// Writes the identity in split form `fixtures/<data>` to `path` with mode
 /// 0600. The line is assembled at run time.
@@ -3053,9 +3034,10 @@ fn test_restore_the_plugin_and_native_set_with_the_paper_identity() {
 
 // A bundle whose only identity is a plugin stub (FR-RS-11). restore fails
 // with exit code 1 and the diagnosis that names envelope-legacy, and writes
-// no file. split to the recorded set, which holds a plugin recipient, fails
-// with exit code 1 before any write and names -recipient. The Go binary
-// uses the plugin, so its result is different (known-differences.md).
+// no file. split to the recorded set, which holds a plugin recipient,
+// starts the plugin. With no plugin on PATH, the wrap fails with the Go
+// text of the plugin client, exit code 1, and -out stays empty. The Go
+// binary with no terminal stops before the plugin (known-differences.md).
 #[test]
 fn test_bundle_with_only_a_plugin_stub() {
     let dir = BundleDir::new();
@@ -3078,67 +3060,123 @@ fn test_bundle_with_only_a_plugin_stub() {
     assert!(!dir.path("out.bin.partial").exists(), "a .partial is left");
 
     dir.input("secret.bin", 3000);
-    let out = dir.run(&[
-        "split",
-        "-identity",
-        "bundle.txt",
-        "-in",
-        "secret.bin",
-        "-out",
-        "new",
-    ]);
-    let want = format!(
-        "the identity bundle records a recipient that this build cannot encrypt to; give \
-         native recipients with -recipient: {}\n",
-        plugin_reason()
+    let out = run_with_no_plugin(
+        Path::new(env!("CARGO_BIN_EXE_envelope")),
+        dir.root(),
+        &[
+            "split",
+            "-identity",
+            "bundle.txt",
+            "-in",
+            "secret.bin",
+            "-out",
+            "new",
+        ],
     );
-    assert_streams(&out, 1, b"", want.as_bytes(), "split");
-    assert!(!dir.path("new").exists(), "split made -out");
+    assert_streams(&out, 1, b"", missing_plugin().as_bytes(), "split");
+    let entries = fs::read_dir(dir.path("new")).expect("-out is made").count();
+    assert_eq!(entries, 0, "split wrote a file");
 }
 
 /// The diagnosis of a plugin identity in this build (FR-RS-11).
 const NO_PLUGIN_SUPPORT: &str =
     "plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy)";
 
-// A plugin recipient string on split and on bind is refused with exit code
-// 2 and the reason of this build, before any file is written (FR-RS-11).
-// split prefixes the reason with -recipient:, and bind does not, as for
-// each bad recipient of the Go binary.
+/// The Go error of a wrap to `PLUGIN_RECIPIENT` at the position `index`,
+/// with no plugin on `PATH`.
+fn missing_plugin_at(index: usize) -> String {
+    format!(
+        "failed to wrap key for recipient #{index}: envfixture plugin: couldn't start plugin: \
+         \"envfixture\" plugin not found: exec: \"age-plugin-envfixture\": executable file not \
+         found in $PATH\n"
+    )
+}
+
+/// The Go error of a wrap to `PLUGIN_RECIPIENT` as the first recipient.
+fn missing_plugin() -> String {
+    missing_plugin_at(0)
+}
+
+/// Runs `binary` with `args` in `dir`, with a `PATH` that has no plugin and
+/// stdin from /dev/null.
+#[expect(
+    clippy::disallowed_types,
+    reason = "an acceptance test runs the binaries with no plugin"
+)]
+fn run_with_no_plugin(binary: &Path, dir: &Path, args: &[&str]) -> Output {
+    let out = std::process::Command::new(binary)
+        .env("PATH", "/nonexistent/envelope-acceptance-no-plugin")
+        .env_remove("AGEDEBUG")
+        .args(args)
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run the binary");
+    assert_no_identity_text(&out);
+    out
+}
+
+// A plugin recipient string on split and on bind is a recipient. With no
+// plugin on PATH, both binaries fail at the wrap with the same text and
+// exit code 1. split prints the sole-recipient warning first, and leaves
+// an empty -out. bind writes no bundle.
 #[test]
-fn test_plugin_recipient_string_is_refused() {
-    let dir = BundleDir::new();
-    let main = dir.keygen("main.txt");
-    dir.input("secret.bin", 3000);
-    let before = snapshot(dir.root());
-
-    let out = dir.run(&[
-        "split",
-        "-identity",
-        "main.txt",
-        "-recipient",
-        PLUGIN_RECIPIENT,
-        "-in",
-        "secret.bin",
-        "-out",
-        "shards",
-    ]);
-    let want = format!("-recipient: {}\n{USAGE_SPLIT}", plugin_reason());
-    assert_streams(&out, 2, b"", want.as_bytes(), "split -recipient");
-
-    let out = dir.run(&[
-        "bind",
-        "-identity",
-        "main.txt",
-        "-recipient",
-        &main,
-        "-recipient",
-        PLUGIN_RECIPIENT,
-        "-out",
-        "bundle.txt",
-    ]);
-    let want = format!("{}\n{USAGE_BIND}", plugin_reason());
-    assert_streams(&out, 2, b"", want.as_bytes(), "bind -recipient");
-    assert_eq!(snapshot(dir.root()), before, "a file changed");
+fn test_plugin_recipient_string_with_no_plugin_fails_at_the_wrap() {
+    let mut results = Vec::new();
+    for binary in [Path::new(env!("CARGO_BIN_EXE_envelope")), go_binary()] {
+        let dir = BundleDir::new();
+        let main = dir.keygen("main.txt");
+        dir.input("secret.bin", 3000);
+        let split = run_with_no_plugin(
+            binary,
+            dir.root(),
+            &[
+                "split",
+                "-identity",
+                "main.txt",
+                "-recipient",
+                PLUGIN_RECIPIENT,
+                "-in",
+                "secret.bin",
+                "-out",
+                "shards",
+            ],
+        );
+        let entries = fs::read_dir(dir.path("shards"))
+            .expect("-out is made")
+            .count();
+        assert_eq!(entries, 0, "split wrote a file");
+        let bind = run_with_no_plugin(
+            binary,
+            dir.root(),
+            &[
+                "bind",
+                "-identity",
+                "main.txt",
+                "-recipient",
+                &main,
+                "-recipient",
+                PLUGIN_RECIPIENT,
+                "-out",
+                "bundle.txt",
+            ],
+        );
+        assert!(!dir.path("bundle.txt").exists(), "bind wrote a bundle");
+        results.push((split, bind));
+    }
+    let (go_split, go_bind) = results.pop().expect("Go");
+    let (split, bind) = results.pop().expect("Rust");
+    let warning = format!(
+        "only one recipient ({PLUGIN_RECIPIENT}): if that key is lost, reset or replaced by a \
+         firmware recall, this payload is gone. `envelope bind -add-recipient` adds a recovery \
+         recipient, but only for future splits.\n"
+    );
+    let want = format!("{warning}{}", missing_plugin());
+    assert_streams(&go_split, 1, b"", want.as_bytes(), "go split -recipient");
+    assert_streams(&split, 1, b"", want.as_bytes(), "split -recipient");
+    let want = missing_plugin_at(1);
+    assert_streams(&go_bind, 1, b"", want.as_bytes(), "go bind");
+    assert_streams(&bind, 1, b"", want.as_bytes(), "bind -recipient");
 }
 
 // Phase P7: hybrid keys.

@@ -625,4 +625,128 @@ pub(crate) mod kit {
             .map(|byte| format!("{byte:02x}"))
             .collect()
     }
+
+    /// The plugin recipient of `fixtures/v2-plugin-and-native/bundle.txt`.
+    pub(crate) const FIXTURE_PLUGIN_RECIPIENT: &str = "age1envfixture1qy94xp7l";
+
+    /// A recipient of the fake plugin `envtest` with the mode byte 1 (OK):
+    /// the Go `fakeplugin.Recipient("envtest", ModeOK)`.
+    pub(crate) const ENVTEST_RECIPIENT: &str = "age1envtest1qyx5xun9";
+
+    /// A fake plugin transport for the tests of this crate. This crate has
+    /// no stanza channel (D2), so each start gives a fixed answer of
+    /// `recipient-v1`: an empty `labels`, one stanza of the type of the
+    /// plugin name with a body of 16 zero bytes, and `done`. The fake keeps
+    /// the start of each plugin and each byte that the client writes.
+    ///
+    /// The body is not a wrap of the file key, so no identity can open the
+    /// stanza. A test opens the set with a native identity.
+    ///
+    /// [`FakePlugin::signal_at`] gives a fake that acts as a Ctrl-C in one
+    /// wrap: at that start, the fake sets the cancel token of its session,
+    /// and the plugin stops with no answer.
+    #[derive(Clone, Default)]
+    pub(crate) struct FakePlugin {
+        seen: std::sync::Arc<std::sync::Mutex<Seen>>,
+        signal: Option<(usize, crate::Cancel)>,
+    }
+
+    /// What the fake saw.
+    #[derive(Default)]
+    pub(crate) struct Seen {
+        /// The plugin name and the phase of each start.
+        pub(crate) spawns: Vec<(String, crate::plugin::Phase)>,
+        /// The bytes that the client wrote, one entry for each start.
+        pub(crate) written: Vec<Vec<u8>>,
+    }
+
+    impl FakePlugin {
+        /// What the fake saw.
+        pub(crate) fn seen(&self) -> std::sync::MutexGuard<'_, Seen> {
+            self.seen.lock().expect("the lock")
+        }
+
+        /// The number of starts.
+        pub(crate) fn spawns(&self) -> usize {
+            self.seen().spawns.len()
+        }
+
+        /// A fake that sets the cancel token of its session at the start
+        /// `spawn`, from 0, and stops that plugin with no answer: the
+        /// effect of a Ctrl-C in that wrap.
+        pub(crate) fn signal_at(spawn: usize) -> FakePlugin {
+            FakePlugin {
+                signal: Some((spawn, crate::Cancel::default())),
+                ..FakePlugin::default()
+            }
+        }
+
+        /// A session with this fake as its transport, and the cancel token
+        /// of [`FakePlugin::signal_at`] if the fake has one.
+        pub(crate) fn session(&self) -> crate::Session {
+            let cancel = self
+                .signal
+                .as_ref()
+                .map(|(_, cancel)| cancel.clone())
+                .unwrap_or_default();
+            crate::Session::new(cancel).with_transport(std::sync::Arc::new(self.clone()))
+        }
+    }
+
+    /// The stdin of a fake plugin: it appends to the last entry of
+    /// `written`.
+    struct Stdin(std::sync::Arc<std::sync::Mutex<Seen>>);
+
+    impl std::io::Write for Stdin {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let mut seen = self.0.lock().expect("the lock");
+            seen.written
+                .last_mut()
+                .expect("a start")
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The end of a fake plugin.
+    struct Exit;
+
+    impl crate::plugin::Shutdown for Exit {
+        fn shutdown(self: Box<Self>) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl crate::plugin::Transport for FakePlugin {
+        fn spawn(
+            &self,
+            name: &str,
+            phase: crate::plugin::Phase,
+        ) -> Result<crate::plugin::Connection, crate::plugin::PluginError> {
+            let mut seen = self.seen();
+            let start = seen.spawns.len();
+            seen.spawns.push((name.to_owned(), phase));
+            seen.written.push(Vec::new());
+            let answer = match &self.signal {
+                Some((at, cancel)) if *at == start => {
+                    cancel
+                        .flag()
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    String::new()
+                }
+                _ => format!(
+                    "-> labels\n\n-> recipient-stanza 0 {name}\nAAAAAAAAAAAAAAAAAAAAAA\n-> done\n\n"
+                ),
+            };
+            Ok(crate::plugin::Connection::new(
+                Box::new(Stdin(std::sync::Arc::clone(&self.seen))),
+                Box::new(std::io::Cursor::new(answer.into_bytes())),
+                Box::new(Exit),
+            ))
+        }
+    }
 }
