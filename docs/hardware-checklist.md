@@ -1,8 +1,8 @@
 # Hardware acceptance checklist
 
-This checklist is for `envelope-legacy`, the Go binary in `legacy/`. The Rust binary `envelope` has no hardware identity.
+Items 1 to 19 are for `envelope-legacy`, the Go binary in `legacy/`. The Rust binary `envelope` has no hardware identity. Items 20 to 22 check the Rust binary on a hardware shard set.
 
-Device-only items. Execute once; record results in the plan folder. A failure is a blocker.
+Device-only items. Execute all items on each hardware gate run, with both binaries built from the commit under test (`make -C legacy build`, `cargo build --release --locked`). Record the results in the plan folder as `hardware-run-<YYYYMMDD>.md`, with the `-version` output of both binaries. A failure is a blocker.
 
 1. `age-plugin-yubikey --version` on `PATH`; record the version. On Linux, `pcscd` is running.
 
@@ -41,3 +41,34 @@ Device-only items. Execute once; record results in the plan folder. A failure is
 18. Over a marker-bearing input with a real PIN, grep every shard, every stream and every log for the marker and for the PIN.
 
 19. The committed pre-initiative shard set restores byte-identically, verifies `healthy`, and costs zero plugin interactions.
+
+The Rust binary on the hardware set of item 9: the complete `(3,5)` v2 set, with all five shards, that `envelope-legacy` split to `[YK1, YK2, paper]`. `bundle.txt` is the bundle that split it. It holds one stub for each YubiKey identity that it records, and no native identity line. CI checks the same results against the fake plugin (`test_restore_the_plugin_and_native_set_with_the_paper_identity` and `test_bundle_with_only_a_plugin_stub` in `crates/envelope/tests/acceptance.rs`). These items check them on the device set.
+
+20. With every card plugged in, `envelope restore -identity bundle.txt -identity paper.txt -in shards/ -out out20.bin` exits 0, and `cmp` with the payload prints nothing. `envelope verify` with the same identities prints `result: healthy`. No PIN is asked, and `pgrep age-plugin` finds no process during the run.
+
+21. `out21.bin` does not exist. `envelope restore -identity bundle.txt -in shards/ -out out21.bin` (the stubs alone) exits 1. stderr has one line `plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy)` for each stub in the bundle, and the last line ends with `: shards/manifest.age`. No `out21.bin` and no `out21.bin.partial` exist after the run.
+
+22. `envelope split -identity bundle.txt -in secret.bin -out new/` exits 1 with `the identity bundle records a recipient that this build cannot encrypt to; give native recipients with -recipient: ...`. `new/` is not made.
+
+## Recurring: every six months
+
+The recovery drill. Execute it as the one-time items, and record each execution in the plan folder as `hardware-run-<YYYYMMDD>.md`. A failure is a blocker. You need:
+
+- the backup copy of the bundle, `backup/bundle.txt`;
+- the paper identity;
+- the backed-up P-256 key of the imported YubiKey, and a replacement YubiKey;
+- a **complete v2 shard set**, with all `n` shards, that was split with this bundle, and its known payload. The set of item 9 is one. A v1 set does not use the pin of the bundle, so it does not test the backup bundle. A set with a missing shard restores, but `verify` reports `degraded`.
+
+The drill changes no live file. Steps 4 and 5 use a copy of the backup bundle in a drill directory, and step 6 deletes the directory.
+
+1. **The backup bundle is the correct bundle.** No card is needed. `grep '^# envelope-mac-key-id:' backup/bundle.txt` prints the `mac-key-id` that the setup record gives. `envelope-legacy recipient -identity backup/bundle.txt` prints the recorded recipient set.
+
+2. **The backup identity restores the set.** Unplug every card. Run the Rust binary, which starts no plugin, so only the paper identity can open the set: `envelope restore -identity backup/bundle.txt -identity paper.txt -in shards/ -out drill.bin`. Expected: exit 0, and stderr `restored <N> bytes to drill.bin`. `cmp` with the known payload prints nothing. `envelope verify -identity backup/bundle.txt -identity paper.txt -in shards/` prints `result: healthy`.
+
+3. **The imported key goes into a replacement YubiKey.** Import the backed-up P-256 key with `ykman piv keys import <slot> <key file>` and make its certificate. Then `age-plugin-yubikey --identity --slot N > new-stub.txt`. `age-plugin-yubikey --list-all` prints a recipient that is byte-identical to the recorded recipient. The stub is different, because it holds the serial of the device.
+
+4. **A copy of the bundle takes the new stub.** `mkdir drill && cp backup/bundle.txt drill/bundle.txt`. Then `envelope-legacy bind -bundle drill/bundle.txt -replace-identity new-stub.txt` exits 0 with no plugin interaction. In `drill/bundle.txt`, the `mac-key-id` line and the recipient lines do not change. `backup/bundle.txt` does not change.
+
+5. **The replacement key opens the set.** With the replacement YubiKey plugged in, `envelope-legacy verify -identity drill/bundle.txt -in shards/` prints `result: healthy`, and `envelope-legacy restore -identity drill/bundle.txt -in shards/ -out drill2.bin` gives a file that `cmp` finds identical to the payload. No shard set is encrypted again.
+
+6. Delete `drill.bin`, `drill2.bin` and the directory `drill/`. Record the date, the `-version` output of both binaries, and the result of each step.
