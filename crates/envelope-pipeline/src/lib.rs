@@ -3,7 +3,9 @@
 //! Only the `envelope` crate depends on this crate.
 //!
 //! A [`Session`] owns the state of one command: the [`Cancel`] token and
-//! the seams of the run. Each command is a method of the session.
+//! the seams of the run. Each command is a method of the session. The binary
+//! gives the session its [`plugin::Transport`] with
+//! [`Session::with_transport`], because this crate cannot start a process.
 //!
 //! - [`Session::keygen`] makes a new identity file. The Go source is
 //!   `internal/pipeline/keygen.go`.
@@ -56,6 +58,7 @@ mod split;
 mod verify;
 
 pub use bind::{BindMode, BindOptions, BindReport};
+pub use envelope_key::plugin;
 pub use error::Error;
 pub use split::{SplitOptions, SplitReport, validate_kn};
 pub use verify::{
@@ -115,6 +118,15 @@ impl Session {
             cancel,
             deps: Deps::production(),
         }
+    }
+
+    /// Gives the session the transport that starts each plugin. The binary
+    /// gives its process transport. A session with no transport starts no
+    /// plugin.
+    #[must_use]
+    pub fn with_transport(mut self, transport: Arc<dyn plugin::Transport>) -> Session {
+        self.deps.transport = Some(transport);
+        self
     }
 
     /// Starts a session with the seams `deps`, for a test.

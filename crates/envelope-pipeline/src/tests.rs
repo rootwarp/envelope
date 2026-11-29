@@ -316,7 +316,7 @@ fn test_production_deps_have_no_seam() {
         format!("{deps:?}"),
         "Deps { wrap_dst: false, wrap_ciphertext: false, sync_partial: false, txn: false, at_reconstruct: false, \
          at_load_shard: false, inject_ciphertext: false, at_ciphertext: false, before_shard_write: false, \
-         fail_manifest_write: false }"
+         fail_manifest_write: false, transport: false }"
     );
     let options = deps.txn_options();
     assert!(options.rename.is_none() && options.remove.is_none() && options.sync_dir.is_none());
@@ -325,8 +325,48 @@ fn test_production_deps_have_no_seam() {
         "Session { cancel: Cancel { flag: false }, deps: Deps { wrap_dst: false, \
          wrap_ciphertext: false, sync_partial: false, \
          txn: false, at_reconstruct: false, at_load_shard: false, inject_ciphertext: false, \
-         at_ciphertext: false, before_shard_write: false, fail_manifest_write: false } }"
+         at_ciphertext: false, before_shard_write: false, fail_manifest_write: false, \
+         transport: false } }"
     );
+}
+
+/// A transport that starts no plugin. It counts its calls.
+#[derive(Default)]
+struct CountingTransport {
+    spawns: AtomicUsize,
+}
+
+impl plugin::Transport for CountingTransport {
+    fn spawn(
+        &self,
+        name: &str,
+        _phase: plugin::Phase,
+    ) -> Result<plugin::Connection, plugin::PluginError> {
+        self.spawns.fetch_add(1, Ordering::SeqCst);
+        Err(plugin::PluginError::new(
+            plugin::PluginClass::NotFound,
+            name,
+            "no plugin in this test",
+        ))
+    }
+}
+
+// The binary gives the process transport to the session. The pipeline then
+// starts each plugin through the transport of its deps.
+#[test]
+fn test_with_transport_puts_the_transport_in_the_deps() {
+    let transport = Arc::new(CountingTransport::default());
+    let session = session().with_transport(transport.clone());
+    assert!(format!("{:?}", session.deps()).ends_with("transport: true }"));
+    let error = session
+        .deps()
+        .transport
+        .as_ref()
+        .expect("the session has a transport")
+        .spawn("envtest", plugin::Phase::Recipient)
+        .expect_err("the test transport starts no plugin");
+    assert_eq!(error.class(), plugin::PluginClass::NotFound);
+    assert_eq!(transport.spawns.load(Ordering::SeqCst), 1);
 }
 
 /// The options of a restore into `dir`, with `in_dirs` shard directories.

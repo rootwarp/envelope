@@ -1,6 +1,9 @@
 # These rules are the type-aware form of two gates of
 # scripts/check-rust-discipline.sh. A test that must run a process puts
 # `#[expect(clippy::disallowed_types, reason = "...")]` on the function.
+# Outside the tests, only crates/envelope/src/plugin_process.rs, the process
+# transport of the age plugins, has this expect. Rule R5 of the script fails
+# for each other source file that names Command.
 disallowed-types = [
   { path = "std::process::Command", reason = "no workspace crate starts a process (AD-13)" },
 ]

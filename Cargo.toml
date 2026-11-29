@@ -14,6 +14,11 @@ publish = false
 serde_json = "1.0.149"
 # The flag module only. The default features add a channel and an iterator.
 signal-hook = { version = "0.4.6", default-features = false }
+# The safe system calls of the plugin process transport of the binary: the
+# SIGINT to a plugin (process) and the execute check of the plugin lookup
+# (fs). Only the crate envelope depends on it (graph.rs). The feature std
+# gives Pid::from_child and the io::Error of an Errno.
+rustix = { version = "1.1.6", default-features = false, features = ["std", "process", "fs"] }
 # The key and random crates of envelope-age (AD-2, AD-15).
 bech32 = { version = "0.12.0", default-features = false }
 getrandom = "0.4.3"

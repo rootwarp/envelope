@@ -569,6 +569,17 @@ The plugin inherits Envelope's entire environment. Envelope execs whichever
 on stderr the first time one launches, so a surprising binary is visible
 rather than silent.
 
+Put the directory of the plugin on `PATH` as an absolute path, for example
+`/opt/homebrew/bin`. Envelope does not start a plugin that it finds through
+a relative entry of `PATH`. Examples of relative entries are `.`, `bin` and
+an empty entry, which is the current directory. If the first hit is in a
+relative entry, the plugin does not start. Envelope does not then try a
+later entry.
+
+Envelope starts the plugin in the temporary directory of the system, as age
+does. The plugin stays in the process group of Envelope. Its stderr goes to
+`/dev/null`, except under `AGEDEBUG=plugin` with `envelope-legacy`.
+
 ## Prompts and touches
 
 Hardware identities prompt on the terminal (`/dev/tty`), never on stdout.

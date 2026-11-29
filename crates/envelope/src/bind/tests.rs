@@ -6,6 +6,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use envelope_pipeline::{Cancel, Session};
+
 use super::*;
 use crate::parser::parse;
 

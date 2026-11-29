@@ -16,6 +16,9 @@ ignore = []
 # The check also applies to the workspace crates. Their licence is the MIT
 # licence of the repository. cargo-deny does not check the licence of a crate
 # that only a dev-dependency brings, because the binary does not contain it.
+# rustix and linux-raw-sys, the system call crates of the binary, have the
+# licence "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT". The MIT and
+# the Apache-2.0 terms of that expression are on this list.
 allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0"]
 confidence-threshold = 0.9
 # The allow list is for the crates of the full port. Some are not in the graph yet.

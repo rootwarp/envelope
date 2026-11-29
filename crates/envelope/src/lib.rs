@@ -5,6 +5,9 @@
 //! [`run`] in the process with buffers, and [`run_with`] with a test table.
 //!
 //! The exit codes are 0 (success), 1 (failure) and 2 (usage).
+//!
+//! [`plugin_process`] is the process transport of the age plugins. It is the
+//! only module of the workspace that starts a process (AD-13).
 
 // Only main names the process streams (I-14). A print macro writes to them.
 #![deny(clippy::print_stdout, clippy::print_stderr)]
@@ -24,6 +27,7 @@ mod keygen;
 #[cfg(test)]
 mod lockfile;
 mod parser;
+pub mod plugin_process;
 mod process;
 mod recipient;
 mod restore;

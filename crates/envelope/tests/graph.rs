@@ -85,6 +85,10 @@ const PRIMITIVE_CRATES: [&str; 15] = [
 /// The signal crate. Only `envelope` can depend on it.
 const SIGNAL_CRATE: &str = "signal-hook";
 
+/// The crate of the safe system calls of the plugin transport (FR-RY-05).
+/// Only `envelope` can depend on it.
+const SYSTEM_CRATE: &str = "rustix";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Normal,
@@ -267,6 +271,9 @@ fn broken_rules(graph: &Graph, edge: &Edge) -> Vec<&'static str> {
     if from != ENVELOPE && ships && to == SIGNAL_CRATE {
         rules.push("signal-hook");
     }
+    if from != ENVELOPE && ships && to == SYSTEM_CRATE {
+        rules.push("rustix");
+    }
     rules
 }
 
@@ -382,6 +389,7 @@ fn section_has(text: &str, header: &str, entry: &str) -> bool {
 const PLANNED: &[(&str, &str, Kind)] = &[
     (ENVELOPE, PIPELINE, Kind::Normal),
     (ENVELOPE, SIGNAL_CRATE, Kind::Normal),
+    (ENVELOPE, SYSTEM_CRATE, Kind::Normal),
     (ENVELOPE, "serde_json", Kind::Dev),
     (PIPELINE, KEY, Kind::Normal),
     (PIPELINE, CRYPT, Kind::Normal),
@@ -702,6 +710,47 @@ fn test_check_manifest_depends_on_signal_crate_fails_signal_rule() {
     assert_eq!(
         violations_with(MANIFEST, dependency(SIGNAL_CRATE, Kind::Normal)),
         ["signal-hook: envelope-manifest -> signal-hook (Normal)"]
+    );
+}
+
+#[test]
+fn test_check_pipeline_depends_on_system_crate_fails_rustix_rule() {
+    assert_eq!(
+        violations_with(PIPELINE, dependency(SYSTEM_CRATE, Kind::Normal)),
+        [
+            // The pipeline has its own list of allowed crates.
+            "D2: envelope-pipeline -> rustix (Normal)",
+            "rustix: envelope-pipeline -> rustix (Normal)",
+        ]
+    );
+}
+
+#[test]
+fn test_check_age_depends_on_system_crate_fails_rustix_rule() {
+    assert_eq!(
+        violations_with(AGE, dependency(SYSTEM_CRATE, Kind::Normal)),
+        ["rustix: envelope-age -> rustix (Normal)"]
+    );
+}
+
+#[test]
+fn test_check_age_dev_depends_on_system_crate_passes() {
+    // A dev-dependency does not go into the binary.
+    assert_eq!(
+        violations_with(AGE, dependency(SYSTEM_CRATE, Kind::Dev)),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn test_envelope_depends_on_system_crate() {
+    let graph = Graph::from_metadata(workspace_metadata()).expect("metadata parses");
+    assert!(
+        graph
+            .edges
+            .iter()
+            .any(|e| e.from == ENVELOPE && e.to == SYSTEM_CRATE && e.kind == Kind::Normal),
+        "envelope has no normal dependency on {SYSTEM_CRATE}"
     );
 }
 

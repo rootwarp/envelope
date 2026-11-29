@@ -10,15 +10,13 @@
 //! error of the result goes to stderr, and the exit code is 1.
 
 use std::io::{self, Write};
-use std::sync::Arc;
 
-use envelope_pipeline::{
-    Cancel, PayloadCheck, Session, VerifyOptions, VerifyOutcome, VerifyReport,
-};
+use envelope_pipeline::{PayloadCheck, VerifyOptions, VerifyOutcome, VerifyReport};
 
 use crate::app::{Action, Command, Io, required_paths};
 use crate::error::Error;
 use crate::parser::{Flag, FlagKind, Invocation};
+use crate::plugin_process;
 use crate::sticky::StickyWriter;
 use crate::usage::{DESCRIPTION_VERIFY, SUMMARY_VERIFY, USAGE_VERIFY};
 
@@ -43,7 +41,7 @@ pub(crate) const VERIFY: Command = Command {
 
 /// Checks the shard set in `-in` and prints its report.
 fn verify(invocation: &Invocation, io: &mut Io<'_>) -> Result<(), Error> {
-    let session = Session::new(Cancel::new(Arc::clone(io.cancel)));
+    let session = plugin_process::session(io.cancel);
     verify_with(invocation, io, |options, status| {
         session.verify(options, status)
     })

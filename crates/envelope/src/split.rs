@@ -13,13 +13,13 @@
 //! `-recipient:`, as in Go. A valid set makes a v2 shard set.
 
 use std::io::Write;
-use std::sync::Arc;
 
-use envelope_pipeline::{Cancel, Session, SplitOptions, validate_kn};
+use envelope_pipeline::{SplitOptions, validate_kn};
 
 use crate::app::{Action, Command, Io, integer, required_path, strings};
 use crate::error::{Error, UsageReason, usage_fail};
 use crate::parser::{Flag, FlagKind, Invocation};
+use crate::plugin_process;
 use crate::usage::{DESCRIPTION_SPLIT, SUMMARY_SPLIT, USAGE_SPLIT};
 
 /// The flag that names the identity file.
@@ -66,7 +66,7 @@ pub(crate) const SPLIT: Command = Command {
 
 /// Splits the file of `-in` into a shard set in `-out`.
 fn split(invocation: &Invocation, io: &mut Io<'_>) -> Result<(), Error> {
-    let session = Session::new(Cancel::new(Arc::clone(io.cancel)));
+    let session = plugin_process::session(io.cancel);
     split_with(invocation, io, |options, status| {
         session.split(options, status).map(drop)
     })
@@ -120,6 +120,8 @@ mod tests {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+
+    use envelope_pipeline::{Cancel, Session};
 
     use super::*;
     use crate::parser::parse;

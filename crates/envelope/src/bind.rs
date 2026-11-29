@@ -8,13 +8,13 @@
 //! valid command line makes or updates the bundle and prints nothing.
 
 use std::io::Write;
-use std::sync::Arc;
 
-use envelope_pipeline::{BindMode, BindOptions, Cancel, Session};
+use envelope_pipeline::{BindMode, BindOptions};
 
 use crate::app::{Action, Command, Io, paths, strings};
 use crate::error::{Error, UsageReason, usage_fail};
 use crate::parser::{Flag, FlagKind, Invocation};
+use crate::plugin_process;
 use crate::usage::{DESCRIPTION_BIND, SUMMARY_BIND, USAGE_BIND};
 
 /// The flag of the identity files of a new bundle.
@@ -61,7 +61,7 @@ pub(crate) const BIND: Command = Command {
 
 /// Makes or updates the bundle of the mode that the flags select.
 fn bind(invocation: &Invocation, io: &mut Io<'_>) -> Result<(), Error> {
-    let session = Session::new(Cancel::new(Arc::clone(io.cancel)));
+    let session = plugin_process::session(io.cancel);
     bind_with(invocation, io, |options, status| {
         // bind prints nothing on success, as in Go.
         session.bind(options, status).map(drop)

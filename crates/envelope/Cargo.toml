@@ -18,8 +18,15 @@ signaltest = ["envelope-pipeline/signaltest"]
 [dependencies]
 envelope-filetxn = { path = "../envelope-filetxn" }
 envelope-pipeline = { path = "../envelope-pipeline" }
+rustix.workspace = true
 signal-hook.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
 sha2.workspace = true
+
+# The probe of SA_RESTART needs a process with one thread, so it has no test
+# harness.
+[[test]]
+name = "sa_restart"
+harness = false

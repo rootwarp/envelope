@@ -10,10 +10,15 @@
 //! - The plugin key strings. [`encode_identity`], [`parse_identity`],
 //!   [`encode_recipient`], [`parse_recipient`] and [`valid_plugin_name`]
 //!   give the results of Go `plugin/encode.go`.
+//! - The transport interface. A [`Transport`] starts a plugin for a
+//!   [`Phase`] and gives a [`Connection`] to its stdin and stdout.
+//!   [`Connection::close`] closes the two streams and then ends the plugin
+//!   through its [`Shutdown`].
 //!
 //! The module does no I/O of its own. It reads and writes only the streams
 //! that the caller gives. It starts no process, and it does not find a
-//! plugin binary. Only the crate `envelope` may start a process (AD-13).
+//! plugin binary. Only the crate `envelope` may start a process (AD-13). Its
+//! module `plugin_process` implements [`Transport`].
 //!
 //! The module does not have the protocol state machines of `recipient-v1`
 //! and `identity-v1`. Thus this crate cannot wrap or unwrap a file key
@@ -25,8 +30,10 @@
 
 mod channel;
 mod encode;
+mod transport;
 
 pub use channel::{StanzaReader, StanzaWriter};
 pub use encode::{
     encode_identity, encode_recipient, parse_identity, parse_recipient, valid_plugin_name,
 };
+pub use transport::{Connection, Phase, Shutdown, Transport};

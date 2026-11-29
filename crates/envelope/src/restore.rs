@@ -5,13 +5,13 @@
 //! first phase, so the command line does not change in a later phase.
 
 use std::io::Write;
-use std::sync::Arc;
 
-use envelope_pipeline::{Cancel, RestoreOptions, Session};
+use envelope_pipeline::RestoreOptions;
 
 use crate::app::{Action, Command, Io, required_path, required_paths};
 use crate::error::Error;
 use crate::parser::{Flag, FlagKind, Invocation};
+use crate::plugin_process;
 use crate::usage::{DESCRIPTION_RESTORE, SUMMARY_RESTORE, USAGE_RESTORE};
 
 /// The flag that names the identity files.
@@ -39,7 +39,7 @@ pub(crate) const RESTORE: Command = Command {
 
 /// Restores the file of the shard set in `-in` to `-out`.
 fn restore(invocation: &Invocation, io: &mut Io<'_>) -> Result<(), Error> {
-    let session = Session::new(Cancel::new(Arc::clone(io.cancel)));
+    let session = plugin_process::session(io.cancel);
     restore_with(invocation, io, |options, status| {
         session.restore(options, status)
     })

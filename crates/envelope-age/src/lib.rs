@@ -9,8 +9,8 @@
 //! - Hybrid `mlkem768x25519` recipients and identities, and their bech32 key
 //!   strings. The private module `hpke` has their HPKE base mode for one
 //!   suite.
-//! - The stanza channel of the age plugin protocol, and the plugin key
-//!   strings ([`plugin`]).
+//! - The stanza channel of the age plugin protocol, the plugin key strings,
+//!   and the interface to a plugin process ([`plugin`]).
 //!
 //! The crate writes format code only (AD-2). Each primitive comes from a
 //! crate: `x25519-dalek` for the curve, `chacha20poly1305` for the AEAD,
@@ -171,6 +171,11 @@
 //!   protocol, failed), the plugin name and one line of text of 240 bytes or
 //!   less. [`UnwrapError::Plugin`], [`DecryptError::Plugin`] and
 //!   [`EncryptError::Plugin`] hold it.
+//! - [`plugin::Transport`] starts a plugin for a [`plugin::Phase`] and gives
+//!   a [`plugin::Connection`]. The connection closes the stdin of the
+//!   plugin, then its stdout, and then ends the plugin through a
+//!   [`plugin::Shutdown`]. The crate `envelope` implements the transport
+//!   with a process.
 //!
 //! The module does no I/O of its own and starts no process. It reads and
 //! writes only the streams that the caller gives. The crate does not have

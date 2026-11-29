@@ -11,8 +11,9 @@
 use std::fmt;
 use std::fs::File;
 use std::io::{Read, Write};
+use std::sync::Arc;
 
-use crate::Cancel;
+use crate::{Cancel, plugin};
 
 /// Wraps the plaintext destination: the file of `restore`, the counting sink
 /// of `verify`.
@@ -82,6 +83,11 @@ pub(crate) struct Deps {
     /// Runs before `manifest.age.tmp` is made. Tests make a failure or a
     /// cancel in the window between the shards and the manifest.
     pub(crate) fail_manifest_write: Option<FailManifestWrite>,
+    /// Starts each plugin. [`Session::with_transport`](crate::Session::with_transport)
+    /// sets it, and a test gives a fake. The pipeline crate cannot start a
+    /// process (AD-13), so `None` is the default: the binary gives its
+    /// process transport.
+    pub(crate) transport: Option<Arc<dyn plugin::Transport>>,
     /// Makes the selection keep each usable copy, as the Go selection does.
     /// A test compares the two passes.
     #[cfg(test)]
@@ -129,6 +135,7 @@ impl fmt::Debug for Deps {
             .field("at_ciphertext", &self.at_ciphertext.is_some())
             .field("before_shard_write", &self.before_shard_write.is_some())
             .field("fail_manifest_write", &self.fail_manifest_write.is_some())
+            .field("transport", &self.transport.is_some())
             .finish()
     }
 }

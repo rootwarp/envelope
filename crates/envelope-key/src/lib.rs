@@ -86,3 +86,11 @@ pub use identity_file::{IDENTITY_FILE_MAX_BYTES, IdentityFile, is_bundle};
 pub use mac::{MAC_KEY_ID_LEN, MAC_KEY_LEN, MacKey};
 pub use recipients::{RecipientSet, new_recipient_set, parse_recipients};
 pub use set::{ManifestKeys, Set};
+
+/// The plugin transport of `envelope-age`, for the crates that do not depend
+/// on `envelope-age` (D2). The pipeline holds a [`plugin::Transport`], and
+/// the binary implements it with a process.
+pub mod plugin {
+    pub use envelope_age::plugin::{Connection, Phase, Shutdown, Transport, valid_plugin_name};
+    pub use envelope_age::{PluginClass, PluginError};
+}

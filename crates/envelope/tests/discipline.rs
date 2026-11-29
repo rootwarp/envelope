@@ -337,6 +337,44 @@ fn test_check_rust_discipline_command_in_build_script_fails() {
     scratch.assert_fails("R5");
 }
 
+/// A source file that starts a process.
+const SPAWN: &str = "fn f() {\n    let _ = std::process::Command::new(\"age-plugin-x\");\n}\n";
+
+/// The one source file that can start a process (AD-13, FR-RY-03).
+const PLUGIN_PROCESS: &str = "crates/envelope/src/plugin_process.rs";
+
+#[test]
+fn test_check_rust_discipline_command_in_the_plugin_process_module_passes() {
+    let scratch = Scratch::new();
+    scratch.write(PLUGIN_PROCESS, SPAWN);
+    scratch.assert_passes();
+}
+
+#[test]
+fn test_check_rust_discipline_command_in_a_second_module_fails() {
+    for second in [
+        "crates/envelope/src/terminal.rs",
+        "crates/envelope/src/plugin_process/spawn.rs",
+        // The name of the allowed file is a prefix of this name.
+        "crates/envelope/src/plugin_process.rs.orig.rs",
+        "crates/envelope-key/src/plugin_process.rs",
+        "crates/envelope/src/main.rs",
+    ] {
+        let scratch = Scratch::new();
+        scratch.write(PLUGIN_PROCESS, SPAWN);
+        scratch.write(second, SPAWN);
+        let output = scratch.run();
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{second}: the script passed");
+        assert!(text.contains("R5:"), "{second}: no R5 in: {text}");
+        assert!(text.contains(&format!("{second}:")), "{second}: {text}");
+        assert!(
+            !text.contains(&format!("{PLUGIN_PROCESS}:")),
+            "{second}: R5 names the allowed module: {text}"
+        );
+    }
+}
+
 #[test]
 fn test_check_rust_discipline_missing_crates_directory_fails() {
     let scratch = Scratch::new();

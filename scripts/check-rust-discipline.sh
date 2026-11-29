@@ -9,7 +9,9 @@
 # R4: no print macro (print, println, eprint, eprintln, dbg) names plaintext,
 #     payload, secret, scalar or mac_key.
 # R5: no process::Command and no Command::new under crates/, except in tests/
-#     directories (AD-13). clippy.toml has the type-aware form of R3 and R5.
+#     directories and in crates/envelope/src/plugin_process.rs, the process
+#     transport of the age plugins (AD-13). A second file fails the rule.
+#     clippy.toml has the type-aware form of R3 and R5.
 # R6: no test run turns on the feature signaltest, except --test signal.
 # A search error stops the script with a failure, so a broken search cannot
 # pass a gate.
@@ -93,10 +95,15 @@ if find_matches -rnE --include='*.rs' "$print_re" crates; then
 	fail "R4: a print macro names a secret (plaintext, payload, secret, scalar or mac_key)" "$matches"
 fi
 
-# R5: no workspace crate starts a process (AD-13).
+# R5: no workspace crate starts a process (AD-13). The one exception is the
+# process transport of the age plugins. The filter removes the lines of that
+# file only, by its full path.
 command_re='Command::new|process::.*\bCommand\b'
 if find_matches -rnE --include='*.rs' --exclude-dir=tests "$command_re" crates; then
-	fail "R5: process::Command outside tests/ (AD-13)" "$matches"
+	matches=$(printf '%s\n' "$matches" | grep -v '^crates/envelope/src/plugin_process\.rs:' || true)
+	if [ -n "$matches" ]; then
+		fail "R5: process::Command outside tests/ and crates/envelope/src/plugin_process.rs (AD-13)" "$matches"
+	fi
 fi
 
 # R6: no test run turns on the feature signaltest, except the run of the
