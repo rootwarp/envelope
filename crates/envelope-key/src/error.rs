@@ -58,11 +58,6 @@ pub enum Error {
     /// A plugin identity has no recipient string that Envelope can compute.
     /// Go `ErrNoLocalRecipient`.
     NoLocalRecipient,
-    /// A plugin identity cannot decrypt, because the build has no plugin
-    /// support. The text names the Go binary `envelope-legacy`. This error
-    /// is not a Go error. The identity set does not give it, because each
-    /// plugin identity now gets its attempt.
-    NoPluginSupport,
     /// The binary `age-plugin-<name>` of a plugin identity is not on
     /// `PATH`. Go `ErrPluginNotInstalled`. The text names the binary and the
     /// ways to install it.
@@ -180,11 +175,6 @@ impl BadRecipient {
     }
 }
 
-/// The text of [`Error::NoPluginSupport`]. The text is not a Go text: the Go
-/// binary starts the plugin.
-const NO_PLUGIN_SUPPORT: &str =
-    "plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy)";
-
 /// The sentinel texts of the plugin diagnoses. Go `ErrPluginNotInstalled`,
 /// `ErrPluginFailed` and `ErrPluginProtocol` (`diagnose.go:22-24`).
 pub(crate) const PLUGIN_NOT_INSTALLED: &str = "age plugin binary is not installed";
@@ -225,7 +215,6 @@ impl Error {
             }
             Error::NoNativeRecipient => b"native identity has no local recipient string".to_vec(),
             Error::NoLocalRecipient => b"plugin identity has no local recipient string".to_vec(),
-            Error::NoPluginSupport => NO_PLUGIN_SUPPORT.as_bytes().to_vec(),
             Error::PluginNotInstalled { name } => format!(
                 "{PLUGIN_NOT_INSTALLED}: age-plugin-{name} is not installed; install it with \
                  Homebrew, Nix, your distro package, or cargo install"
@@ -340,7 +329,6 @@ impl Error {
             Error::AmbiguousPin => Error::AmbiguousPin,
             Error::NoNativeRecipient => Error::NoNativeRecipient,
             Error::NoLocalRecipient => Error::NoLocalRecipient,
-            Error::NoPluginSupport => Error::NoPluginSupport,
             Error::PluginNotInstalled { name } => Error::PluginNotInstalled { name: name.clone() },
             Error::PluginProtocol { name } => Error::PluginProtocol { name: name.clone() },
             Error::PluginFailed { name, source, line } => Error::PluginFailed {
@@ -518,11 +506,6 @@ mod tests {
                 "plugin identity has no local recipient string",
             ),
             (
-                Error::NoPluginSupport,
-                "plugin identity cannot decrypt: this build has no plugin support \
-                 (use envelope-legacy)",
-            ),
-            (
                 Error::IncompatibleRecipients,
                 "incompatible recipients: can't mix post-quantum and classic recipients, or the \
                  file would be vulnerable to quantum computers",
@@ -649,7 +632,6 @@ mod tests {
             Error::AmbiguousPin,
             Error::NoNativeRecipient,
             Error::NoLocalRecipient,
-            Error::NoPluginSupport,
             Error::PluginNotInstalled {
                 name: "envtest".to_owned(),
             },

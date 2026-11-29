@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 
 use common::ScratchDir;
 use envelope::plugin_process::ProcessTransport;
+use envelope_pipeline::plugin::{Connection, Phase, PluginError, Transport};
 use envelope_pipeline::{
     BindMode, BindOptions, Cancel, Error, RestoreOptions, Secret, Session, SplitOptions, Terminal,
     TerminalSource, VerifyOptions,
@@ -75,13 +76,24 @@ fn transport_with(
     env: Vec<(&'static str, OsString)>,
     cancel: &Arc<AtomicBool>,
 ) -> ProcessTransport {
+    env_transport(plugins, env).with_cancel(Arc::clone(cancel))
+}
+
+/// The process transport on the fake plugins, with the three logs of the
+/// fake and no cancel token. A plugin of this transport runs to its end
+/// after a cancel.
+fn transport_without_cancel(plugins: &FakePlugins) -> ProcessTransport {
+    env_transport(plugins, plugins.env())
+}
+
+/// The process transport on the fake plugins, with the variables `env`
+/// and no cancel token.
+fn env_transport(plugins: &FakePlugins, env: Vec<(&'static str, OsString)>) -> ProcessTransport {
     let env = env
         .into_iter()
         .map(|(key, value)| (OsString::from(key), value))
         .collect();
-    ProcessTransport::with_search_path(plugins.dir().as_os_str())
-        .with_env(env)
-        .with_cancel(Arc::clone(cancel))
+    ProcessTransport::with_search_path(plugins.dir().as_os_str()).with_env(env)
 }
 
 /// The session with `transport`, the cancel token `cancel` and the
@@ -385,6 +397,162 @@ fn test_bind_cancelled_prompt_stops_the_plugin_walk() {
     assert_eq!(tty.reads(), 1);
     assert_eq!(fs::read(&bundle).expect("read the bundle"), original);
     assert_no_plugin_left(&plugins);
+}
+
+/// A terminal whose read sets the cancel token and then gives the PIN, as a
+/// Ctrl-C just after the operator typed the PIN. Go `promptCancelTerm`.
+struct PromptCancelTerminal {
+    cancel: Arc<AtomicBool>,
+    reads: AtomicUsize,
+}
+
+impl Terminal for PromptCancelTerminal {
+    fn notify(&self, _line: &str) {}
+
+    fn read_line(&self, _prompt: &str, _secret: bool) -> io::Result<Secret<String>> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.cancel.store(true, Ordering::SeqCst);
+        Ok(Secret::new(pin().to_owned()))
+    }
+
+    fn close(&self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+// Go TestBindCancelDuringPromptCommitsNothing (bind_cancel_test.go): the
+// token is set at the PIN prompt of the pin unwrap of bind -add-recipient.
+// In Go, the plugin still gets the PIN, so the unwrap succeeds and the wrap
+// fails. In Rust, the stdin of the process transport sends no byte after a
+// cancel, so the plugin does not get the PIN and the unwrap fails. The bind
+// gives the cancel in both binaries. It commits nothing: the bundle does
+// not change, and no <bundle>.tmp is left. The two tests after this test
+// set the token after a good unwrap.
+#[test]
+fn test_bind_cancel_during_the_prompt_commits_nothing() {
+    let plugins = install_fake_plugin();
+    let dir = ScratchDir::new("envelope-plugin-cancel");
+    let root = dir.root();
+    let bundle = bind_bundle(&plugins, root, &[Mode::Pin]);
+    let original = fs::read(&bundle).expect("read the bundle");
+    let paper = root.join("paper.txt");
+    let native = Session::new(Cancel::default());
+    native.keygen(&paper).expect("keygen");
+    let added = native.recipient(&paper).expect("recipient").remove(0);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let tty = Arc::new(PromptCancelTerminal {
+        cancel: Arc::clone(&cancel),
+        reads: AtomicUsize::new(0),
+    });
+    let options = BindOptions {
+        mode: BindMode::AddRecipient {
+            bundle_path: bundle.clone(),
+            recipients: vec![OsString::from(added)],
+        },
+    };
+    let error = session(&plugins, &cancel, source(tty.clone()))
+        .bind(&options, &mut io::sink())
+        .expect_err("a cancel");
+    assert!(matches!(error, Error::Canceled), "{error:?}");
+    assert_eq!(tty.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(fs::read(&bundle).expect("read the bundle"), original);
+    let mut tmp = bundle.into_os_string();
+    tmp.push(".tmp");
+    assert!(!Path::new(&tmp).exists(), "{tmp:?} is left");
+    assert_no_plugin_left(&plugins);
+}
+
+/// The process transport of the fake plugins with a count of the starts of
+/// each phase. The start in `recipient-v1` sets the cancel token before the
+/// transport starts the plugin, as a Ctrl-C after a good pin unwrap of
+/// bind -add-recipient, at the wrap of the new pin.
+struct CancelAtWrap {
+    inner: ProcessTransport,
+    cancel: Arc<AtomicBool>,
+    unwraps: AtomicUsize,
+    wraps: AtomicUsize,
+}
+
+impl Transport for CancelAtWrap {
+    fn spawn(&self, name: &str, phase: Phase) -> Result<Connection, PluginError> {
+        match phase {
+            Phase::Identity => self.unwraps.fetch_add(1, Ordering::SeqCst),
+            Phase::Recipient => {
+                self.cancel.store(true, Ordering::SeqCst);
+                self.wraps.fetch_add(1, Ordering::SeqCst)
+            }
+        };
+        self.inner.spawn(name, phase)
+    }
+
+    fn resolve(&self, name: &str) -> Option<PathBuf> {
+        self.inner.resolve(name)
+    }
+}
+
+/// Runs bind -add-recipient of a native recipient on a bundle of one PIN
+/// stub, with `inner` in a [`CancelAtWrap`] on the token `cancel`. The PIN
+/// of the terminal is correct, so the pin unwrap succeeds. The run must
+/// give the cancel after one start in each phase, and commit nothing.
+fn assert_cancel_at_wrap_commits_nothing(
+    plugins: &FakePlugins,
+    cancel: &Arc<AtomicBool>,
+    inner: ProcessTransport,
+) {
+    let dir = ScratchDir::new("envelope-plugin-cancel");
+    let root = dir.root();
+    let bundle = bind_bundle(plugins, root, &[Mode::Pin]);
+    let original = fs::read(&bundle).expect("read the bundle");
+    let paper = root.join("paper.txt");
+    let native = Session::new(Cancel::default());
+    native.keygen(&paper).expect("keygen");
+    let added = native.recipient(&paper).expect("recipient").remove(0);
+    let transport = Arc::new(CancelAtWrap {
+        inner,
+        cancel: Arc::clone(cancel),
+        unwraps: AtomicUsize::new(0),
+        wraps: AtomicUsize::new(0),
+    });
+    let options = BindOptions {
+        mode: BindMode::AddRecipient {
+            bundle_path: bundle.clone(),
+            recipients: vec![OsString::from(added)],
+        },
+    };
+    let error = Session::new(Cancel::new(Arc::clone(cancel)))
+        .with_transport(Arc::clone(&transport) as Arc<dyn Transport>)
+        .with_terminal(source(Arc::new(PinTerminal)))
+        .bind(&options, &mut io::sink())
+        .expect_err("a cancel");
+    assert!(matches!(error, Error::Canceled), "{error:?}");
+    assert_eq!(transport.unwraps.load(Ordering::SeqCst), 1);
+    assert_eq!(transport.wraps.load(Ordering::SeqCst), 1);
+    assert_eq!(fs::read(&bundle).expect("read the bundle"), original);
+    let mut tmp = bundle.into_os_string();
+    tmp.push(".tmp");
+    assert!(!Path::new(&tmp).exists(), "{tmp:?} is left");
+    assert_no_plugin_left(plugins);
+}
+
+// The token is set after a good pin unwrap of bind -add-recipient, at the
+// start of the wrap of the new pin to the recorded plugin recipient. The
+// process transport starts no plugin after the cancel, so the wrap fails.
+// The bind gives the cancel and not the error of the start.
+#[test]
+fn test_bind_cancel_at_the_wrap_after_a_good_unwrap_commits_nothing() {
+    let plugins = install_fake_plugin();
+    let cancel = Arc::new(AtomicBool::new(false));
+    assert_cancel_at_wrap_commits_nothing(&plugins, &cancel, transport(&plugins, &cancel));
+}
+
+// The token is set after a good pin unwrap, as in the test before this
+// test, but the transport has no token. Thus, the wrap succeeds, and the
+// cancel check of the rename stops the bind.
+#[test]
+fn test_bind_cancel_after_a_good_wrap_stops_the_rename() {
+    let plugins = install_fake_plugin();
+    let cancel = Arc::new(AtomicBool::new(false));
+    assert_cancel_at_wrap_commits_nothing(&plugins, &cancel, transport_without_cancel(&plugins));
 }
 
 // Go TestProgrammaticCancelRefusedBeforePlugin: with no terminal, a run

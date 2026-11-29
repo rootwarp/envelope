@@ -19,6 +19,7 @@ use super::*;
 mod confirm;
 mod hybrid;
 mod pin;
+mod pin_plugin;
 mod plugin;
 
 /// The opener and the key source of `envelope_manifest::open` for one view.

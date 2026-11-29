@@ -3,10 +3,12 @@
 //!
 //! - create reads the identity lines, parses the recipients, makes a new
 //!   bundle with a new seed, and writes it with `O_EXCL` and mode 0600.
-//! - add-recipient unwraps the pin with a native identity of the bundle and
-//!   wraps the same seed to the larger set. The MAC key id does not change.
+//! - add-recipient unwraps the pin with the identities of the bundle, a
+//!   native identity or a plugin identity, and wraps the same seed to the
+//!   larger set. Each plugin identity that the unwrap tries costs one
+//!   interaction. The MAC key id does not change.
 //! - replace-identity replaces the identity lines and keeps the pin byte for
-//!   byte.
+//!   byte, so it starts no plugin.
 //!
 //! The two update modes write `<bundle>.tmp` and commit it by rename. The
 //! cancel token is read immediately before the rename. create reads the

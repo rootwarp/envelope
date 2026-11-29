@@ -19,6 +19,10 @@
 # R7: no Rust file under crates/ names Zeroizing, the wrapper type of the
 #     zeroize crate. Its Debug output prints the secret. A secret is an
 #     envelope_age::Secret (I-17). clippy.toml has the type-aware form of R7.
+# R8: no text under crates/ names the Go binary envelope-legacy or the part
+#     -legacy (any case), so no message of the Rust binary sends the user to
+#     the Go binary. A line that holds only a comment of a Rust file or a
+#     TOML file can name it.
 # A search error stops the script with a failure, so a broken search cannot
 # pass a gate.
 set -euo pipefail
@@ -256,4 +260,131 @@ fi
 # in each form: a path, an import, an alias and a comment.
 if find_matches -rnI --include='*.rs' 'Zeroizing' crates; then
 	fail "R7: Zeroizing under crates/: hold a secret in envelope_age::Secret (I-17)" "$matches"
+fi
+
+# R8: no text under crates/ names the Go binary. The Rust binary supports
+# each identity of the Go binary, so no error, help text, doc or test
+# string sends the user to the Go binary. The search finds -legacy in any
+# case, so it finds the full name and a name in two parts with the dash on
+# the second part, for example concat!("envelope", "-legacy"). A text
+# search cannot find each form that code can assemble. The string
+# "# envelope-" of the bundle header is not a part of the name, so the
+# search does not find envelope- alone. A line that holds only a comment
+# can name it:
+# - In a Rust file, a scan of the file finds the comments. It knows line
+#   comments, nested block comments, strings, raw strings and char
+#   literals. A line that starts with * is code if it is not in a block
+#   comment. A line with code and a comment fails, because the code can
+#   hold the name. Put the comment on its own line.
+# - In a TOML file, a line that starts with # after white space, if the
+#   file has no string of more than one line (""" or ''').
+# - In each other file, for example the Markdown of a crate, each line is
+#   text that ships. A Markdown heading is text.
+# If the scan of a Rust file ends in a string or a block comment, it lost
+# its place, and no line of the file is a comment line.
+
+# rust_comment_lines prints the number of each line of the Rust file $1
+# that holds no code, one number on each line. It prints no number if the
+# file ends in a string or in a block comment. The state of the scan: depth
+# is the depth of the block comments, str is 1 in a string and 2 in a raw
+# string, and ending is the text that ends the raw string.
+rust_comment_lines() {
+	LC_ALL=C awk '
+	function ident(ch) { return ch ~ /[A-Za-z0-9_]/ }
+	{
+		line = $0
+		n = length(line)
+		i = 1
+		code = (str > 0)
+		while (i <= n) {
+			c = substr(line, i, 1)
+			c2 = substr(line, i, 2)
+			if (depth > 0) {
+				if (c2 == "/*") { depth++; i += 2 }
+				else if (c2 == "*/") { depth--; i += 2 }
+				else i++
+				continue
+			}
+			if (str == 1) {
+				if (c == "\\") i += 2
+				else { if (c == "\"") str = 0; i++ }
+				continue
+			}
+			if (str == 2) {
+				if (substr(line, i, length(ending)) == ending) { str = 0; i += length(ending) }
+				else i++
+				continue
+			}
+			if (c2 == "//") break
+			if (c2 == "/*") { depth = 1; i += 2; continue }
+			if (c == " " || c == "\t" || c == "\r") { i++; continue }
+			code = 1
+			if (c == "\"") { str = 1; i++; continue }
+			if ((i == 1 || !ident(substr(line, i - 1, 1))) &&
+			    match(substr(line, i), /^[bc]?r#*"/)) {
+				ending = substr(line, i, RLENGTH)
+				gsub(/[^#]/, "", ending)
+				ending = "\"" ending
+				str = 2
+				i += RLENGTH
+				continue
+			}
+			if (c == "\047") {
+				if (substr(line, i + 1, 1) == "\\") {
+					j = index(substr(line, i + 3), "\047")
+					i += (j > 0) ? 3 + j : 1
+				} else if (substr(line, i + 2, 1) == "\047") {
+					i += 3
+				} else {
+					i++
+				}
+				continue
+			}
+			i++
+		}
+		if (!code) skip = skip FNR "\n"
+	}
+	END { if (depth == 0 && str == 0) printf "%s", skip }
+	' "$1"
+}
+
+# toml_comment_lines prints the number of each line of the TOML file $1
+# that starts with # after white space. It prints no number if the file
+# has a string of more than one line.
+toml_comment_lines() {
+	awk -v dq='"""' -v sq="'''" '
+	index($0, dq) || index($0, sq) { multi = 1 }
+	/^[ \t]*#/ { skip = skip FNR "\n" }
+	END { if (!multi) printf "%s", skip }
+	' "$1"
+}
+
+# comment_lines prints the number of each comment line of the file $1.
+comment_lines() {
+	case $1 in
+	*.rs) rust_comment_lines "$1" ;;
+	*.toml) toml_comment_lines "$1" ;;
+	esac
+}
+
+if find_matches -rniI -e '-legacy' crates; then
+	bad=
+	scanned=
+	skip=
+	while IFS= read -r hit; do
+		[ -n "$hit" ] || continue
+		file=${hit%%:*}
+		rest=${hit#*:}
+		number=${rest%%:*}
+		if [ "$file" != "$scanned" ]; then
+			scanned=$file
+			skip=$(comment_lines "$file") || fail "R8: awk error: $file"
+			skip=" $(printf '%s\n' "$skip" | tr '\n' ' ') "
+		fi
+		[[ $skip == *" $number "* ]] && continue
+		bad+="$hit"$'\n'
+	done <<<"$matches"
+	if [ -n "$bad" ]; then
+		fail "R8: a text under crates/ names the Go binary envelope-legacy or the part -legacy" "$bad"
+	fi
 fi

@@ -699,3 +699,253 @@ fn test_check_rust_discipline_zeroize_wrapper_outside_crates_passes() {
     );
     scratch.assert_passes();
 }
+
+/// The name of the Go binary that R8 bans in a text under `crates/`,
+/// assembled at run time. The join puts the dash between the two parts, so
+/// this file has no part that R8 finds.
+fn go_binary_name() -> String {
+    ["envelope", "legacy"].join("-")
+}
+
+/// Runs the script on one planted file for each `(path, body)`, and asserts
+/// that R8 fails and names the path.
+#[track_caller]
+fn assert_r8_fails_for_each(cases: &[(&str, String)]) {
+    for (path, body) in cases {
+        let scratch = Scratch::new();
+        scratch.write(path, body);
+        let output = scratch.run();
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "{path}: the script passed: {body}"
+        );
+        assert!(text.contains("R8:"), "{path}: no R8 in: {text}");
+        assert!(text.contains(&format!("{path}:")), "{path}: {text}");
+    }
+}
+
+/// Runs the script on one planted file for each `(path, body)`, and asserts
+/// that it passes.
+#[track_caller]
+fn assert_passes_for_each(cases: &[(&str, String)]) {
+    for (path, body) in cases {
+        let scratch = Scratch::new();
+        scratch.write(path, body);
+        let output = scratch.run();
+        assert!(
+            output.status.success(),
+            "{path}: {body}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn test_check_rust_discipline_go_binary_name_in_a_text_fails() {
+    let name = go_binary_name();
+    assert_r8_fails_for_each(&[
+        (
+            "crates/envelope-key/src/error.rs",
+            format!("const TEXT: &str = \"no plugin support (use {name})\";\n"),
+        ),
+        (
+            "crates/envelope/src/usage.rs",
+            format!("pub(crate) const HELP: &str = \"see {name}\"; // the help\n"),
+        ),
+        (
+            "crates/envelope/tests/cli.rs",
+            format!("#[test]\nfn t() {{\n    let _ = \"{name}\";\n}}\n"),
+        ),
+        (
+            "crates/envelope/fake-plugin/fake.rs",
+            format!("pub const NOTE: &str = \"{}\";\n", name.to_uppercase()),
+        ),
+        (
+            "crates/envelope/Cargo.toml",
+            format!("[package]\ndescription = \"Use {name} for a plugin\"\n"),
+        ),
+    ]);
+}
+
+#[test]
+fn test_check_rust_discipline_go_binary_name_in_code_that_looks_like_a_comment_fails() {
+    let name = go_binary_name();
+    assert_r8_fails_for_each(&[
+        // A line of code that starts with *, outside a block comment.
+        (
+            "crates/envelope/src/usage.rs",
+            format!("fn f(out: &mut &str) {{\n    *out = \"use {name}\";\n}}\n"),
+        ),
+        // A line of a string of more than one line that starts with //.
+        (
+            "crates/envelope/src/usage.rs",
+            format!("pub const HELP: &str = \"usage:\n// see {name}\n\";\n"),
+        ),
+        // The same in a raw string with a quote in it, and lines that
+        // start with // and /*.
+        (
+            "crates/envelope/src/usage.rs",
+            format!("pub const HELP: &str = r#\"a \"b\n// see {name}\n\"#;\n"),
+        ),
+        (
+            "crates/envelope/src/usage.rs",
+            format!("pub const HELP: &str = r\"a\n/* see {name} */\n\";\n"),
+        ),
+        // Code after the end of a block comment.
+        (
+            "crates/envelope/src/usage.rs",
+            format!("/* the help\n */ pub const HELP: &str = \"{name}\";\n"),
+        ),
+        // A string after the char literal of a quote.
+        (
+            "crates/envelope/src/usage.rs",
+            format!("const Q: char = '\"';\nconst HELP: &str = \"\n// {name}\n\";\n"),
+        ),
+    ]);
+}
+
+#[test]
+fn test_check_rust_discipline_go_binary_name_in_parts_fails() {
+    assert_r8_fails_for_each(&[
+        (
+            "crates/envelope/src/usage.rs",
+            format!(
+                "pub const NAME: &str = concat!(\"envelope\", \"-{}\");\n",
+                "legacy"
+            ),
+        ),
+        (
+            "crates/envelope-key/src/error.rs",
+            format!(
+                "fn name() -> String {{\n    format!(\"envelope{{}}\", \"-{}\")\n}}\n",
+                "LEGACY"
+            ),
+        ),
+    ]);
+}
+
+#[test]
+fn test_check_rust_discipline_other_names_with_envelope_or_legacy_pass() {
+    // The prefix of the bundle header, the Go module directory and the
+    // name of a test file are not the name of the Go binary.
+    assert_passes_for_each(&[(
+        "crates/envelope-key/src/bundle.rs",
+        "const FIELD_PREFIX: &str = \"# envelope-\";\n\
+         const GO: &str = \"../../legacy\";\n\
+         const TEST: &str = \"legacy_discipline.rs\";\n"
+            .to_owned(),
+    )]);
+}
+
+#[test]
+fn test_check_rust_discipline_go_binary_name_in_a_shipped_doc_fails() {
+    let name = go_binary_name();
+    assert_r8_fails_for_each(&[
+        // A Markdown heading is text of the doc, not a comment.
+        ("crates/envelope/README.md", format!("# {name}\n")),
+        (
+            "crates/envelope-key/docs/plugin.md",
+            format!("Use `{name}`.\n"),
+        ),
+        // A TOML file with a string of more than one line: no # line is a
+        // comment, because the line can be in the string.
+        (
+            "crates/envelope/Cargo.toml",
+            format!("[package]\ndescription = \"\"\"\n# {name}\n\"\"\"\n"),
+        ),
+    ]);
+}
+
+#[test]
+fn test_check_rust_discipline_go_binary_name_in_a_file_with_an_unclosed_string_fails() {
+    // The scan does not find the end of the string, so it treats each line
+    // of the file as code.
+    let name = go_binary_name();
+    assert_r8_fails_for_each(&[(
+        "crates/envelope/src/usage.rs",
+        format!("// {name}\nconst A: &str = \"no end;\n"),
+    )]);
+}
+
+#[test]
+fn test_check_rust_discipline_go_binary_name_in_a_comment_passes() {
+    let name = go_binary_name();
+    assert_passes_for_each(&[
+        (
+            "crates/envelope-key/src/error.rs",
+            format!("//! The Go binary {name} gives the same text.\n"),
+        ),
+        (
+            "crates/envelope-key/src/set.rs",
+            format!("fn f() {{\n    // As {name} does.\n    /* {name} */\n}}\n"),
+        ),
+        (
+            "crates/envelope-key/src/bundle.rs",
+            format!("/**\n * The text of {name}.\n */\nfn f() {{}}\n"),
+        ),
+        (
+            "crates/envelope/Cargo.toml",
+            format!("# {name} is the Go binary.\n[package]\nname = \"envelope\"\n"),
+        ),
+        // Block comments nest in Rust, and a quote in a comment starts no
+        // string.
+        (
+            "crates/envelope-key/src/pin.rs",
+            format!("/* a /* nested */\n   comment: {name}\n*/\nfn f() {{}}\n"),
+        ),
+        (
+            "crates/envelope-key/src/pin.rs",
+            format!("// The \"quote of {name}\nfn f() {{}}\n// {name}\n"),
+        ),
+        // A char literal, a lifetime and a string with // and an escaped
+        // quote do not change the state of the next line.
+        (
+            "crates/envelope-key/src/pin.rs",
+            format!(
+                "fn f<'a>(s: &'a str) -> (char, &'a str) {{\n    ('\"', \"// \\\" \")\n}}\n// {name}\n"
+            ),
+        ),
+        // The quote of a char literal and the quote in a raw string start
+        // no string.
+        (
+            "crates/envelope-key/src/pin.rs",
+            format!("const Q: char = '\"';\n// {name}\n"),
+        ),
+        (
+            "crates/envelope-key/src/pin.rs",
+            format!("const R: &str = r#\"a \"b\"#;\n// {name}\n"),
+        ),
+        (
+            "crates/envelope-key/src/pin.rs",
+            format!("const E: char = '\\'';\nconst B: &[u8] = br\"\\\";\n// {name}\n"),
+        ),
+    ]);
+}
+
+#[test]
+fn test_check_rust_discipline_go_binary_name_in_a_comment_after_code_needs_its_own_line() {
+    // R8 checks each line that has code, also its comment. The work-around
+    // of this false positive: put the comment on its own line.
+    let name = go_binary_name();
+    assert_r8_fails_for_each(&[(
+        "crates/envelope-key/src/set.rs",
+        format!("fn f() {{}} // As {name} does.\n"),
+    )]);
+    assert_passes_for_each(&[(
+        "crates/envelope-key/src/set.rs",
+        format!("// As {name} does.\nfn f() {{}}\n"),
+    )]);
+}
+
+#[test]
+fn test_check_rust_discipline_go_binary_name_outside_crates_passes() {
+    let scratch = Scratch::new();
+    let name = go_binary_name();
+    scratch.write("README.md", &format!("Build `{name}` from `legacy/`.\n"));
+    scratch.write(
+        "Makefile",
+        &format!("# make -C legacy build writes {name}.\n"),
+    );
+    scratch.assert_passes();
+}

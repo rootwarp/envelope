@@ -19,9 +19,10 @@ cargo build --release --locked
 `-version` prints `envelope 0.2.0` and the version of each primitive crate in
 `Cargo.lock`. `--help` prints help.
 
-The Rust binary `envelope` is for file identities, identity bundles with
-native keys, and hybrid keys. For a hardware identity, for example a YubiKey,
-build the Go binary `envelope-legacy` from `legacy/`:
+The Rust binary `envelope` is for file identities, hybrid keys, plugin
+identities such as a YubiKey, and identity bundles of each of these keys.
+The Go binary `envelope-legacy` in `legacy/` is the frozen reference. To
+build it:
 
 ```sh
 make -C legacy build
@@ -865,10 +866,10 @@ Ctrl-C during `bind` leaves the bundle exactly as it was.
 
 The Rust binary and a bundle that records a hardware recipient: the Rust
 binary encrypts to the hardware recipient with no card. It unwraps the pin
-with a plugin identity that does not ask for a PIN. For a key with a PIN,
-`restore`, `verify`, `split` and `bind -add-recipient` work with such a
-bundle if a native identity of the run, for example the paper identity,
-unwraps the pin. See
+through the plugin identity of the bundle. If the plugin asks for the PIN,
+the Rust binary asks on the terminal. `restore`, `verify`, `split` and
+`bind -add-recipient` unwrap the pin one time in a run.
+`bind -replace-identity` starts no plugin. See
 [Hardware identities and the Rust binary](#hardware-identities-and-the-rust-binary).
 
 #### The rotation trap
@@ -919,7 +920,7 @@ envelope split -identity bundle.txt -in secret.bin -out shards/ -k 3 -n 5
 - Recipient-side `Wrap` still starts plugin processes: a split to one plugin recipient spawns two (payload and manifest). For PIV both are card-free. Envelope does not budget those, because nothing under `internal/` may assume that of an arbitrary plugin.
 - `-recipient` takes only a bech32 age recipient. There is no passphrase path, ever.
 - A `-recipient` set of a hybrid recipient and an X25519 recipient is refused. See [Hybrid recipients](#hybrid-recipients).
-- The Rust binary encrypts to a plugin recipient such as `age1yubikey1…` in the same way, with the same warning. It unwraps the pin with a plugin identity only if the plugin asks for no PIN. For a key with a PIN, a native identity of the run must unwrap it.
+- The Rust binary encrypts to a plugin recipient such as `age1yubikey1…` in the same way, with the same warning. It unwraps the pin through the plugin identity of the bundle. If the plugin asks for the PIN, the Rust binary asks on the terminal.
 
 #### Indirection (not the default)
 

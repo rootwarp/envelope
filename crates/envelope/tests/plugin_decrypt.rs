@@ -784,6 +784,120 @@ fn test_no_terminal_stops_before_any_plugin() {
     }
 }
 
+/// One case of the pin sites: the name of the bundle, the plugin name and
+/// the mode of each stub, and the number of plugin attempts of the pin.
+type PinCase = (&'static str, &'static [(&'static str, Mode)], usize);
+
+// The pin sites of split and bind -add-recipient: a bundle whose plugin
+// identities do not unwrap the pin gives the text of the Go binary, on a
+// terminal. bind -add-recipient gives `identity bundle pin is corrupt: `
+// and the diagnosis (Go set.go:510, unwrapPin), and the bundle and its
+// .tmp do not change. split gives the error of the pin after the payload
+// encryption and writes no shard and no manifest. This is also the port of
+// Go TestBindAddRecipientUnusablePin with a plugin identity. Each plugin
+// attempt of the pin is one start of the fake, in each binary, and a
+// plugin that is not installed does not start. A file key
+// of 17 bytes is not a case here: its text is a known difference.
+#[test]
+fn test_each_pin_site_failure_is_the_go_text() {
+    let plugins = install_fake_plugin();
+    let demo = Demo::new(&plugins);
+    let root = demo.root();
+    let out = run(
+        &plugins,
+        Path::new(RUST),
+        root,
+        &["keygen", "-out", "added.txt"],
+    );
+    assert_eq!(out.status.code(), Some(0), "keygen: {}", stderr(&out));
+    let out = run(
+        &plugins,
+        Path::new(RUST),
+        root,
+        &["recipient", "-identity", "added.txt"],
+    );
+    let added = String::from_utf8(out.stdout).expect("UTF-8");
+    let cases: [PinCase; 6] = [
+        ("incorrect.txt", &[("envtest", Mode::IncorrectIdentity)], 1),
+        ("fatal.txt", &[("envtest", Mode::Fatal)], 1),
+        ("footer.txt", &[("envtest", Mode::DebugFooter)], 1),
+        ("garbage.txt", &[("envgarbage", Mode::Ok)], 1),
+        ("nosuch.txt", &[("nosuch", Mode::Ok)], 0),
+        (
+            "two.txt",
+            &[
+                ("envtest", Mode::Fatal),
+                ("envtest", Mode::IncorrectIdentity),
+            ],
+            2,
+        ),
+    ];
+    for (bundle, modes, attempts) in cases {
+        let lines = demo.bundle_with(&plugins, bundle, modes);
+        let original = fs::read(root.join(bundle)).expect("read the bundle");
+        let bind = [
+            "bind",
+            "-bundle",
+            bundle,
+            "-add-recipient",
+            added.trim_end(),
+        ];
+        let split = [
+            "split",
+            "-identity",
+            bundle,
+            "-in",
+            "secret.bin",
+            "-out",
+            "failed",
+        ];
+        // split wraps the payload to the recorded plugin recipient before
+        // the pin: one more start of the fake, in recipient-v1.
+        for (site, args, prefix, wraps) in [
+            ("bind", &bind[..], "identity bundle pin is corrupt: ", 0),
+            ("split", &split[..], "identity bundle pin", 1),
+        ] {
+            let mut runs = Vec::new();
+            for binary in [go_binary(), Path::new(RUST)] {
+                let _ = fs::remove_dir(root.join("failed"));
+                let before = plugins.invocations().len();
+                let run = run_on_a_terminal(&plugins, binary, root, args);
+                let what = format!("{site} {bundle} {binary:?}");
+                assert_eq!(run.code, 1, "{what}: {}", run.stderr);
+                let starts = plugins.invocations().len() - before;
+                assert_eq!(starts, attempts + wraps, "{what}: the starts");
+                assert_eq!(
+                    fs::read(root.join(bundle)).expect("read the bundle"),
+                    original,
+                    "{what}: the bundle changed"
+                );
+                assert!(
+                    !root.join(format!("{bundle}.tmp")).exists(),
+                    "{what}: a .tmp is left"
+                );
+                if site == "split" {
+                    let entries = fs::read_dir(root.join("failed"))
+                        .expect("-out is made")
+                        .count();
+                    assert_eq!(entries, 0, "{what}: split wrote a file");
+                }
+                runs.push(run);
+            }
+            let (go, rust) = (&runs[0], &runs[1]);
+            assert_eq!(rust.stderr, go.stderr, "{site} {bundle}");
+            assert_eq!(rust.stdout, go.stdout, "{site} {bundle}");
+            assert!(
+                rust.stderr.starts_with(prefix),
+                "{site} {bundle}: {}",
+                rust.stderr
+            );
+            assert_no_identity_text(&[&rust.stderr, &go.stderr], &lines);
+        }
+    }
+    let _ = fs::remove_dir(root.join("failed"));
+    assert_no_plugin_left(&plugins);
+}
+
 // TestResolvedPluginPathOnStderr: a plugin identity alone on a v1 set. The
 // run fails with exit code 1 before any plugin starts, because a v1
 // manifest needs an X25519 scalar. stderr names the absolute path of the

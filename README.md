@@ -39,30 +39,34 @@ each binary reads the files of the other. Select the binary from the key:
 
 | Binary | Build | Use it for |
 |---|---|---|
-| `envelope` (Rust) | `cargo build --release` gives `target/release/envelope` | File identities (X25519), identity bundles with native keys, and hybrid keys (`AGE-SECRET-KEY-PQ-1`, `age1pq1`) |
-| `envelope-legacy` (Go) | `make -C legacy build` gives `legacy/bin/envelope-legacy` | A hardware identity, for example a YubiKey through `age-plugin-yubikey` |
+| `envelope` (Rust) | `cargo build --release` gives `target/release/envelope` | File identities (X25519), hybrid keys (`AGE-SECRET-KEY-PQ-1`, `age1pq1`), plugin identities and recipients (`AGE-PLUGIN-…`, `age1<name>1…`, for example a YubiKey through `age-plugin-yubikey`), and identity bundles of each of these keys |
+| `envelope-legacy` (Go) | `make -C legacy build` gives `legacy/bin/envelope-legacy` | The frozen reference. It reads and writes the same files as the Rust binary |
 
-The Rust binary encrypts to a plugin recipient: `bind` and `split` start the
-`age-plugin-*` binary of the recipient. The Rust binary supports only a plugin
-that asks for no input in a wrap, for example `age-plugin-yubikey`, which
-needs no card for a wrap. The Rust binary answers `fail` to a plugin that
-asks for input in a wrap, and the Go binary asks on the terminal
-([known-differences.md](known-differences.md)). The Rust binary decrypts
-with a plugin identity: each attempt starts the plugin one time. A plugin
-identity needs the terminal `/dev/tty`, and with no terminal the run stops
-before any plugin starts, as in the Go binary. The Rust binary shows the
-messages of the plugin and the wait notice on the terminal. It answers
-`fail` to a plugin that asks for a PIN, so a hardware key with a PIN needs
-the Go binary for a restore. A native identity of the same run, for example
-a paper identity, still restores the set.
+The Rust binary supports plugin identities. It encrypts to a plugin
+recipient: `bind` and `split` start the `age-plugin-*` binary of the
+recipient. It decrypts with a plugin identity: each attempt starts the
+plugin one time. It unwraps the pin of an identity bundle through a plugin
+identity at each site: `split`, `restore`, `verify` and
+`bind -add-recipient`. One run unwraps the pin one time.
+`bind -replace-identity` copies the pin and starts no plugin.
+
+A plugin identity needs the terminal `/dev/tty`. With no terminal, the run
+stops with an error before any plugin starts, as in the Go binary. `split`
+encrypts the payload before the pin, as in Go, so a plugin recipient starts
+its plugin before this error. On the terminal, the
+Rust binary asks for the PIN with echo off, answers the confirmations of the
+plugin, and shows the messages of the plugin and the wait notice. In a wrap,
+the Rust binary answers `fail` to a plugin that asks for input, and the Go
+binary asks on the terminal. `age-plugin-yubikey` asks for no input in a
+wrap. [known-differences.md](known-differences.md) gives this difference
+and the other differences.
 
 The Go module in `legacy/` is frozen. It gets security fixes and dependency
 updates only. Its module path is `github.com/rootwarp/envelope`, as before.
 [known-differences.md](known-differences.md) lists each accepted difference
 between the two binaries.
 
-The v0 usage policy above applies to both binaries. The Rust binary has no
-hardware identity.
+The v0 usage policy above applies to both binaries.
 
 ## Identity loss is unrecoverable
 

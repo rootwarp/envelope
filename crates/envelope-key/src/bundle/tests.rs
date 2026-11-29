@@ -24,6 +24,8 @@ use crate::recipients::{
 use envelope_age::Secret;
 use envelope_age::plugin::Phase;
 
+mod plugin;
+
 /// The human-readable part of an X25519 identity line. The tests add the
 /// separator at run time (R2).
 const IDENTITY_HRP: &str = "AGE-SECRET-KEY-";

@@ -29,7 +29,7 @@ struct Scratch {
 impl Scratch {
     fn new() -> Scratch {
         let scratch = Scratch {
-            dir: ScratchDir::new("envelope-legacy-discipline"),
+            dir: ScratchDir::new("envelope-go-discipline"),
         };
         let script =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../legacy/scripts/check-discipline.sh");

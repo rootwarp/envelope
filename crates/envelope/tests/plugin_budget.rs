@@ -9,6 +9,11 @@
 //! interactions of the run. The budget line must come before the first
 //! start, and the number of starts must not be above the announced bound.
 //!
+//! `test_section_6_3_interaction_counts_at_each_site` measures the count of
+//! each site of the budget table (hardware architecture, section 6.3):
+//! `bind`, `split`, `restore` and `verify`. Its bind rows are the port of
+//! `TestBindInteractions` of `internal/pipeline/bind_test.go`.
+//!
 //! The fake gets the environment of this process, so it writes no log.
 //!
 //! Run these tests with `cargo test -p envelope --features fakeplugin`.
@@ -594,4 +599,201 @@ fn test_slow_wait_notice_of_a_slow_touch() {
         .expect("add a recipient");
     assert_eq!(transport.unwraps(), 1);
     assert_eq!(tty.lines(), ["waiting on age-plugin-envtest..."]);
+}
+
+impl Fixture {
+    /// Runs `bind` with `mode`, and gives the number of starts in
+    /// `identity-v1`.
+    fn bind_unwraps(&self, mode: BindMode) -> usize {
+        let transport = Counting::new(&self.plugins);
+        session(&transport, &Arc::default())
+            .bind(&BindOptions { mode }, &mut io::sink())
+            .expect("bind");
+        transport.unwraps()
+    }
+
+    /// Splits the input of the fixture with `identity` into the new
+    /// directory `name`, and gives the number of starts in `identity-v1`.
+    fn split_unwraps(&self, identity: &Path, name: &str) -> usize {
+        let transport = Counting::new(&self.plugins);
+        let out = self.root().join(name);
+        split(&transport, identity, &self.root().join("in.bin"), &out);
+        assert!(out.join("manifest.age").exists(), "{name}: no manifest");
+        transport.unwraps()
+    }
+
+    /// A copy `name` of the bundle with one stub of `envtest` for each mode
+    /// of `modes` as its identity lines. The pin does not change.
+    fn bundle_of(&self, name: &str, modes: &[Mode]) -> PathBuf {
+        let path = self.root().join(name);
+        fs::copy(&self.bundle, &path).expect("copy the bundle");
+        let stubs = modes
+            .iter()
+            .enumerate()
+            .map(|(i, mode)| {
+                write_line(
+                    self.root(),
+                    &format!("{name}.{i}.txt"),
+                    &identity("envtest", *mode),
+                )
+            })
+            .collect();
+        let replaced = self.bind_unwraps(BindMode::ReplaceIdentity {
+            bundle_path: path.clone(),
+            identity_paths: stubs,
+        });
+        assert_eq!(replaced, 0, "replace-identity unwraps nothing");
+        path
+    }
+}
+
+/// A new native recipient string.
+fn native_recipient(root: &Path, name: &str) -> OsString {
+    let path = root.join(name);
+    let session = Session::new(Cancel::default());
+    session.keygen(&path).expect("keygen");
+    OsString::from(session.recipient(&path).expect("recipient").remove(0))
+}
+
+/// One row of the budget table (hardware architecture, section 6.3): the
+/// command, the number of starts in `identity-v1` that the table gives, the
+/// upper bound of the table, and the number that the run measured.
+struct Site {
+    command: &'static str,
+    expected: usize,
+    bound: usize,
+    measured: usize,
+}
+
+// The budget table (hardware architecture, section 6.3): the interaction
+// counts of each site with the fake plugin. p is the number of plugin
+// identities, d the number of different manifest copies, and q is 1 for a
+// pin. Each count is the number of starts in identity-v1: a wrap starts a
+// plugin too, and is not counted. The rows with one plugin identity give the best case, which is
+// the bound. The rows with p = 2 and a first identity that finds no stanza
+// give the bound.
+//
+// The bind rows are also the port of Go TestBindInteractions of
+// internal/pipeline/bind_test.go: create 0 with one and two stubs,
+// replace-identity 0 with one stub and with two stubs (Fixture::bundle_of),
+// add-recipient 1, and add-recipient with two stubs whose first finds no
+// stanza. Go accepts 1 or 2 for the last case. The fake always rejects the
+// first stub, so the count is 2.
+#[test]
+fn test_section_6_3_interaction_counts_at_each_site() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let bundle = fixture.bundle.as_path();
+    let mut sites = Vec::new();
+    let mut site = |command, expected, bound, measured| {
+        sites.push(Site {
+            command,
+            expected,
+            bound,
+            measured,
+        });
+    };
+
+    // p = 1, q = 1.
+    let stub = write_line(root, "create.txt", &identity("envtest", Mode::Ok));
+    let create = fixture.bind_unwraps(BindMode::Create {
+        identity_paths: vec![stub.clone()],
+        recipients: vec![OsString::from(recipient("envtest", Mode::Ok))],
+        out_path: root.join("created.txt"),
+    });
+    site("bind create", 0, 0, create);
+    site(
+        "split (v2), p=1",
+        1,
+        1,
+        fixture.split_unwraps(bundle, "split-p1"),
+    );
+    site(
+        "restore, p=1 d=1",
+        3,
+        3,
+        fixture.restore(&[bundle]).measured,
+    );
+    let one_dir = std::slice::from_ref(&fixture.shards);
+    site(
+        "verify, p=1 d=1",
+        3,
+        3,
+        fixture.verify(&[bundle], one_dir).measured,
+    );
+    let same = [fixture.shards.clone(), fixture.clone_dir("same")];
+    let run = fixture.verify(&[bundle], &same);
+    assert!(
+        run.status
+            .contains("2 shard directories hold 1 manifest copy;\n"),
+        "{}",
+        run.status
+    );
+    site("verify, two -in, p=1 d=1", 3, 3, run.measured);
+    let other = fixture.clone_dir("other");
+    reseal(&fixture.plugins, &other.join("manifest.age"));
+    let run = fixture.verify(&[bundle], &[fixture.shards.clone(), other]);
+    assert!(
+        run.status
+            .contains("2 shard directories hold 2 different manifest copies;\n"),
+        "{}",
+        run.status
+    );
+    site("verify, two -in, p=1 d=2", 4, 4, run.measured);
+    let add = root.join("add.txt");
+    fs::copy(bundle, &add).expect("copy the bundle");
+    let added = fixture.bind_unwraps(BindMode::AddRecipient {
+        bundle_path: add.clone(),
+        recipients: vec![native_recipient(root, "add-native.txt")],
+    });
+    site("bind -add-recipient, p=1", 1, 1, added);
+    let replaced = fixture.bind_unwraps(BindMode::ReplaceIdentity {
+        bundle_path: add,
+        identity_paths: vec![stub],
+    });
+    site("bind -replace-identity", 0, 0, replaced);
+
+    // p = 2: the first identity finds no stanza, so each site pays p.
+    let pin_stub = write_line(root, "create-pin.txt", &identity("envtest", Mode::Pin));
+    let create = fixture.bind_unwraps(BindMode::Create {
+        identity_paths: vec![
+            pin_stub,
+            write_line(root, "create-ok.txt", &identity("envtest", Mode::Ok)),
+        ],
+        recipients: vec![OsString::from(recipient("envtest", Mode::Ok))],
+        out_path: root.join("created-two.txt"),
+    });
+    site("bind create, p=2", 0, 0, create);
+    let two = fixture.bundle_of("two.txt", &[Mode::IncorrectIdentity, Mode::Ok]);
+    site(
+        "split (v2), p=2",
+        2,
+        2,
+        fixture.split_unwraps(&two, "split-p2"),
+    );
+    site("restore, p=2 d=1", 6, 6, fixture.restore(&[&two]).measured);
+    let added = fixture.bind_unwraps(BindMode::AddRecipient {
+        bundle_path: two,
+        recipients: vec![native_recipient(root, "two-native.txt")],
+    });
+    site("bind -add-recipient, p=2", 2, 2, added);
+
+    let table: Vec<String> = sites
+        .iter()
+        .map(|s| {
+            format!(
+                "{} | {} | {} | {}",
+                s.command, s.expected, s.bound, s.measured
+            )
+        })
+        .collect();
+    let table = table.join("\n");
+    for s in &sites {
+        assert!(
+            s.measured <= s.bound,
+            "{}: over the bound\n{table}",
+            s.command
+        );
+        assert_eq!(s.measured, s.expected, "{}\n{table}", s.command);
+    }
 }

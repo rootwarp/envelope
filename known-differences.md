@@ -246,6 +246,15 @@ binary stops with no terminal before a plugin starts. The test
 `test_no_terminal_stops_before_any_plugin` compares the two binaries with no
 terminal. The stderr, the exit code and the files are the same.
 
+Each binary unwraps the pin of a bundle through a plugin identity at each
+site: `split`, `restore`, `verify` and `bind -add-recipient`. One run
+unwraps the pin one time, and a failed unwrap is kept for the run.
+`bind -replace-identity` starts no plugin. The test
+`test_each_pin_site_failure_is_the_go_text` of
+`crates/envelope/tests/plugin_decrypt.rs` compares the two binaries for a
+pin that the plugin identities do not unwrap, in `split` and in
+`bind -add-recipient`. The stderr, the exit code and the files are the same.
+
 With no plugin on `PATH`, `split` to a recorded plugin recipient gives the
 same stderr in both binaries: `failed to wrap key for recipient #0: ...`,
 exit code 1, and an empty `-out`.
