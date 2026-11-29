@@ -9,6 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The signal number of SIGPIPE on Linux and on macOS.
@@ -266,10 +267,14 @@ fn test_version_under_file_size_limit_exits_failure() {
 /// `create_dir` refuses a path that exists, also a planted symbolic link, so
 /// the test never writes through a path that it did not make.
 fn private_dir(prefix: &str) -> PathBuf {
+    // Tests run in parallel, and two of them can read the same clock value.
+    // The counter makes each name in this process different.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let count = NEXT.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}-{count}", std::process::id()));
     fs::create_dir(&dir).expect("create a new private directory");
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
         .expect("make the directory private");
