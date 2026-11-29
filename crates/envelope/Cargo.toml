@@ -73,6 +73,12 @@ required-features = ["fakeplugin"]
 name = "plugin_pin"
 required-features = ["fakeplugin"]
 
+# The confirmations and the wait notice of both binaries on a
+# pseudo-terminal, with the fake age plugin.
+[[test]]
+name = "plugin_confirm"
+required-features = ["fakeplugin"]
+
 # The interaction budget and the wait notice of the pipeline, in this
 # process, with the process transport and the fake age plugin.
 [[test]]

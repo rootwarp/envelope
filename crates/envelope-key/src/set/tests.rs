@@ -16,6 +16,7 @@ use envelope_manifest::{MacKeySource, Opener};
 
 use super::*;
 
+mod confirm;
 mod hybrid;
 mod pin;
 mod plugin;

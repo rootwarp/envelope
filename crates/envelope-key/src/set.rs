@@ -16,6 +16,14 @@
 //! identity opens never opens the terminal. With no terminal, the attempt
 //! gives [`Error::NoTerminal`], starts no plugin and counts no interaction.
 //!
+//! Each plugin attempt gets a new UI on the terminal, so the confirmation
+//! state of one attempt does not carry into the next (module `clientui`).
+//! The UI of an attempt with more identities after it offers the skip of a
+//! confirmation, so an absent key does not block the next identity. If the
+//! UI of the last attempt gave up at the insert cap, the set joins
+//! [`Error::InsertRounds`] into the error of the attempt, as Go
+//! `endAttempt`.
+//!
 //! A bundle gives the set its pin: the public MAC key id, the recorded
 //! recipients and the age ciphertext of the seed (ADR-0013). The load
 //! unwraps nothing. [`Set::key_id_for`] reads the recorded id and decrypts
@@ -33,7 +41,7 @@ use envelope_age::Secret;
 use envelope_age::plugin::{ClientUi, PluginIdentity, Transport};
 
 use crate::bundle::{Bundle, checked_seed, constant_time_eq};
-use crate::clientui::TerminalUi;
+use crate::clientui::{Pause, TerminalUi};
 use crate::diagnose::PluginAttempt;
 use crate::error::Error;
 use crate::identity::Identity;
@@ -83,6 +91,9 @@ pub struct Set {
     terminal: TerminalSource,
     /// The UI of each plugin attempt in place of the terminal, for a test.
     ui: Option<Arc<dyn ClientUi>>,
+    /// The pause of the back-off of each UI on the terminal. `None` is the
+    /// real sleep of the UI.
+    pause: Option<Pause>,
     /// The number of plugin attempts that reached the unwrap. Go
     /// `interactions`.
     interactions: AtomicUsize,
@@ -98,6 +109,22 @@ impl fmt::Debug for Set {
             .field("identities", &self.identities.len())
             .field("paths", &self.paths)
             .finish_non_exhaustive()
+    }
+}
+
+/// The UI of one plugin attempt. Go `beginAttempt` and `endAttempt`.
+struct AttemptUi {
+    /// The UI that the client of the attempt calls.
+    ui: Arc<dyn ClientUi>,
+    /// The same UI if it is a UI on the terminal, so that the set can read
+    /// its state after the unwrap. `None` for the UI of a test.
+    terminal: Option<Arc<TerminalUi>>,
+}
+
+impl AttemptUi {
+    /// Tells if the UI answered no to a confirmation because of the cap.
+    fn gave_up(&self) -> bool {
+        self.terminal.as_ref().is_some_and(|ui| ui.gave_up())
     }
 }
 
@@ -232,6 +259,7 @@ impl Set {
             transport: Arc::new(NoTransport),
             terminal: TerminalSource::none(),
             ui: None,
+            pause: None,
             interactions: AtomicUsize::new(0),
             #[cfg(test)]
             entries: Cell::new(0),
@@ -282,18 +310,38 @@ impl Set {
         self
     }
 
-    /// The UI of a plugin attempt: the UI of a test, else a UI on the
-    /// terminal of the run. Go `beginAttempt` and `terminal`.
+    /// Gives each UI on the terminal the pause `pause` in place of the
+    /// sleep of the back-off, for a test.
+    #[cfg(test)]
+    pub(crate) fn with_pause(mut self, pause: Pause) -> Set {
+        self.pause = Some(pause);
+        self
+    }
+
+    /// The UI of a plugin attempt: the UI of a test, else a new UI on the
+    /// terminal of the run. `more_untried` tells if more identities come
+    /// after the attempt. Go `beginAttempt` and `terminal`.
     ///
     /// # Errors
     ///
     /// [`Error::NoTerminal`] if the run has no terminal.
-    fn attempt_ui(&self) -> Result<Arc<dyn ClientUi>, Error> {
+    fn attempt_ui(&self, more_untried: bool) -> Result<AttemptUi, Error> {
         if let Some(ui) = &self.ui {
-            return Ok(Arc::clone(ui));
+            return Ok(AttemptUi {
+                ui: Arc::clone(ui),
+                terminal: None,
+            });
         }
         let terminal = self.terminal.terminal().ok_or(Error::NoTerminal)?;
-        Ok(Arc::new(TerminalUi::new(terminal)))
+        let mut ui = TerminalUi::new(terminal, more_untried);
+        if let Some(pause) = &self.pause {
+            ui = ui.with_pause(Arc::clone(pause));
+        }
+        let ui = Arc::new(ui);
+        Ok(AttemptUi {
+            ui: Arc::clone(&ui) as Arc<dyn ClientUi>,
+            terminal: Some(ui),
+        })
     }
 
     /// The transport of the set.
@@ -422,7 +470,10 @@ impl Set {
             }
             let result = match identity.age() {
                 Some(age) => attempt(age),
-                None => self.plugin_attempt(identity, &mut attempt),
+                None => {
+                    let more_untried = at + 1 < self.identities.len();
+                    self.plugin_attempt(identity, more_untried, &mut attempt)
+                }
             };
             match result {
                 Ok(value) => return Ok((value, at)),
@@ -433,26 +484,44 @@ impl Set {
     }
 
     /// Runs `attempt` with the plugin identity `identity`, and gives the
-    /// diagnosis of a failure.
+    /// diagnosis of a failure. `more_untried` tells if more identities come
+    /// after this one.
     ///
     /// The attempt needs the terminal of the run. With no terminal, the
     /// attempt gives [`Error::NoTerminal`] before the plugin starts, and
     /// counts no interaction, as Go `eachIdentity`.
+    ///
+    /// If the UI gave up at the insert cap, the attempt fails with
+    /// [`Error::InsertRounds`], joined after the diagnosis. Go joins the
+    /// error also into an attempt that succeeded, so the error is then the
+    /// cap error alone.
     fn plugin_attempt<T>(
         &self,
         identity: &Identity,
+        more_untried: bool,
         attempt: &mut impl FnMut(&dyn envelope_age::Identity) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let ui = self.attempt_ui()?;
+        let ui = self.attempt_ui(more_untried)?;
         // The load parsed the line, so the parse does not fail here. Go
         // gives the wrong identity sentinel for an identity with no age
         // identity.
         let plugin = identity
             .plugin_line()
-            .and_then(|line| PluginIdentity::new(line, Arc::clone(&self.transport), ui).ok())
+            .and_then(|line| {
+                PluginIdentity::new(line, Arc::clone(&self.transport), Arc::clone(&ui.ui)).ok()
+            })
             .ok_or(Error::Crypt(envelope_crypt::Error::WrongIdentity))?;
+        let name = plugin.name().to_owned();
         let plugin = PluginAttempt::new(identity, plugin, &self.interactions);
-        attempt(&plugin).map_err(|error| plugin.diagnose(error))
+        let result = attempt(&plugin).map_err(|error| plugin.diagnose(error));
+        if !ui.gave_up() {
+            return result;
+        }
+        let gave_up = Error::InsertRounds { name };
+        match result {
+            Ok(_) => Err(gave_up),
+            Err(error) => Err(Error::Joined(vec![error, gave_up])),
+        }
     }
 
     /// Gives the MAC key id that a manifest of `version` and `mac_source`

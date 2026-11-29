@@ -344,8 +344,9 @@ Either one alone restores it. Read [Hardware identities](#hardware-identities)
 for the full rules. Use test material only (see the v0 usage policy).
 
 The commands of this example call `envelope-legacy`, the Go binary. The Rust
-binary decrypts with a plugin identity and asks for the PIN on the terminal,
-but it does not yet answer the insert prompt of the plugin.
+binary also decrypts with a plugin identity. It asks for the PIN on the
+terminal, and it answers the insert prompt of the plugin (see
+[Two keys, one shard set](#two-keys-one-shard-set)).
 
 You need `age-plugin-yubikey` on `PATH` (see
 [Install the plugin](#install-the-plugin)). On Linux and BSD, `pcscd` must be
@@ -535,9 +536,10 @@ and it is **unsafe with a real secret**.
 ## Hardware identities
 
 This section and the sections up to [Troubleshooting](#troubleshooting) apply
-to `envelope-legacy`. The Rust binary decrypts with a plugin identity, and
-it asks for a PIN as in [The PIN prompt](#the-pin-prompt). It does not yet
-answer a confirmation (see
+to `envelope-legacy`. The Rust binary decrypts with a plugin identity. It
+asks for a PIN as in [The PIN prompt](#the-pin-prompt), and it answers the
+insert prompt of a plugin as in [Two keys, one shard set](#two-keys-one-shard-set)
+(see also
 [Hardware identities and the Rust binary](#hardware-identities-and-the-rust-binary)).
 
 An `age-plugin-*` identity is a line `AGE-PLUGIN-<NAME>-1…` that names an
@@ -553,11 +555,32 @@ in the tool.
 
 ### Two keys, one shard set
 
-Listing `-identity` twice is supported. Identities are tried in the order
-given, with native (file) identities first so a paper backup never waits on a
-card. An absent key is skipped without asking for its PIN. One unreachable
-key never blocks another: `restore -identity yk1.txt -identity yk2.txt` with
-only YK2 plugged in succeeds, in either order.
+You can give `-identity` two times or more. Each binary (`envelope` and
+`envelope-legacy`) tries the identities in the order that you give. The
+native (file) identities come first, so a paper backup never waits on a
+card.
+
+An absent key does not block a present key. If the plugin cannot open the
+card, it asks you to insert the card. Each binary answers this prompt with
+the same rules:
+
+1. If more identities are untried, the terminal shows the prompt with the
+   two choices of the plugin, `<prompt> (<yes> / <no>)`. Envelope answers
+   no at once, which is the skip. Then it tries the next identity. It does
+   not ask for the PIN of the absent key.
+2. On the last identity, the terminal shows the prompt alone, and Envelope
+   answers yes. Insert the key when you see the prompt. Envelope pauses 1
+   second before the second and the third answer.
+3. After three answers yes, Envelope answers no. The attempt then fails
+   with the diagnosis of the plugin and this line:
+
+   ```
+   gave up waiting for age-plugin-<name> after 3 attempts
+   ```
+
+For example, `restore -identity yk1.txt -identity yk2.txt` with only YK2
+plugged in succeeds, in each order. With YK1 first, the terminal shows the
+skip prompt one time for each unwrap.
 
 ### Install the plugin
 
@@ -942,10 +965,12 @@ A failed restore never leaves a partial output file behind.
 The Rust binary encrypts to a plugin recipient `age1<name>1…`, for example
 the recipient of a YubiKey, and it decrypts with a plugin identity
 `AGE-PLUGIN-<NAME>-1…`. It asks for a PIN on the terminal, as in
-[The PIN prompt](#the-pin-prompt). It does not yet answer a confirmation:
-a plugin that asks you to insert the key gets the answer `fail`. For a
-restore that needs this prompt, use the Go binary `envelope-legacy`.
-`make -C legacy build` writes it to `legacy/bin/envelope-legacy`.
+[The PIN prompt](#the-pin-prompt). It answers a confirmation of the plugin,
+for example the prompt to insert the key, with the rules of
+[Two keys, one shard set](#two-keys-one-shard-set). The texts on the
+terminal and on stderr are the texts of the Go binary.
+`make -C legacy build` writes the Go binary to
+`legacy/bin/envelope-legacy`.
 
 `bind`, `split`, `restore` and `verify` start the plugin `age-plugin-<name>`
 from `PATH`, with the rules of [Install the plugin](#install-the-plugin).
@@ -1016,9 +1041,10 @@ recipient starts its plugin before this error. A native identity with a
 scalar never needs the terminal, because the natives come first. The Rust
 binary never reads a value from stdin, because stdin can be the payload.
 
-With a terminal, the Rust binary writes each `msg` of the plugin and the
-wait notice of [Prompts and touches](#prompts-and-touches) on it, and it
-reads each PIN from it.
+With a terminal, the Rust binary writes each `msg` of the plugin, each
+insert prompt and the wait notice of [Prompts and touches](#prompts-and-touches)
+on it, and it reads each PIN from it. The wait notice is the only notice
+of a touch.
 `restore` and `verify` write `using <path>` and the budget line on stderr
 before any plugin starts, with the texts of the Go binary.
 

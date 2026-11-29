@@ -191,7 +191,7 @@ different:
 
 | Input | Go binary | Rust binary |
 |---|---|---|
-| A plugin that sends `confirm` in an unwrap of `restore`, `verify`, `split` or `bind -add-recipient`, or one of the four user commands in a wrap of `bind` or `split` | with a terminal: answers a `confirm` after it shows the prompt, asks on the terminal for a value in a wrap and gives it, and shows the `msg` text of a wrap. With no terminal: the answer `fail` | the answer `fail` to each of these commands, also with a terminal. The plugin then gives its own error, for example `age plugin failed: age-plugin-<name> (<path>): <name> plugin: <text of the plugin>` |
+| A plugin that sends one of the four user commands in a wrap of `bind` or `split` | with a terminal: answers a `confirm` with the rules of the last identity of an unwrap, asks on the terminal for a value and gives it, and shows the `msg` text. With no terminal: the answer `fail` | the answer `fail` to each of these commands, also with a terminal. The plugin then gives its own error, for example `failed to wrap key for recipient #<i>: <name> plugin: <text of the plugin>` |
 | A line of the user at a `request-secret` or `request-public` prompt that is not valid UTF-8, for example a PIN in Latin-1 | gives the bytes of the line to the plugin | answers `fail`, and gives no byte of the line to the plugin. A changed PIN can use one of the tries of a key |
 
 A `msg` in an unwrap shows on the terminal in each binary. In an unwrap,
@@ -200,18 +200,22 @@ the terminal and reads one line, with echo off for a secret. The test
 `test_wrong_pin_on_a_terminal_is_the_go_text` of
 `crates/envelope/tests/plugin_pin.rs` compares the terminal text, the
 streams and the exit code of the two binaries on a pseudo-terminal. Each
-binary writes the wait notice `waiting on age-plugin-<name>...` on the
-terminal in an unwrap. In `bind -add-recipient`, the Go binary can also write the wait
+binary answers a `confirm` in an unwrap with the same rules: the skip if
+more identities are untried, and on the last identity three answers yes
+and then no, with `gave up waiting for age-plugin-<name> after 3 attempts`
+in the error. Each binary writes the wait notice
+`waiting on age-plugin-<name>...` on the terminal in an unwrap. The tests
+of `crates/envelope/tests/plugin_confirm.rs` compare the two binaries for
+these texts on a pseudo-terminal. In `bind -add-recipient`, the Go binary can also write the wait
 notice in the wrap after the pin unwrap, because that wrap uses the UI of
 the set. The Rust binary writes no wait notice in a wrap.
 
 The reasons:
 
-- The Go binary gives the client a UI (`key.NewClientUI`). The UI of the
-  Rust client in an unwrap writes on the terminal and reads a value from
-  it, but it answers `fail` to a confirmation. A later phase of the port
-  answers a confirmation with the policy of Go. The UI of a wrap answers
-  `fail` to each command, the answer of the Go binary with no terminal.
+- The Go binary gives the client a UI (`key.NewClientUI`) in each phase.
+  The UI of the Rust client in an unwrap has the policy of that Go UI. The
+  UI of a wrap answers `fail` to each command, the answer of the Go binary
+  with no terminal.
   `age-plugin-yubikey` sends none of these commands in a wrap, so a wrap
   to its recipient gives the same result in each binary. It asks for the
   PIN in an unwrap.

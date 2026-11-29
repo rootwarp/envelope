@@ -14,7 +14,10 @@
 //!   client answers [`PIN`]). The mode 2 sends no file key, the modes 3 and
 //!   9 send an `error` stanza, and the mode 5 asks for the PIN and then
 //!   sends an `error` stanza. The mode 10 sends a file key of 17 bytes: the
-//!   key and one more byte. The fake makes its next answer at each read,
+//!   key and one more byte. The mode 6 asks the client to confirm that the
+//!   card is in until the client answers no, and then sends no file key.
+//!   The mode 11 does the same, and then sends the file key. The fake makes
+//!   its next answer at each read,
 //!   from the bytes that the client wrote, so a request of the PIN waits
 //!   for the answer of the client.
 //! - The plugin `nosuch` does not start: the spawn fails with the text of
@@ -42,11 +45,23 @@ pub(crate) const INCORRECT: u8 = 2;
 pub(crate) const FATAL: u8 = 3;
 pub(crate) const PIN_MODE: u8 = 4;
 pub(crate) const WRONG_PIN: u8 = 5;
+pub(crate) const INSERT_FOREVER: u8 = 6;
 pub(crate) const DEBUG_FOOTER: u8 = 9;
 
 /// The mode of a fake identity that gives a file key of 17 bytes. The Go
 /// fake has no such mode. The fake plugin binary has the same mode.
 pub(crate) const LONG_KEY: u8 = 10;
+
+/// The mode of a fake identity that asks for confirmations as
+/// [`INSERT_FOREVER`], and gives the file key after the answer no. The Go
+/// fake and the fake plugin binary have no such mode.
+pub(crate) const INSERT_THEN_KEY: u8 = 11;
+
+/// The prompt and the two choices of the confirmation of [`INSERT_FOREVER`],
+/// as the fake plugin binary sends them. The choices go as base64 with no
+/// padding.
+pub(crate) const INSERT_PROMPT: &str = "insert the card";
+const INSERT_CHOICES: [&str; 2] = ["cGx1Z2dlZCBpbg", "c2tpcA"];
 
 /// The PIN that the mode [`PIN_MODE`] accepts. Go `fakeplugin.PIN`.
 pub(crate) const PIN: &str = "424242";
@@ -294,6 +309,27 @@ fn identity_answer(name: &str, input: &[u8]) -> Vec<u8> {
                 }
                 _ if answer.body == PIN.as_bytes() => out.file_key(key.as_deref()),
                 _ => out.error("invalid PIN"),
+            }
+        }
+        Some(INSERT_FOREVER | INSERT_THEN_KEY) => {
+            for answer in answers.iter().map(Some).chain([None]) {
+                out.put("confirm", &INSERT_CHOICES, INSERT_PROMPT.as_bytes());
+                let Some(answer) = answer else {
+                    return out.0.into_inner();
+                };
+                match (answer.tag.as_str(), answer.args.first().map(String::as_str)) {
+                    ("ok", Some("yes")) => {}
+                    ("ok", _) => {
+                        if mode == Some(INSERT_THEN_KEY) {
+                            out.file_key(key.as_deref());
+                        }
+                        break;
+                    }
+                    _ => {
+                        out.error("client failed to request confirmation");
+                        break;
+                    }
+                }
             }
         }
         Some(LONG_KEY) => out.file_key(

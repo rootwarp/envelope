@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use envelope_age::KeyError;
 use envelope_filetxn::OsError;
 
+use crate::clientui::INSERT_ROUND_CAP;
 use crate::gostr::quote;
 
 /// The error of an identity operation.
@@ -101,6 +102,14 @@ pub enum Error {
     /// of `/dev/tty` failed. Go `ErrNoTerminal`. The set gives it for the
     /// attempt, and starts no plugin.
     NoTerminal,
+    /// The UI of a plugin attempt answered yes to three confirmations of the
+    /// plugin, and then answered no. Go `ErrInsertRounds`. The set joins this error
+    /// into the error of the attempt. The text names the plugin binary, not
+    /// a device.
+    InsertRounds {
+        /// The plugin name.
+        name: String,
+    },
     /// A recipient string is not a recipient that this build can use. This
     /// is the sentinel Go `ErrBadRecipient`. The text starts with `not an age
     /// recipient`.
@@ -240,6 +249,10 @@ impl Error {
                 format!("{name} plugin: incorrect identity for recipient block").into_bytes()
             }
             Error::NoTerminal => b"this identity needs a terminal to prompt on".to_vec(),
+            Error::InsertRounds { name } => {
+                format!("gave up waiting for age-plugin-{name} after {INSERT_ROUND_CAP} attempts")
+                    .into_bytes()
+            }
             Error::BadRecipient(error) => error.render(),
             Error::IncompatibleRecipients => INCOMPATIBLE_RECIPIENTS.as_bytes().to_vec(),
             Error::BundleVersion => b"identity bundle version is not supported".to_vec(),
@@ -337,6 +350,7 @@ impl Error {
             },
             Error::PluginNoMatch { name } => Error::PluginNoMatch { name: name.clone() },
             Error::NoTerminal => Error::NoTerminal,
+            Error::InsertRounds { name } => Error::InsertRounds { name: name.clone() },
             Error::BadRecipient(error) => Error::BadRecipient(error.clone()),
             Error::IncompatibleRecipients => Error::IncompatibleRecipients,
             Error::BundleVersion => Error::BundleVersion,
@@ -656,6 +670,9 @@ mod tests {
                 name: "envtest".to_owned(),
             },
             Error::NoTerminal,
+            Error::InsertRounds {
+                name: "envtest".to_owned(),
+            },
             Error::BadRecipient(BadRecipient::Malformed(b"x".to_vec())),
             Error::BadRecipient(BadRecipient::IdentityLine),
             Error::IncompatibleRecipients,
@@ -716,6 +733,25 @@ mod tests {
         let replay = replay_of(constant);
         assert_eq!(replay.kind(), io::ErrorKind::UnexpectedEof);
         assert_eq!(replay.to_string(), text);
+    }
+
+    // Go errInsertRounds: the text names the plugin binary and the cap. It
+    // names no device, as in Go.
+    #[test]
+    fn test_insert_rounds_names_the_plugin_binary_only() {
+        let error = Error::InsertRounds {
+            name: "envtest".to_owned(),
+        };
+        let text = error.to_string();
+        assert_eq!(
+            text,
+            "gave up waiting for age-plugin-envtest after 3 attempts"
+        );
+        let device = ["yubi", "key"].concat();
+        for word in [device.as_str(), "serial", "device"] {
+            assert!(!text.to_lowercase().contains(word), "{text}");
+        }
+        assert!(std::error::Error::source(&error).is_none());
     }
 
     #[test]
