@@ -32,11 +32,12 @@
 //! starts if its set is one plugin recipient only.
 //!
 //! `restore` and `verify` get manifest v2 through
-//! [`envelope_key::ManifestKeys`], with no code of their own. A plugin
-//! identity loads, and its attempt fails with the diagnosis of
-//! `envelope-key`, which names `envelope-legacy` (FR-RS-11). A hybrid
-//! identity has no scalar, so it restores a v2 set through the pin of its
-//! bundle.
+//! [`envelope_key::ManifestKeys`], with no code of their own. The identity
+//! set of `restore`, `verify`, `split` and `bind -add-recipient` has the
+//! transport of the session. Each attempt of a plugin identity starts the
+//! plugin one time, in the phase `identity-v1`, and a failure gives the Go
+//! diagnosis of `envelope-key`. A hybrid identity has no scalar, so it
+//! restores a v2 set through the pin of its bundle.
 //!
 //! # Memory
 //!

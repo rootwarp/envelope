@@ -139,10 +139,10 @@ fn test_bind_create_with_no_plugin_fails_at_the_wrap() {
     assert!(!out.exists(), "a bundle was written");
 }
 
-// TestSplitFRYK05WrapOKUnwrapFails, the wrap half: the bundle of a plugin
-// stub records one plugin recipient. The split encrypts the payload
-// through the plugin, and then the pin does not unwrap. The error names the
-// pin, and no shard and no manifest is written.
+// TestSplitFRYK05WrapOKUnwrapFails: the bundle of a plugin stub records one
+// plugin recipient. The split encrypts the payload through the plugin, and
+// then the plugin finds no stanza for the stub in the unwrap of the pin.
+// The error names the pin, and no shard and no manifest is written.
 #[test]
 fn test_split_fryk05_wrap_ok_unwrap_fails() {
     let dir = PluginDir::new();
@@ -163,7 +163,11 @@ fn test_split_fryk05_wrap_ok_unwrap_fails() {
     let text = error.to_string();
     assert!(text.contains("pin"), "{text}");
     assert!(matches!(error, Error::Pin(_)), "{error:?}");
-    assert_eq!(fake.spawns(), 2, "the bind and the payload");
+    assert_eq!(fake.spawns(), 3, "the bind, the payload and the pin");
+    assert_eq!(
+        fake.seen().spawns[2],
+        ("envfixture".to_owned(), crate::plugin::Phase::Identity)
+    );
     assert!(names(&options.out_dir).is_empty(), "a file was made");
 }
 

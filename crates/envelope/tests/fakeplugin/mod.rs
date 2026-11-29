@@ -36,7 +36,8 @@ const PROTOCOL_ENV: &str = "ENVELOPE_FAKEPLUGIN_PROTOCOL";
 const PIDS_ENV: &str = "ENVELOPE_FAKEPLUGIN_PIDS";
 
 /// The mode of a fake recipient or identity: the first byte of its data.
-/// The values are the values of Go `fakeplugin.Mode`.
+/// The values are the values of Go `fakeplugin.Mode`, and one more mode,
+/// [`Mode::LongFileKey`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Ok = 1,
@@ -48,6 +49,8 @@ pub enum Mode {
     SlowTouch = 7,
     Labels = 8,
     DebugFooter = 9,
+    /// A file key of 17 bytes. The Go fake has no such mode.
+    LongFileKey = 10,
 }
 
 /// Gives the identity string `AGE-PLUGIN-<NAME>-1…` of a fake identity.

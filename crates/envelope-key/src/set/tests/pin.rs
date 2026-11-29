@@ -1,7 +1,7 @@
 //! The ported cases of `set_mac_test.go`, and the bundle and plugin cases of
-//! `set_test.go`, with no plugin process. The decrypt counter of the set
-//! replaces the interaction counter of Go: the Rust binary starts no plugin,
-//! so each pin unwrap is one entry to the decrypt loop.
+//! `set_test.go`. A plugin runs in the in-memory fake of the recipient tests.
+//! The decrypt counter of the set counts the pin unwraps, and the
+//! interaction counter counts the plugin attempts, as in Go.
 //!
 //! Each native identity line is made at run time or assembled from the split
 //! form of a fixture (R2). The plugin identity lines are made at run time
@@ -14,7 +14,8 @@ use base64::engine::general_purpose::STANDARD;
 use super::*;
 use crate::bundle::{Bundle, new_bundle};
 use crate::mac::{derive_pin_mac_key, derive_pin_mac_key_id};
-use crate::recipients::{new_recipient_set, tests::bech32};
+use crate::recipients::new_recipient_set;
+use crate::recipients::tests::{bech32, fake::FakeTransport};
 use crate::{Kind, MAC_KEY_ID_LEN};
 
 /// A new X25519 identity line, made at run time.
@@ -111,22 +112,42 @@ fn load(paths: &[PathBuf]) -> Set {
     Set::load(paths, no_cancel()).expect("load")
 }
 
-fn is_no_plugin_support(error: &Error) -> bool {
-    matches!(error, Error::NoPluginSupport)
+fn is_not_installed(error: &Error) -> bool {
+    matches!(error, Error::PluginNotInstalled { .. })
+}
+
+/// The Go diagnosis of the plugin `name` with no plugin transport: the
+/// plugin is not installed.
+fn not_installed(name: &str) -> String {
+    format!(
+        "age plugin binary is not installed: age-plugin-{name} is not installed; install it \
+         with Homebrew, Nix, your distro package, or cargo install"
+    )
 }
 
 /// Asserts that the text and the `Debug` output hold no part of a plugin
-/// line after the prefix: not the plugin name, in each case, and not the
-/// data part (I-17).
+/// line after the prefix (I-17). The plugin name is only in the name of the
+/// binary `age-plugin-<name>` and in the prefix `<name> plugin:` of the
+/// client, as in Go. The data part and the prefix of the line are absent.
 #[track_caller]
 fn assert_no_plugin_line_part(text: &str, line: &str) {
-    let upper = text.to_ascii_uppercase();
-    let line = line.to_ascii_uppercase();
     let rest = line.strip_prefix("AGE-PLUGIN-").expect("a plugin line");
     let (name, data) = rest.rsplit_once("-1").expect("a separator");
-    assert!(!upper.contains(name), "the text holds the plugin name");
-    assert!(!upper.contains(data), "the text holds the data part");
-    assert!(!upper.contains("AGE-PLUGIN-"), "the text holds the prefix");
+    let name = name.to_ascii_lowercase();
+    let other = text
+        .replace(&format!("age-plugin-{name}"), "")
+        .replace(&format!("{name} plugin:"), "")
+        .replace(&format!("name: \"{name}\""), "")
+        .to_ascii_uppercase();
+    assert!(
+        !other.contains(&name.to_ascii_uppercase()),
+        "the text holds the plugin name outside the name of the binary"
+    );
+    assert!(
+        !text.to_ascii_uppercase().contains(data),
+        "the text holds the data part"
+    );
+    assert!(!text.contains("AGE-PLUGIN-"), "the text holds the prefix");
 }
 
 // TestLoadSetRecordsBundlePin: the load records the key id, the recipients
@@ -276,24 +297,50 @@ fn test_plugin_and_native_manifest_opens_with_the_paper_identity() {
         assert_eq!(manifest.fields().version, 2);
     }
 
-    // The plugin stub alone: the manifest decrypt fails with the diagnosis.
+    // The plugin stub alone, with no plugin transport: the manifest decrypt
+    // fails with the diagnosis of a plugin that is not installed.
     let set = load(std::slice::from_ref(&bundle));
     assert!(set.has_pin());
-    let error = open_manifest(&set, &blob).expect_err("no native identity");
+    let error = open_manifest(&set, &blob).expect_err("no plugin");
     let error = key_error(&error);
-    assert!(error.any(&is_no_plugin_support), "{error:?}");
-    assert!(error.to_string().contains("envelope-legacy"), "{error}");
+    assert!(error.any(&is_not_installed), "{error:?}");
+    assert_eq!(error.to_string(), not_installed("envfixture"));
     assert_no_identity_prefix(error);
-    let error = set.key_for(2, 1).expect_err("no native identity");
-    assert!(error.any(&is_no_plugin_support), "{error:?}");
+    let error = set.key_for(2, 1).expect_err("no plugin");
+    assert!(error.any(&is_not_installed), "{error:?}");
+    assert_eq!(set.interactions(), 2);
+
+    // The plugin stub alone, with the fake plugin: the plugin unwraps the
+    // manifest and the pin, one interaction each (budget rule D2).
+    let fake = FakeTransport::default();
+    let set = load(std::slice::from_ref(&bundle)).with_transport(fake.arc());
+    let manifest = open_manifest(&set, &blob).expect("the plugin opens");
+    assert_eq!(manifest.fields().version, 2);
+    assert_eq!(set.interactions(), 2);
+    assert_eq!(fake.unwraps(), 2);
+    assert_eq!(
+        fake.log().identities,
+        [fixture_stub_line(), fixture_stub_line()]
+    );
 }
 
-// FR-RS-11, TestLoadSetPluginOnly and TestLoadSetNOSUCHLoads: a plugin line
-// loads as a plugin identity that holds the plugin name only, also for a
-// plugin that is not installed. Its attempt fails with the diagnosis, and no
-// decrypt call is made for it.
+/// The plugin identity line of the bundle of `fixtures/v2-plugin-and-native`.
+fn fixture_stub_line() -> String {
+    let bundle = String::from_utf8(read(&fixtures().join("v2-plugin-and-native/bundle.txt")))
+        .expect("UTF-8");
+    bundle
+        .lines()
+        .find(|line| line.starts_with("AGE-PLUGIN-"))
+        .expect("a plugin line")
+        .to_owned()
+}
+
+// TestLoadSetPluginOnly and TestLoadSetNOSUCHLoads: a plugin line loads as
+// a plugin identity, also for a plugin that is not installed, and the load
+// starts no plugin. With no plugin transport, its one attempt fails with
+// the diagnosis of a plugin that is not installed.
 #[test]
-fn test_plugin_identity_alone_is_no_plugin_support() {
+fn test_plugin_identity_alone_gets_one_attempt() {
     let dir = TempDir::new();
     for name in ["envtest", "envtest2", "nosuch"] {
         let line = plugin_line(name);
@@ -318,25 +365,24 @@ fn test_plugin_identity_alone_is_no_plugin_support() {
             "plugin identity has no local recipient string"
         );
 
+        assert_eq!(set.interactions(), 0, "the load starts no plugin");
         let error = set
             .decrypt_bytes(&age_file("x25519-1"))
             .expect_err("plugin");
         assert!(
-            matches!(&error, Error::Joined(errors) if matches!(errors.as_slice(), [Error::NoPluginSupport])),
+            matches!(&error, Error::Joined(errors) if matches!(errors.as_slice(), [Error::PluginNotInstalled { .. }])),
             "{error:?}"
         );
-        assert_eq!(
-            error.to_string(),
-            "plugin identity cannot decrypt: this build has no plugin support \
-             (use envelope-legacy)"
-        );
+        assert_eq!(error.to_string(), not_installed(name));
+        assert_eq!(set.interactions(), 1);
         let mut out = Vec::new();
         let file = age_file("x25519-1");
         let error = set
             .decrypt_to(&mut out, || file.as_slice())
             .expect_err("plugin");
-        assert!(error.any(&is_no_plugin_support), "{error:?}");
+        assert!(error.any(&is_not_installed), "{error:?}");
         assert!(out.is_empty());
+        assert_eq!(set.interactions(), 2);
     }
 }
 
@@ -379,12 +425,15 @@ fn test_natives_come_first_and_a_plugin_failure_does_not_stop_the_loop() {
     let error = set
         .decrypt_bytes(&age_file("x25519-1"))
         .expect_err("no match");
-    let plugin = "plugin identity cannot decrypt: this build has no plugin support \
-                  (use envelope-legacy)";
     assert_eq!(
         error.to_string(),
-        format!("no identity matched the file\n{plugin}\n{plugin}")
+        format!(
+            "no identity matched the file\n{}\n{}",
+            not_installed("envtest"),
+            not_installed("envtest2")
+        )
     );
+    assert_eq!(set.interactions(), 2, "each plugin is tried");
 }
 
 // The cancel check comes before a plugin attempt too.
@@ -397,7 +446,8 @@ fn test_cancel_before_a_plugin_attempt_stops_the_loop() {
         .decrypt_bytes(&age_file("x25519-1"))
         .expect_err("canceled");
     assert_eq!(error.to_string(), "context canceled");
-    assert!(!error.any(&is_no_plugin_support));
+    assert!(!error.any(&is_not_installed));
+    assert_eq!(set.interactions(), 0);
 }
 
 // I-17: no error and no Debug output holds a part of a plugin line after the

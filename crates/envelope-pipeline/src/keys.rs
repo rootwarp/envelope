@@ -21,7 +21,7 @@ use crate::error::Error;
 /// `LoadSet` does, so a later open failure cannot replace an earlier
 /// failure. A bundle gives its identity lines and its pin, a hybrid line
 /// gives a native identity with no scalar, and a plugin line gives a plugin
-/// identity that cannot decrypt (FR-RS-11).
+/// identity. The caller gives the set the transport of the session.
 ///
 /// # Errors
 ///

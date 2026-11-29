@@ -267,8 +267,8 @@ fn test_split_to_two_recipients_restores_with_each_identity() {
     assert_eq!(
         error.to_string(),
         format!(
-            "plugin identity cannot decrypt: this build has no plugin support (use \
-             envelope-legacy): {}",
+            "age plugin binary is not installed: age-plugin-envfixture is not installed; \
+             install it with Homebrew, Nix, your distro package, or cargo install: {}",
             options.out_dir.join("manifest.age").display()
         )
     );
@@ -410,8 +410,8 @@ fn test_split_plugin_stub_with_no_recipient() {
 // The Go-written bundle that records a plugin recipient and a native
 // recipient. With no -recipient, the split encrypts the payload to the
 // recorded set through the plugin. The only identity of that bundle is the
-// plugin stub, and this build cannot unwrap the pin with it. Thus the split
-// fails after the encrypt and writes no shard. A copy of the bundle with
+// plugin stub, and the fake plugin finds no stanza for it in the unwrap of
+// the pin. Thus the split fails after the encrypt and writes no shard. A copy of the bundle with
 // the paper identity splits to the recorded set: the payload and the
 // manifest start the plugin one time each, and the paper identity restores
 // the set.
@@ -428,7 +428,7 @@ fn test_split_recorded_plugin_recipient_encrypts_through_the_plugin() {
         .split(&options, &mut got)
         .expect_err("the stub does not unwrap the pin");
     assert!(matches!(error, Error::Pin(_)), "{error:?}");
-    assert_eq!(fake.spawns(), 1, "the payload only");
+    assert_eq!(fake.spawns(), 2, "the payload and the pin");
     assert!(got.is_empty(), "{got:?}");
     assert!(names(&options.out_dir).is_empty(), "a file was made");
 

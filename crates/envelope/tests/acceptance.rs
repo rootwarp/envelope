@@ -2992,9 +2992,10 @@ fn test_restore_the_go_v2_native_set() {
 
 // The Go-written set of fixtures/v2-plugin-and-native, split to a plugin
 // recipient and the paper recipient: the bundle and the paper identity
-// restore it, and verify reports a healthy set. No plugin starts, so stderr
-// has the status line only: the Go lines about the plugin are not printed
-// (known-differences.md).
+// restore it, and verify reports a healthy set. The native paper identity
+// comes first and opens each blob, so no plugin starts, and stderr has the
+// status line only. The Go binary prints `using <path>` and the budget
+// line first (known-differences.md).
 #[test]
 fn test_restore_the_plugin_and_native_set_with_the_paper_identity() {
     let dir = BundleDir::new();
@@ -3032,12 +3033,13 @@ fn test_restore_the_plugin_and_native_set_with_the_paper_identity() {
     assert_streams(&out, 0, report.as_bytes(), b"", "verify");
 }
 
-// A bundle whose only identity is a plugin stub (FR-RS-11). restore fails
-// with exit code 1 and the diagnosis that names envelope-legacy, and writes
-// no file. split to the recorded set, which holds a plugin recipient,
-// starts the plugin. With no plugin on PATH, the wrap fails with the Go
-// text of the plugin client, exit code 1, and -out stays empty. The Go
-// binary with no terminal stops before the plugin (known-differences.md).
+// A bundle whose only identity is a plugin stub, with no plugin on PATH.
+// restore tries the plugin one time, and fails with exit code 1 and the Go
+// diagnosis of a plugin that is not installed. It writes no file. split to
+// the recorded set, which holds a plugin recipient, starts the plugin. The
+// wrap fails with the Go text of the plugin client, exit code 1, and -out
+// stays empty. The Go binary with no terminal stops before the plugin
+// (known-differences.md).
 #[test]
 fn test_bundle_with_only_a_plugin_stub() {
     let dir = BundleDir::new();
@@ -3048,12 +3050,24 @@ fn test_bundle_with_only_a_plugin_stub() {
     )
     .expect("copy the bundle");
 
-    let out = dir.restore(&["bundle.txt"], "shards", "out.bin");
+    let out = run_with_no_plugin(
+        Path::new(env!("CARGO_BIN_EXE_envelope")),
+        dir.root(),
+        &[
+            "restore",
+            "-identity",
+            "bundle.txt",
+            "-in",
+            "shards",
+            "-out",
+            "out.bin",
+        ],
+    );
     assert_streams(
         &out,
         1,
         b"",
-        format!("{NO_PLUGIN_SUPPORT}: shards/manifest.age\n").as_bytes(),
+        format!("{NOT_INSTALLED}: shards/manifest.age\n").as_bytes(),
         "restore",
     );
     assert!(!dir.path("out.bin").exists(), "restore wrote -out");
@@ -3078,9 +3092,11 @@ fn test_bundle_with_only_a_plugin_stub() {
     assert_eq!(entries, 0, "split wrote a file");
 }
 
-/// The diagnosis of a plugin identity in this build (FR-RS-11).
-const NO_PLUGIN_SUPPORT: &str =
-    "plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy)";
+/// The Go diagnosis of the plugin identity of the fixture bundle with no
+/// plugin on `PATH` (`legacy/internal/key/diagnose.go:61`).
+const NOT_INSTALLED: &str = "age plugin binary is not installed: age-plugin-envfixture is not \
+                             installed; install it with Homebrew, Nix, your distro package, or \
+                             cargo install";
 
 /// The Go error of a wrap to `PLUGIN_RECIPIENT` at the position `index`,
 /// with no plugin on `PATH`.

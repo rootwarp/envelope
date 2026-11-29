@@ -93,6 +93,47 @@ impl<T: Zeroize> fmt::Debug for Secret<T> {
     }
 }
 
+/// Moves the bytes of `buf` into a new buffer of `capacity` bytes or more,
+/// and gives the old buffer. The function clears the bytes of the old
+/// buffer first, so the caller can drop it.
+///
+/// A `Vec` that grows past its capacity releases its old block with no
+/// clear. A buffer that can hold a secret grows with this function, so no
+/// copy of the secret stays in released memory.
+pub(crate) fn regrow(buf: &mut Vec<u8>, capacity: usize) -> Vec<u8> {
+    #[cfg(test)]
+    REGROWS.with(|count| count.set(count.get() + 1));
+    let mut grown = Vec::with_capacity(capacity.max(buf.len()));
+    grown.extend_from_slice(buf);
+    let mut old = core::mem::replace(buf, grown);
+    old.as_mut_slice().zeroize();
+    old
+}
+
+// The number of calls of `regrow` on this thread, for the tests that prove
+// that a buffer of a secret grows through it.
+#[cfg(test)]
+thread_local! {
+    static REGROWS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// The number of calls of [`regrow`] on this thread.
+#[cfg(test)]
+pub(crate) fn regrows() -> usize {
+    REGROWS.with(core::cell::Cell::get)
+}
+
+/// Appends `bytes` to `buf`. If `buf` has no room, the bytes move to a
+/// buffer of two times the capacity, or of the full length if that is
+/// larger, and the old buffer is cleared before it is released.
+pub(crate) fn extend_wiped(buf: &mut Vec<u8>, bytes: &[u8]) {
+    let need = buf.len().saturating_add(bytes.len());
+    if need > buf.capacity() {
+        drop(regrow(buf, need.max(buf.capacity().saturating_mul(2))));
+    }
+    buf.extend_from_slice(bytes);
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -220,6 +261,32 @@ pub(crate) mod tests {
         let mut bytes = Secret::new(vec![7u8; 4]);
         bytes.zeroize();
         assert!(bytes.expose().is_empty(), "the bytes stay");
+    }
+
+    #[test]
+    fn test_regrow_moves_the_bytes_and_clears_the_old_buffer() {
+        let mut buf = Vec::with_capacity(4);
+        buf.extend_from_slice(b"key!");
+        let old = regrow(&mut buf, 16);
+        assert_eq!(buf, b"key!");
+        assert!(buf.capacity() >= 16);
+        assert_eq!(old.len(), 4, "the old buffer keeps its length");
+        assert!(old.iter().all(|&b| b == 0), "the old buffer is not clear");
+    }
+
+    #[test]
+    fn test_extend_wiped_appends_and_grows_to_the_full_length() {
+        let mut buf = Vec::with_capacity(4);
+        extend_wiped(&mut buf, b"ab");
+        assert_eq!(buf.capacity(), 4, "no growth while there is room");
+        extend_wiped(&mut buf, b"cd");
+        assert_eq!(buf.capacity(), 4, "no growth at the exact capacity");
+        extend_wiped(&mut buf, b"e");
+        assert_eq!(buf, b"abcde");
+        assert!(buf.capacity() >= 8, "the capacity doubles");
+        extend_wiped(&mut buf, &[b'f'; 40]);
+        assert_eq!(buf.len(), 45);
+        assert!(buf.capacity() >= 45, "the capacity holds the full length");
     }
 
     #[test]

@@ -1136,25 +1136,27 @@ fn test_add_recipients_with_no_extra_recipient_is_refused() {
 // Architecture section 8: the paper identity unwraps the pin of the Go
 // bundle that records a plugin recipient. add_recipients wraps the same
 // seed to the recorded plugin recipient, the recorded native recipient and
-// the new one, through the plugin transport of the new set. The new pin
-// starts the plugin one time, in recipient-v1, and the paper and the new
-// identity open it.
+// the new one, through the plugin transport of the set. The new pin starts
+// the plugin one time, in recipient-v1, and the paper and the new identity
+// open it.
 #[test]
 fn test_plugin_and_native_bundle_pin_unwraps_with_the_paper_identity() {
     let mut bundle = Bundle::parse(&plugin_and_native_bundle()).expect("parses");
-    let paper = identity_line(&fixtures().join("v2-plugin-and-native/paper.identity.bech32data"));
-    let paper = Identity::from_x25519(Box::new(paper.parse().expect("the line parses")));
-    let set = set_of(paper);
+    let paper_line =
+        identity_line(&fixtures().join("v2-plugin-and-native/paper.identity.bech32data"));
+    let paper = || Identity::from_x25519(Box::new(paper_line.parse().expect("the line parses")));
+    let fake = FakeTransport::default();
+    let set = set_of(paper()).with_transport(fake.arc());
     let seed = unwrap_pin(&set, bundle.pin(), bundle.mac_key_id()).expect("the paper unwraps");
     assert_eq!(&derive_pin_mac_key_id(seed.as_bytes()), bundle.mac_key_id());
     drop(seed);
 
     let recorded = bundle.recipients().to_vec();
     let key_id = *bundle.mac_key_id();
-    let fake = FakeTransport::default();
     let (extra_identity, _) = new_identity();
     let extra_string = recipient(&extra_identity);
-    let extra = crate::parse_recipients(&[&extra_string], &fake.arc()).expect("extra");
+    // The new recipients have no plugin transport: the set gives it.
+    let extra = parse_recipients(&[&extra_string]).expect("extra");
     bundle
         .add_recipients(&set, &extra)
         .expect("the paper unwraps");
@@ -1175,11 +1177,15 @@ fn test_plugin_and_native_bundle_pin_unwraps_with_the_paper_identity() {
         .expect("a seed of 32 bytes");
     assert_eq!(&derive_pin_mac_key_id(seed), &key_id);
 
-    // With no plugin transport, the wrap fails after the unwrap, as in Go,
-    // and the bundle does not change.
+    // A set with no plugin transport: the wrap fails after the unwrap, as
+    // in Go, and the bundle does not change. The transport of the new
+    // recipients is not used.
     let before = bundle.marshal();
-    let extra = new_recipient_set(&new_identity().0).expect("extra");
-    let error = bundle.add_recipients(&set, &extra).expect_err("no plugin");
+    let extra =
+        crate::parse_recipients(&[recipient(&new_identity().0)], &fake.arc()).expect("extra");
+    let error = bundle
+        .add_recipients(&set_of(paper()), &extra)
+        .expect_err("no plugin");
     assert!(
         error
             .to_string()

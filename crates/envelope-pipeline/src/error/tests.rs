@@ -153,11 +153,12 @@ fn test_error_texts_are_the_go_texts() {
 // The Go texts of the pin prefix and of ErrNoLocalRecipient.
 #[test]
 fn test_texts_of_the_bundle_errors() {
-    let pin = Error::Pin(envelope_key::Error::NoPluginSupport);
+    let pin = Error::Pin(envelope_key::Error::PluginProtocol {
+        name: "envtest".to_owned(),
+    });
     assert_eq!(
         pin.to_string(),
-        "identity bundle pin: plugin identity cannot decrypt: this build has no plugin \
-         support (use envelope-legacy)"
+        "identity bundle pin: age plugin protocol error: age-plugin-envtest"
     );
     assert!(std::error::Error::source(&pin).is_some());
     assert_eq!(

@@ -159,10 +159,13 @@ fn add_recipient(
         .map(String::as_str)
         .collect();
     parse_recipients(&all, &transport)?;
+    // The pin unwraps through the plugin transport of the session, and the
+    // new pin wraps through it (Go uses the UI of the set).
     let set = Set::from_files(
         std::slice::from_ref(&file),
         Arc::clone(session.cancel().flag()),
-    )?;
+    )?
+    .with_transport(Arc::clone(&transport));
     bundle
         .add_recipients(&set, &extra)
         .map_err(|e| canceled_or(session, e.into()))?;

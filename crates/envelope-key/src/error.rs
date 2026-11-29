@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 
 use envelope_age::KeyError;
 use envelope_filetxn::OsError;
@@ -56,11 +57,46 @@ pub enum Error {
     /// A plugin identity has no recipient string that Envelope can compute.
     /// Go `ErrNoLocalRecipient`.
     NoLocalRecipient,
-    /// A plugin identity cannot decrypt, because this build has no plugin
-    /// support (FR-RS-11). The text names the Go binary `envelope-legacy`.
-    /// It holds no part of the identity line, also not the plugin name
-    /// (I-17). No process starts (I-13). This error is not a Go error.
+    /// A plugin identity cannot decrypt, because the build has no plugin
+    /// support. The text names the Go binary `envelope-legacy`. This error
+    /// is not a Go error. The identity set does not give it, because each
+    /// plugin identity now gets its attempt.
     NoPluginSupport,
+    /// The binary `age-plugin-<name>` of a plugin identity is not on
+    /// `PATH`. Go `ErrPluginNotInstalled`. The text names the binary and the
+    /// ways to install it.
+    PluginNotInstalled {
+        /// The plugin name.
+        name: String,
+    },
+    /// The plugin of a plugin identity did not follow the protocol: it did
+    /// not start, it closed its output, or it sent bytes that are not a
+    /// stanza. Go `ErrPluginProtocol`. The text names the binary only.
+    PluginProtocol {
+        /// The plugin name.
+        name: String,
+    },
+    /// The plugin of a plugin identity failed, for example with an `error`
+    /// stanza. Go `ErrPluginFailed`. The text names the binary and the
+    /// `-identity` path, and ends with the one line of the plugin error.
+    PluginFailed {
+        /// The plugin name.
+        name: String,
+        /// The `-identity` path that gave the identity.
+        source: Option<PathBuf>,
+        /// The error of the client, `<name> plugin: <text>`, cut to one line
+        /// of 240 bytes or less.
+        line: String,
+    },
+    /// The plugin of a plugin identity found no stanza for the identity.
+    /// The text is the Go text `<name> plugin: incorrect identity for
+    /// recipient block`: Go keeps `age.ErrIncorrectIdentity` with the prefix
+    /// of the client. The error is not the wrong identity sentinel of
+    /// `envelope-crypt`, as in Go.
+    PluginNoMatch {
+        /// The plugin name.
+        name: String,
+    },
     /// A recipient string is not a recipient that this build can use. This
     /// is the sentinel Go `ErrBadRecipient`. The text starts with `not an age
     /// recipient`.
@@ -136,6 +172,12 @@ impl BadRecipient {
 const NO_PLUGIN_SUPPORT: &str =
     "plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy)";
 
+/// The sentinel texts of the plugin diagnoses. Go `ErrPluginNotInstalled`,
+/// `ErrPluginFailed` and `ErrPluginProtocol` (`diagnose.go:22-24`).
+pub(crate) const PLUGIN_NOT_INSTALLED: &str = "age plugin binary is not installed";
+pub(crate) const PLUGIN_PROTOCOL: &str = "age plugin protocol error";
+pub(crate) const PLUGIN_FAILED: &str = "age plugin failed";
+
 /// The text of [`Error::IncompatibleRecipients`]: the text of
 /// `incompatibleLabelsError` of `filippo.io/age` v1.3.1 for a post-quantum
 /// label set and a classic label set.
@@ -171,6 +213,28 @@ impl Error {
             Error::NoNativeRecipient => b"native identity has no local recipient string".to_vec(),
             Error::NoLocalRecipient => b"plugin identity has no local recipient string".to_vec(),
             Error::NoPluginSupport => NO_PLUGIN_SUPPORT.as_bytes().to_vec(),
+            Error::PluginNotInstalled { name } => format!(
+                "{PLUGIN_NOT_INSTALLED}: age-plugin-{name} is not installed; install it with \
+                 Homebrew, Nix, your distro package, or cargo install"
+            )
+            .into_bytes(),
+            Error::PluginProtocol { name } => {
+                format!("{PLUGIN_PROTOCOL}: age-plugin-{name}").into_bytes()
+            }
+            Error::PluginFailed { name, source, line } => {
+                let mut text = format!("{PLUGIN_FAILED}: age-plugin-{name}").into_bytes();
+                if let Some(source) = source {
+                    text.extend_from_slice(b" (");
+                    text.extend_from_slice(source.as_os_str().as_bytes());
+                    text.push(b')');
+                }
+                text.extend_from_slice(b": ");
+                text.extend_from_slice(line.as_bytes());
+                text
+            }
+            Error::PluginNoMatch { name } => {
+                format!("{name} plugin: incorrect identity for recipient block").into_bytes()
+            }
             Error::BadRecipient(error) => error.render(),
             Error::IncompatibleRecipients => INCOMPATIBLE_RECIPIENTS.as_bytes().to_vec(),
             Error::BundleVersion => b"identity bundle version is not supported".to_vec(),

@@ -442,3 +442,230 @@ fn test_stanza_debug_shows_no_body_byte_and_no_argument() {
     let text = format!("{add:?} {add:#?}");
     assert!(!text.contains("SECRETMARKER"), "{text}");
 }
+
+/// Asserts that each byte of the line buffer of `reader` is zero.
+#[track_caller]
+fn assert_line_buffer_clear<R: BufRead>(reader: &StanzaReader<R>) {
+    let buffer = reader.line_buffer();
+    assert!(
+        buffer.iter().all(|&b| b == 0),
+        "the line buffer holds {} bytes that are not zero",
+        buffer.iter().filter(|&&b| b != 0).count()
+    );
+}
+
+// The line buffer holds no byte of a stanza after the read: not the
+// identity of `add-identity`, and not the body lines. The first line is
+// longer than the next lines, so a wipe that only resets the length leaves
+// its end in the buffer.
+#[test]
+fn test_line_buffer_is_clear_after_each_stanza() {
+    let identity = format!("AGE-PLUGIN-ENVTEST-1{}", "Q".repeat(200));
+    let bytes = write_all(&[
+        stanza("add-identity", &[&identity], b""),
+        stanza("file-key", &["0"], &body(16)),
+        stanza("two-lines", &[], &body(2 * BYTES_PER_LINE)),
+    ]);
+    let mut reader = StanzaReader::new(&bytes[..]);
+    for _ in 0..3 {
+        reader.read_stanza().expect("read");
+        assert_line_buffer_clear(&reader);
+    }
+    assert!(matches!(reader.read_stanza(), Err(ChannelError::End)));
+    assert_line_buffer_clear(&reader);
+}
+
+// A line of more than 512 bytes makes the buffer grow. The new buffer is
+// clear after the stanza, and a later short line still reads.
+#[test]
+fn test_line_buffer_grows_for_a_long_line_and_stays_clear() {
+    let long = "A".repeat(3 * LINE_CAPACITY);
+    let bytes = write_all(&[
+        stanza("add-identity", &[&long], b""),
+        stanza("done", &[], b""),
+    ]);
+    let mut reader = StanzaReader::new(&bytes[..]);
+    let first = reader.read_stanza().expect("read");
+    assert_eq!(first.args, [long.as_str()]);
+    assert!(reader.line_buffer().len() > LINE_CAPACITY, "no growth");
+    assert_line_buffer_clear(&reader);
+    assert_eq!(reader.read_stanza().expect("read").tag, "done");
+    assert_line_buffer_clear(&reader);
+}
+
+// A failed read clears the line buffer too.
+#[test]
+fn test_line_buffer_is_clear_after_a_failed_read() {
+    let secret = "AGE-PLUGIN-ENVTEST-1SECRETMARKER";
+    let bytes = format!("-> add-identity {secret}\n!!!!\n");
+    let mut reader = StanzaReader::new(bytes.as_bytes());
+    assert!(reader.read_stanza().is_err());
+    assert_line_buffer_clear(&reader);
+}
+
+// The wipe clears the used part only. The first length of the buffer is
+// the line capacity, and the wipe of a short line does not change it.
+#[test]
+fn test_line_buffer_wipe_clears_the_used_part_only() {
+    let mut line = LineBuffer::new();
+    line.push(b"-> add-identity AGE-PLUGIN-X\n");
+    assert_eq!(line.as_slice(), b"-> add-identity AGE-PLUGIN-X\n");
+    line.wipe();
+    assert_eq!(line.used, 0);
+    assert!(line.bytes.expose().iter().all(|&b| b == 0));
+    assert_eq!(line.bytes.expose().len(), LINE_CAPACITY);
+    line.push(&[b'x'; LINE_CAPACITY + 1]);
+    assert_eq!(line.as_slice().len(), LINE_CAPACITY + 1);
+    assert!(line.bytes.expose().len() >= 2 * LINE_CAPACITY);
+}
+
+// The drop of a stanza clears its arguments and its body: the zeroize of
+// the stanza is the drop.
+#[test]
+fn test_stanza_zeroize_clears_the_arguments_and_the_body() {
+    fn clears_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+    let mut s = stanza("file-key", &["0", "secret"], &body(16));
+    s.zeroize();
+    assert_eq!(s.tag, "file-key", "the type is not a secret");
+    assert!(s.args.is_empty());
+    assert!(s.body.is_empty());
+    clears_on_drop::<Stanza>();
+}
+
+// The body of a stanza grows through regrow, which clears the old block:
+// a body of three full lines makes the buffer of one line grow two times.
+// A long stanza line makes the line buffer grow through regrow too.
+#[test]
+fn test_body_and_line_buffer_grow_through_regrow() {
+    use crate::secret::regrows;
+    let bytes = write_all(&[stanza("file-key", &["0"], &body(3 * BYTES_PER_LINE))]);
+    let before = regrows();
+    let read = StanzaReader::new(&bytes[..]).read_stanza().expect("read");
+    assert_eq!(read.body, body(3 * BYTES_PER_LINE));
+    assert_eq!(
+        regrows() - before,
+        2,
+        "the body did not grow through regrow"
+    );
+
+    let long = "A".repeat(2 * LINE_CAPACITY);
+    let bytes = write_all(&[stanza("add-identity", &[&long], b"")]);
+    let before = regrows();
+    StanzaReader::new(&bytes[..]).read_stanza().expect("read");
+    assert_eq!(
+        regrows() - before,
+        1,
+        "the line buffer did not grow through regrow"
+    );
+}
+
+/// Asserts that each byte of the read buffer of `reader` is zero, and that
+/// the buffer has its full length, so the check covers each byte.
+#[track_caller]
+fn assert_read_buffer_clear<R: Read>(reader: &SecretBufReader<R>) {
+    let buffer = reader.buffer();
+    assert_eq!(buffer.len(), READ_CAPACITY, "the buffer lost its length");
+    assert!(
+        buffer.iter().all(|&b| b == 0),
+        "the read buffer holds {} bytes that are not zero",
+        buffer.iter().filter(|&&b| b != 0).count()
+    );
+}
+
+// The read buffer holds no byte of a `file-key` stanza after the read:
+// not the stanza line and not the base64 of the file key.
+#[test]
+fn test_read_buffer_is_clear_after_a_file_key_stanza() {
+    let key = body(16);
+    let bytes = write_all(&[stanza("file-key", &["0"], &key)]);
+    let mut reader = StanzaReader::new(SecretBufReader::new(&bytes[..]));
+    let read = reader.read_stanza().expect("read");
+    assert_eq!(read.body, key);
+    assert_read_buffer_clear(reader.get_ref());
+    assert!(matches!(reader.read_stanza(), Err(ChannelError::End)));
+    assert_read_buffer_clear(reader.get_ref());
+}
+
+// A failed read clears the read buffer too: a body line that is not
+// base64, and a stream that ends inside the body of a file key.
+#[test]
+fn test_read_buffer_is_clear_after_a_failed_read() {
+    let inputs = [
+        "-> add-identity AGE-PLUGIN-ENVTEST-1SECRETMARKER\n!!!!\n".to_owned(),
+        format!("-> file-key 0\n{}", format::encode(&body(16))),
+    ];
+    for input in inputs {
+        let mut reader = StanzaReader::new(SecretBufReader::new(input.as_bytes()));
+        assert!(reader.read_stanza().is_err(), "{input}");
+        assert_read_buffer_clear(reader.get_ref());
+    }
+}
+
+// The reader clears each byte that the caller consumes, and keeps the
+// bytes that the caller did not consume yet. A stanza in many reads of
+// the source gives the same bytes, and the buffer is clear after it.
+#[test]
+fn test_read_buffer_clears_each_consumed_byte() {
+    let mut reader = SecretBufReader::new(&b"-> done\n\nrest"[..]);
+    assert_eq!(reader.fill_buf().expect("fill"), b"-> done\n\nrest");
+    reader.consume(9);
+    assert!(reader.buffer()[..9].iter().all(|&b| b == 0));
+    assert_eq!(reader.fill_buf().expect("fill"), b"rest");
+    // A consume of more bytes than the buffer holds stops at the end.
+    reader.consume(100);
+    assert_read_buffer_clear(&reader);
+    assert_eq!(reader.fill_buf().expect("fill"), b"");
+
+    let shapes = shapes();
+    let bytes = write_all(&shapes);
+    let src = SecretBufReader::new(Trickle {
+        bytes: &bytes,
+        interrupt: false,
+    });
+    assert_eq!(read_all(src).expect("read"), shapes);
+}
+
+// The Read of the reader gives the bytes of the source, and clears them
+// from the buffer.
+#[test]
+fn test_read_buffer_read_gives_the_bytes_and_clears_them() {
+    let source: Vec<u8> = body(READ_CAPACITY + 100);
+    let mut reader = SecretBufReader::new(&source[..]);
+    let mut out = Vec::new();
+    reader.read_to_end(&mut out).expect("read");
+    assert_eq!(out, source);
+    assert_read_buffer_clear(&reader);
+    let mut reader = SecretBufReader::new(Failing);
+    assert_eq!(
+        reader.read(&mut [0; 4]).expect_err("pipe").to_string(),
+        "pipe"
+    );
+    assert_read_buffer_clear(&reader);
+}
+
+// A body line that fails after an `add-identity` line drops the identity
+// through the stanza, and the drop clears it. Each failure of the body
+// does it: a line that is not base64, the end of the stream, a long line
+// and a full line with no short line after it.
+#[test]
+fn test_failed_body_after_add_identity_clears_the_identity() {
+    use crate::format::wiped_arg_bytes;
+    let identity = "AGE-PLUGIN-ENVTEST-1SECRETMARKER";
+    let full = "A".repeat(64);
+    let cases = [
+        ("!!!!\n".to_owned(), MalformedStanza::BodyLine),
+        (String::new(), MalformedStanza::Truncated),
+        (format!("{full}A\n"), MalformedStanza::LongLine),
+        (format!("{full}\n-> done\n\n"), MalformedStanza::NoShortLine),
+    ];
+    for (tail, want) in cases {
+        let input = format!("-> add-identity {identity}\n{tail}");
+        let before = wiped_arg_bytes();
+        assert_eq!(reason(input.as_bytes()), want, "{tail:?}");
+        assert_eq!(
+            wiped_arg_bytes() - before,
+            identity.len(),
+            "the identity was not cleared: {tail:?}"
+        );
+    }
+}

@@ -287,7 +287,10 @@ fn split_keys(
 ) -> Result<SplitKeys, Error> {
     let file = read_identity(session, &options.identity_path)?;
     let cancel = Arc::clone(session.cancel().flag());
-    let set = Set::from_files(std::slice::from_ref(&file), cancel)?;
+    // The pin of a v2 split unwraps through the plugin transport of the
+    // session.
+    let set =
+        Set::from_files(std::slice::from_ref(&file), cancel)?.with_transport(session.transport());
     let v1 = set.bare_file_identity() && options.recipients.is_empty();
     let (recipients, v1_mac_key) = if v1 {
         let [identity] = set.identities() else {

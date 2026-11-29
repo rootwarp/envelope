@@ -46,7 +46,6 @@ use crate::error::{BadRecipient, Error};
 use crate::gostr::trim_space;
 use crate::identity::Identity;
 use crate::identity_file::{PLUGIN_PREFIX, X25519_HRP};
-use crate::plugin::NoTransport;
 
 /// The human-readable part of an X25519 recipient.
 const X25519_RECIPIENT_HRP: &str = "age";
@@ -63,12 +62,11 @@ const PLUGIN_RECIPIENT_PREFIX: &str = "age1";
 /// recipients, in the same order. A recipient is public, so the `Debug`
 /// output shows the strings.
 ///
-/// The set keeps the transport of its plugin recipients. Go keeps the UI of
-/// the client in each plugin recipient for the same reason.
+/// Each plugin recipient of the set keeps the transport of the parse. Go
+/// keeps the UI of the client in each plugin recipient for the same reason.
 pub struct RecipientSet {
     strings: Vec<String>,
     recipients: Vec<Parsed>,
-    transport: Arc<dyn Transport>,
 }
 
 /// One parsed recipient of a set.
@@ -112,7 +110,6 @@ pub fn new_recipient_set(identity: &Identity) -> Result<RecipientSet, Error> {
     Ok(RecipientSet {
         strings: vec![recipient.to_string()],
         recipients: vec![Parsed::X25519(recipient)],
-        transport: Arc::new(NoTransport),
     })
 }
 
@@ -148,7 +145,6 @@ pub fn parse_recipients<S: AsRef<OsStr>>(
     let mut set = RecipientSet {
         strings: Vec::with_capacity(strs.len()),
         recipients: Vec::with_capacity(strs.len()),
-        transport: Arc::clone(transport),
     };
     let mut seen: HashSet<&[u8]> = HashSet::with_capacity(strs.len());
     for raw in strs {
@@ -237,11 +233,6 @@ impl RecipientSet {
             [Parsed::Plugin(recipient)] => Some(recipient.name()),
             _ => None,
         }
-    }
-
-    /// The transport of the plugin recipients of the set.
-    pub(crate) fn transport(&self) -> &Arc<dyn Transport> {
-        &self.transport
     }
 
     /// Checks the label rule of age for the set, before an encrypt. Go

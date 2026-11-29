@@ -69,8 +69,9 @@ const INSERT_NO_B64: &str = "c2tpcA"; // "skip"
 const PIN_PROMPT: &str = "enter PIN";
 
 /// The mode of a fake recipient or identity: the first byte of its data.
-/// Go `fakeplugin.Mode`. No data, and a byte with no mode, give
-/// [`Mode::Ok`], because the Go fake has no special case for them.
+/// Go `fakeplugin.Mode`, and one more mode, [`Mode::LongFileKey`]. No data,
+/// and a byte with no mode, give [`Mode::Ok`], because the Go fake has no
+/// special case for them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
     /// Wraps and unwraps.
@@ -91,6 +92,9 @@ pub(crate) enum Mode {
     Labels = 8,
     /// Fails with an error that has a bug-report footer and a token.
     DebugFooter = 9,
+    /// Unwraps, then sends a file key of 17 bytes: the key and one more
+    /// byte. The Go fake has no such mode.
+    LongFileKey = 10,
 }
 
 impl Mode {
@@ -105,6 +109,7 @@ impl Mode {
             Some(7) => Mode::SlowTouch,
             Some(8) => Mode::Labels,
             Some(9) => Mode::DebugFooter,
+            Some(10) => Mode::LongFileKey,
             _ => Mode::Ok,
         }
     }
@@ -477,7 +482,7 @@ impl<R: BufRead, W: Write> Plugin<'_, R, W> {
         let mut file_keys = Vec::new();
         let mut supports_labels = false;
         loop {
-            let stanza = self
+            let mut stanza = self
                 .reader
                 .read_stanza()
                 .map_err(|e| fatal(format!("failed to read stanza: {e}")))?;
@@ -496,7 +501,7 @@ impl<R: BufRead, W: Write> Plugin<'_, R, W> {
                 }
                 "wrap-file-key" => {
                     with_body(&stanza, 0).map_err(fatal)?;
-                    file_keys.push(stanza.body);
+                    file_keys.push(std::mem::take(&mut stanza.body));
                 }
                 "done" => {
                     no_body(&stanza, 0).map_err(fatal)?;
@@ -710,13 +715,17 @@ impl<R: BufRead, W: Write> Plugin<'_, R, W> {
                 }
             },
             Mode::SlowTouch => (self.pause)(SLOW_TOUCH),
-            Mode::Ok | Mode::Labels => {}
+            Mode::Ok | Mode::Labels | Mode::LongFileKey => {}
         }
-        stanzas
+        let mut file_key = stanzas
             .iter()
             .find(|stanza| stanza.tag == self.name)
             .map(|stanza| xor(&stanza.body))
-            .ok_or(UnwrapFailure::Incorrect)
+            .ok_or(UnwrapFailure::Incorrect)?;
+        if mode == Mode::LongFileKey {
+            file_key.push(0);
+        }
+        Ok(file_key)
     }
 
     /// Asks the client for a secret value. Go `Plugin.RequestValue` with
@@ -737,7 +746,8 @@ impl<R: BufRead, W: Write> Plugin<'_, R, W> {
             ));
         }
         with_body(&answer, 0).map_err(|text| self.interaction_broke(text))?;
-        Ok(answer.body)
+        let mut answer = answer;
+        Ok(std::mem::take(&mut answer.body))
     }
 
     /// Asks the client to confirm that the card is in. Go `Plugin.Confirm`
@@ -840,8 +850,9 @@ impl<R: BufRead, W: Write> Plugin<'_, R, W> {
 
 /// Adds a `recipient-stanza` of the client to the files. Go starts a new
 /// file for the next index, and adds to the last file for its index.
-fn add_file_stanza(files: &mut Vec<Vec<Stanza>>, stanza: Stanza) -> Step<()> {
-    let Stanza { args, body, .. } = stanza;
+fn add_file_stanza(files: &mut Vec<Vec<Stanza>>, mut stanza: Stanza) -> Step<()> {
+    let args = std::mem::take(&mut stanza.args);
+    let body = std::mem::take(&mut stanza.body);
     if args.len() < 2 {
         return Err(fatal(format!(
             "recipient-stanza stanza has {} arguments, want >=2",

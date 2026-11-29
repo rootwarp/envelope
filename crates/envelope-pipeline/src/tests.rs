@@ -634,10 +634,12 @@ pub(crate) mod kit {
     pub(crate) const ENVTEST_RECIPIENT: &str = "age1envtest1qyx5xun9";
 
     /// A fake plugin transport for the tests of this crate. This crate has
-    /// no stanza channel (D2), so each start gives a fixed answer of
-    /// `recipient-v1`: an empty `labels`, one stanza of the type of the
-    /// plugin name with a body of 16 zero bytes, and `done`. The fake keeps
-    /// the start of each plugin and each byte that the client writes.
+    /// no stanza channel (D2), so each start gives a fixed answer. In
+    /// `recipient-v1`, the answer is an empty `labels`, one stanza of the
+    /// type of the plugin name with a body of 16 zero bytes, and `done`. In
+    /// `identity-v1`, the answer is `done` only: the plugin finds no stanza
+    /// for the identity. The fake keeps the start of each plugin and each
+    /// byte that the client writes.
     ///
     /// The body is not a wrap of the file key, so no identity can open the
     /// stanza. A test opens the set with a native identity.
@@ -738,6 +740,7 @@ pub(crate) mod kit {
                         .store(true, std::sync::atomic::Ordering::SeqCst);
                     String::new()
                 }
+                _ if phase == crate::plugin::Phase::Identity => "-> done\n\n".to_owned(),
                 _ => format!(
                     "-> labels\n\n-> recipient-stanza 0 {name}\nAAAAAAAAAAAAAAAAAAAAAA\n-> done\n\n"
                 ),

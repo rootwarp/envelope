@@ -332,6 +332,16 @@ impl std::error::Error for ChannelError {
 /// The longest line of a [`PluginError`], in bytes. Go `oneLineMax`.
 const ONE_LINE_MAX: usize = 240;
 
+/// The texts of the client errors that Go classes as a protocol failure.
+/// Go `pluginProtocol` of `internal/key/diagnose.go`. An `error` stanza of
+/// a plugin that holds one of these texts is a protocol failure too, as in
+/// Go.
+const PROTOCOL_TEXTS: [&str; 3] = [
+    "couldn't start plugin",
+    "failed to read line",
+    "malformed stanza",
+];
+
 /// The class of a [`PluginError`]. The classes are the failure classes of
 /// `diagnose.go` of the Go code of Envelope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -355,6 +365,11 @@ pub enum PluginClass {
 /// - The line keeps at most 240 bytes. Go can cut inside a character. This
 ///   type keeps only the full characters before the cut.
 ///
+/// The error also records if the full text holds a text of the client
+/// that Go classes as a protocol failure (Go `pluginProtocol`). The full
+/// text can have more lines and more bytes than the line. The error keeps
+/// only the flag, not the rest of the text.
+///
 /// The caller gives a text that holds no identity line, PIN or file key
 /// (I-17). The text of an `error` stanza comes from the plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -362,15 +377,19 @@ pub struct PluginError {
     class: PluginClass,
     name: String,
     line: String,
+    protocol_text: bool,
 }
 
 impl PluginError {
     /// Makes the error of the plugin `name` with the class and the text.
     pub fn new(class: PluginClass, name: &str, text: &str) -> PluginError {
+        // The full text is the text of Go `err.Error()`.
+        let full = format!("{name} plugin: {text}");
         PluginError {
             class,
             name: name.to_owned(),
-            line: one_line(&format!("{name} plugin: {text}")).to_owned(),
+            line: one_line(&full).to_owned(),
+            protocol_text: PROTOCOL_TEXTS.iter().any(|needle| full.contains(needle)),
         }
     }
 
@@ -387,6 +406,13 @@ impl PluginError {
     /// Gives the line of the error. It has at most 240 bytes.
     pub fn line(&self) -> &str {
         &self.line
+    }
+
+    /// Tells if the full text of the error holds `couldn't start plugin`,
+    /// `failed to read line` or `malformed stanza`, also after the line.
+    /// Go `pluginProtocol` gives the protocol class for these texts.
+    pub fn has_protocol_text(&self) -> bool {
+        self.protocol_text
     }
 }
 
@@ -503,6 +529,9 @@ pub enum InvalidStanza {
     /// The X25519 share in the `enc` of an `mlkem768x25519` stanza gives the
     /// all-zero shared secret.
     HybridLowOrderShare,
+    /// A plugin gave a file key that does not have 16 bytes. Go gives the
+    /// key to the header MAC check, and that check fails.
+    PluginFileKeySize,
 }
 
 impl fmt::Display for InvalidStanza {
@@ -528,6 +557,7 @@ impl fmt::Display for InvalidStanza {
                 "invalid mlkem768x25519 recipient: crypto/ecdh: bad X25519 remote ECDH input: \
                  low order point"
             }
+            InvalidStanza::PluginFileKeySize => "bad header MAC",
         };
         f.write_str(text)
     }
@@ -1032,6 +1062,39 @@ mod tests {
         let error = PluginError::new(PluginClass::Failed, "x", &spaced);
         assert_eq!(error.line().len(), MAX);
         assert!(error.line().ends_with(' '));
+    }
+
+    // Go pluginProtocol reads the full text of the error, not the one line.
+    // A text of the client after the first line or after byte 240 makes a
+    // protocol error too. The error keeps only the flag, not the text.
+    #[test]
+    fn test_plugin_error_finds_a_protocol_text_in_the_full_text() {
+        let second = PluginError::new(PluginClass::Failed, "x", "card error\nfailed to read line");
+        assert!(second.has_protocol_text());
+        assert_eq!(second.line(), "x plugin: card error");
+        for text in [second.to_string(), format!("{second:?}")] {
+            assert!(!text.contains("failed to read"), "{text}");
+        }
+        let late = format!("{}malformed stanza", "a".repeat(300));
+        let late = PluginError::new(PluginClass::Failed, "x", &late);
+        assert!(late.has_protocol_text());
+        assert!(!late.line().contains("malformed"));
+        for text in [
+            "couldn't start plugin: no such file",
+            "failed to read line: EOF",
+            "malformed stanza opening line",
+        ] {
+            let error = PluginError::new(PluginClass::Protocol, "x", text);
+            assert!(error.has_protocol_text(), "{text}");
+        }
+        for text in [
+            "no card present",
+            "broken pipe",
+            "malformed file-key stanza",
+        ] {
+            let error = PluginError::new(PluginClass::Failed, "x", text);
+            assert!(!error.has_protocol_text(), "{text}");
+        }
     }
 
     #[test]

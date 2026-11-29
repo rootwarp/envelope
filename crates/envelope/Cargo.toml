@@ -57,3 +57,9 @@ required-features = ["fakeplugin"]
 [[test]]
 name = "plugin_encrypt"
 required-features = ["fakeplugin"]
+
+# restore and verify of the binary with the fake age plugin, and the
+# diagnoses of both binaries for each mode of the fake.
+[[test]]
+name = "plugin_decrypt"
+required-features = ["fakeplugin"]

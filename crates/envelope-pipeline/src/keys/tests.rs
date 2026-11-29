@@ -272,9 +272,14 @@ fn test_bridge_opens_the_v2_fixture_manifests() {
     let manifest = open_v2(&[bundle.clone(), paper], "v2-plugin-and-native").expect("paper");
     assert_eq!(manifest.fields().version, 2);
 
-    // The plugin stub alone cannot decrypt the manifest.
+    // The plugin stub alone, with no plugin transport: the diagnosis of a
+    // plugin that is not installed, not the wrong identity.
     let error = open_v2(&[bundle], "v2-plugin-and-native").expect_err("plugin only");
-    assert!(error.to_string().contains("envelope-legacy"), "{error}");
+    assert_eq!(
+        error.to_string(),
+        "age plugin binary is not installed: age-plugin-envfixture is not installed; install \
+         it with Homebrew, Nix, your distro package, or cargo install"
+    );
     assert!(!is_wrong_identity(&error));
 }
 

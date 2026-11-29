@@ -291,7 +291,8 @@ impl IdentityFile {
 pub(crate) fn identity_of_line(line: &[u8]) -> Result<Identity, Error> {
     if line.starts_with(PLUGIN_PREFIX.as_bytes()) {
         let line = std::str::from_utf8(line).map_err(|_| Error::InvalidIdentity)?;
-        return Ok(Identity::plugin(plugin_name(line)?));
+        let name = plugin_name(line)?;
+        return Ok(Identity::plugin(name, Secret::new(line.to_owned())));
     }
     parse_native_line(line)
 }

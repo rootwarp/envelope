@@ -209,7 +209,7 @@ impl Drop for LogDir {
 #[test]
 fn test_mode_of_gives_ok_for_no_data_and_unknown_bytes() {
     assert_eq!(Mode::of(&[]), Mode::Ok);
-    for byte in [0, 1, 10, 255] {
+    for byte in [0, 1, 11, 255] {
         assert_eq!(Mode::of(&[byte]), Mode::Ok, "byte {byte}");
     }
     let modes = [
@@ -221,6 +221,7 @@ fn test_mode_of_gives_ok_for_no_data_and_unknown_bytes() {
         Mode::SlowTouch,
         Mode::Labels,
         Mode::DebugFooter,
+        Mode::LongFileKey,
     ];
     for (byte, mode) in (2u8..).zip(modes) {
         assert_eq!(Mode::of(&[byte, 0xff]), mode);
@@ -778,6 +779,19 @@ fn test_identity_v1_debug_footer_sends_the_footer_and_the_token() {
             done()
         ]
     );
+}
+
+#[test]
+fn test_identity_v1_long_file_key_sends_17_bytes() {
+    let out = run_phase(
+        "envtest",
+        "identity-v1",
+        &unwrap_input(&identity("envtest", 10), "envtest", &[ok()]),
+    );
+    assert_eq!(out.code, 0, "{}", out.errors);
+    let mut long = FILE_KEY.to_vec();
+    long.push(0);
+    assert_eq!(out.stanzas, [stanza("file-key", &["0"], &long), done()]);
 }
 
 #[test]

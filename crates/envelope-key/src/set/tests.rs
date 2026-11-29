@@ -18,6 +18,7 @@ use super::*;
 
 mod hybrid;
 mod pin;
+mod plugin;
 
 /// The opener and the key source of `envelope_manifest::open` for one view.
 /// The pipeline has the same adapter, because D8 does not let this crate
@@ -1016,8 +1017,10 @@ fn assert_no_identity_prefix(error: &Error) {
             !upper.contains(IDENTITY_HRP),
             "the error holds the identity prefix"
         );
+        // A diagnosis names the binary `age-plugin-<name>`, as in Go. The
+        // prefix of a plugin line is in upper case.
         assert!(
-            !upper.contains("AGE-PLUGIN-"),
+            !text.contains("AGE-PLUGIN-"),
             "the error holds a plugin line"
         );
     }

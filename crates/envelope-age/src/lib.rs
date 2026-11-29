@@ -187,14 +187,24 @@
 //!   It never sends `add-identity`. [`seal_header`] checks the labels of
 //!   the plugin as for each other recipient.
 //!
+//! - [`plugin::PluginIdentity`] is an [`Identity`] of the string
+//!   `AGE-PLUGIN-<NAME>-1…`. Its unwrap runs the state machine
+//!   `identity-v1` of the client, as `plugin.Identity` of Go does:
+//!   `add-identity`, grease two times in three, one
+//!   `recipient-stanza 0 <type> <args>` for each header stanza, and `done`.
+//!   It accepts one `file-key 0` and `error`. No file key gives
+//!   [`UnwrapError::NoMatch`], so the caller tries the next identity.
+//! - [`plugin::ClientUi`] gets the commands of the user: `msg`,
+//!   `request-secret`, `request-public` and `confirm`. [`plugin::NoUi`]
+//!   answers `fail` to each one. A wrap always uses [`plugin::NoUi`].
+//!
 //! The module does no I/O of its own and starts no process. It reads and
-//! writes only the streams that the caller or the transport gives. The
-//! crate does not have the state machine `identity-v1`, so it cannot unwrap
-//! a file key through a plugin.
+//! writes only the streams that the caller or the transport gives.
 //!
 //! The Go reader has no limit on the length of a stanza line. The channel
 //! also has none. A plugin can thus make the line buffer of the reader as
-//! large as its output.
+//! large as its output. A wipe of the buffer clears only the part that the
+//! last line used, so a long line does not make each later wipe long.
 //!
 //! # Test vectors
 //!
@@ -232,11 +242,15 @@
 //! to [`FileKey`], to the identities, to the key and the plaintext buffer
 //! of the [`StreamReader`], and to the payload key of the [`SealedHeader`]
 //! and the [`StreamWriter`]. It also applies to a plugin identity string and
-//! its data, to the line buffer of a [`plugin::StanzaReader`], and to the
-//! encoded stanza of a [`plugin::StanzaWriter`]. The body of a [`Stanza`]
-//! that the reader gives is not cleared. A caller that reads a secret body
-//! clears it. The file key of [`seal_header`] is cleared when
-//! the function returns. [`StreamWriter::finish_from`] clears the plaintext
+//! its data, to the line buffer of a [`plugin::StanzaReader`], to the read
+//! buffer of the plugin client, to the file key of a plugin, and to the
+//! encoded stanza of a [`plugin::StanzaWriter`]. The client clears each
+//! byte of its read buffer when the stanza reader consumes it. A [`Stanza`]
+//! clears its arguments and its body on drop, also after a failed read. The
+//! line buffer and the body of a stanza grow with no copy in released
+//! memory: the old block is cleared before it is released. The file key of [`seal_header`]
+//! is cleared when the function returns. [`StreamWriter::finish_from`]
+//! clears the plaintext
 //! in the vector after an error or a panic of the source, and each old
 //! buffer when the vector grows.
 //!

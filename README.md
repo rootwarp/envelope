@@ -47,10 +47,11 @@ The Rust binary encrypts to a plugin recipient: `bind` and `split` start the
 that asks for no input in a wrap, for example `age-plugin-yubikey`, which
 needs no card for a wrap. The Rust binary answers `fail` to a plugin that
 asks for input in a wrap, and the Go binary asks on the terminal
-([known-differences.md](known-differences.md)). The Rust binary cannot yet
-decrypt with a plugin identity. For a plugin identity,
-it gives an error that names `envelope-legacy`. A native identity of the same
-run, for example a paper identity, still restores the set.
+([known-differences.md](known-differences.md)). The Rust binary decrypts
+with a plugin identity: each attempt starts the plugin one time. It answers
+`fail` to a plugin that asks for a PIN or a touch, so a hardware key with a
+PIN needs the Go binary for a restore. A native identity of the same run,
+for example a paper identity, still restores the set.
 
 The Go module in `legacy/` is frozen. It gets security fixes and dependency
 updates only. Its module path is `github.com/rootwarp/envelope`, as before.

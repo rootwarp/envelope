@@ -1,47 +1,68 @@
-//! The client side of the plugin protocol: the state machine `recipient-v1`.
+//! The client side of the plugin protocol: the state machines
+//! `recipient-v1` and `identity-v1`.
 //!
-//! The Go source is `Recipient.WrapWithLabels` and `writeGrease` of
-//! `plugin/client.go` of `filippo.io/age` v1.3.1. A [`PluginRecipient`]
-//! starts the plugin `age-plugin-<name>` through a [`Transport`] for each
-//! wrap. The exchange has two phases:
+//! The Go source is `Recipient.WrapWithLabels`, `Identity.Unwrap`,
+//! `ClientUI.handle` and `writeGrease` of `plugin/client.go` of
+//! `filippo.io/age` v1.3.1. Each wrap and each unwrap starts the plugin
+//! `age-plugin-<name>` through a [`Transport`] one time. The exchange has
+//! two phases.
+//!
+//! A wrap of a [`PluginRecipient`]:
 //!
 //! 1. The client sends `add-recipient <recipient>`, a grease stanza two
 //!    times in three, `wrap-file-key` with the file key as the body,
 //!    `extension-labels` and `done`.
 //! 2. The plugin sends its commands until `done`. The client answers `ok`
 //!    to each `recipient-stanza 0 <type> <args>`, to one `labels` and to
-//!    `error`. It answers `fail` to `msg`, `request-secret`,
-//!    `request-public` and `confirm`. It answers `unsupported` to each
-//!    other command, for example the grease of the plugin.
+//!    `error`.
 //!
-//! The answer `fail` is the answer of the Go library with no UI callback.
-//! The Go binary is different: it gives the client a UI
-//! (`key.NewClientUI`). With a terminal, that UI shows a `msg` and answers
-//! `ok`, asks for the value of a `request-*`, and answers a `confirm`.
-//! After 5 seconds with no answer of the plugin, it also writes `waiting on
-//! age-plugin-<name>...`. This client has no UI yet. Thus a plugin that
-//! asks for input in a wrap fails here (known-differences.md). The plugin
-//! of the hardware key of Envelope sends none of these commands in a wrap.
+//! An unwrap of a [`PluginIdentity`]:
 //!
-//! The client never sends `add-identity` (FR-YK-05, I-10). A wrap needs no
-//! card, so it has no prompt and counts no interaction (budget rule D2 of
-//! the architecture of the hardware identity).
+//! 1. The client sends `add-identity <identity>`, a grease stanza two times
+//!    in three, one `recipient-stanza 0 <type> <args>` for each stanza of
+//!    the header, with the body of the stanza, and `done`.
+//! 2. The plugin sends its commands until `done`. The client answers `ok`
+//!    to one `file-key 0` and to `error`. With no file key, the identity
+//!    matches no stanza.
 //!
-//! The client closes the connection after each wrap and ignores the result
-//! of the close, as the deferred `Close` of Go does. A read that blocks on
-//! the plugin does not return on a signal. The plugin is in the process
-//! group of Envelope, so a Ctrl-C of the terminal also stops it, and its
-//! exit ends the read.
+//! In the two phases, the client gives `msg`, `request-secret`,
+//! `request-public` and `confirm` to a [`ClientUi`] (see the module `ui`).
+//! It answers `unsupported` to each other command, for example the grease
+//! of the plugin. A wrap needs no card, so a [`PluginRecipient`] has the UI
+//! [`NoUi`], which answers `fail`. It counts no interaction (budget rule D2
+//! of the architecture of the hardware identity). The client never sends
+//! `add-identity` in a wrap (FR-YK-05, I-10).
+//!
+//! Each error has the prefix `<name> plugin: `, as in Go. The client closes
+//! the connection after each exchange and ignores the result of the close,
+//! as the deferred `Close` of Go does. A read that blocks on the plugin does
+//! not return on a signal. The plugin is in the process group of Envelope,
+//! so a Ctrl-C of the terminal also stops it, and its exit ends the read.
+//!
+//! The identity string is a [`Secret`]. Only the `add-identity` stanza
+//! holds it, and the [`StanzaWriter`] clears its buffer. The client reads
+//! the stdout of the plugin through a buffer that it clears: each byte is
+//! cleared when the [`StanzaReader`] consumes it, and the full buffer on
+//! drop. The file key of the plugin goes from the stanza body into a
+//! [`FileKey`], and the stanza clears its body on drop.
 
 use core::fmt;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, Write};
 use std::sync::Arc;
 
+use crate::Secret;
+use crate::decrypt::Identity;
 use crate::encrypt::Recipient;
-use crate::error::{ChannelError, EncryptError, PluginClass, PluginError, PluginKeyError};
-use crate::format::Stanza;
-use crate::plugin::{Phase, StanzaReader, StanzaWriter, Transport, parse_recipient};
-use crate::primitives::FileKey;
+use crate::error::{
+    ChannelError, EncryptError, InvalidStanza, PluginClass, PluginError, PluginKeyError,
+    UnwrapError,
+};
+use crate::format::{self, Stanza};
+use crate::plugin::channel::SecretBufReader;
+use crate::plugin::{
+    ClientUi, NoUi, Phase, StanzaReader, StanzaWriter, Transport, parse_identity, parse_recipient,
+};
+use crate::primitives::{FILE_KEY_SIZE, FileKey};
 
 /// The number of grease arguments and the length of a grease body are
 /// below these limits, as in Go.
@@ -99,8 +120,9 @@ impl PluginRecipient {
             let (from_plugin, to_plugin) = connection.streams();
             let mut exchange = Exchange {
                 name: &self.name,
-                reader: StanzaReader::new(BufReader::new(from_plugin)),
+                reader: StanzaReader::new(SecretBufReader::new(from_plugin)),
                 writer: StanzaWriter::new(to_plugin),
+                ui: &NoUi,
             };
             exchange.recipient_v1(&self.encoding, file_key, grease)
         };
@@ -122,6 +144,98 @@ impl fmt::Debug for PluginRecipient {
         f.debug_struct("PluginRecipient")
             .field("name", &self.name)
             .field("encoding", &self.encoding)
+            .finish_non_exhaustive()
+    }
+}
+
+/// An identity `AGE-PLUGIN-<NAME>-1…` that a plugin unwraps with. Go
+/// `plugin.Identity`.
+///
+/// The identity keeps its string as the operator gave it, in a [`Secret`].
+/// It gives that string to the plugin in `add-identity`, and to nothing
+/// else. The `Debug` output shows the plugin name only (I-17).
+pub struct PluginIdentity {
+    name: String,
+    encoding: Secret<String>,
+    transport: Arc<dyn Transport>,
+    ui: Arc<dyn ClientUi>,
+}
+
+impl PluginIdentity {
+    /// Makes the identity of the string `s`. Each unwrap starts the plugin
+    /// through `transport`, and gives the commands of the user to `ui`. Go
+    /// `plugin.NewIdentity`. No plugin starts here.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`parse_identity`] for a string that is not a plugin
+    /// identity. The error holds no part of the string.
+    pub fn new(
+        s: &str,
+        transport: Arc<dyn Transport>,
+        ui: Arc<dyn ClientUi>,
+    ) -> Result<PluginIdentity, PluginKeyError> {
+        let (name, _) = parse_identity(s)?;
+        Ok(PluginIdentity {
+            name,
+            encoding: Secret::new(s.to_owned()),
+            transport,
+            ui,
+        })
+    }
+
+    /// Gives the plugin name in lower case: the binary is
+    /// `age-plugin-<name>`.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Unwraps the file key of `stanzas` with the grease of `grease`.
+    fn unwrap_with(
+        &self,
+        stanzas: &[Stanza],
+        grease: &mut dyn Draw,
+    ) -> Result<FileKey, UnwrapError> {
+        let mut connection = self
+            .transport
+            .spawn(&self.name, Phase::Identity)
+            .map_err(UnwrapError::Plugin)?;
+        let result = {
+            let (from_plugin, to_plugin) = connection.streams();
+            let mut exchange = Exchange {
+                name: &self.name,
+                reader: StanzaReader::new(SecretBufReader::new(from_plugin)),
+                writer: StanzaWriter::new(to_plugin),
+                ui: self.ui.as_ref(),
+            };
+            exchange.identity_v1(self.encoding.expose(), stanzas, grease)
+        };
+        // Go defers Close and drops its error. The plugin gave its answer.
+        let _ = connection.close();
+        let Some(body) = result.map_err(UnwrapError::Plugin)? else {
+            return Err(UnwrapError::NoMatch);
+        };
+        // Go gives a key of each length to the header MAC, and the MAC
+        // check fails for a key that is not 16 bytes.
+        let key: &[u8; FILE_KEY_SIZE] = body
+            .expose()
+            .as_slice()
+            .try_into()
+            .map_err(|_| UnwrapError::Invalid(InvalidStanza::PluginFileKeySize))?;
+        Ok(FileKey::new(key))
+    }
+}
+
+impl Identity for PluginIdentity {
+    fn unwrap(&self, stanzas: &[Stanza]) -> Result<FileKey, UnwrapError> {
+        self.unwrap_with(stanzas, &mut SystemDraw)
+    }
+}
+
+impl fmt::Debug for PluginIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PluginIdentity")
+            .field("name", &self.name)
             .finish_non_exhaustive()
     }
 }
@@ -152,7 +266,7 @@ impl Draw for SystemDraw {
 /// - One time in two, a random body of 0 to 99 bytes.
 ///
 /// If the random source fails, the client sends no grease. A grease stanza
-/// is not part of the result, so the wrap stays correct.
+/// is not part of the result, so the exchange stays correct.
 pub(crate) fn grease(draw: &mut dyn Draw) -> Option<Stanza> {
     let mut below = |n: u64| draw.draw().map(|value| value % n);
     if below(3)? == 0 {
@@ -178,6 +292,7 @@ struct Exchange<'a, R, W> {
     name: &'a str,
     reader: StanzaReader<R>,
     writer: StanzaWriter<W>,
+    ui: &'a dyn ClientUi,
 }
 
 impl<R: BufRead, W: Write> Exchange<'_, R, W> {
@@ -190,11 +305,7 @@ impl<R: BufRead, W: Write> Exchange<'_, R, W> {
         grease_draw: &mut dyn Draw,
     ) -> Result<(Vec<Stanza>, Vec<String>), PluginError> {
         self.write("add-recipient", &[recipient], &[])?;
-        if let Some(stanza) = grease(grease_draw) {
-            self.writer
-                .write_stanza(&stanza)
-                .map_err(|error| self.protocol(&error))?;
-        }
+        self.write_grease(grease_draw)?;
         self.write("wrap-file-key", &[], file_key.as_bytes())?;
         self.write("extension-labels", &[], &[])?;
         self.write("done", &[], &[])?;
@@ -202,20 +313,17 @@ impl<R: BufRead, W: Write> Exchange<'_, R, W> {
         let mut stanzas = Vec::new();
         let mut labels: Option<Vec<String>> = None;
         loop {
-            let stanza = self
-                .reader
-                .read_stanza()
-                .map_err(|error| self.protocol(&error))?;
+            let mut stanza = self.read()?;
             match stanza.tag.as_str() {
                 "recipient-stanza" => {
-                    stanzas.push(self.recipient_stanza(stanza)?);
+                    stanzas.push(self.recipient_stanza(&mut stanza)?);
                     self.write("ok", &[], &[])?;
                 }
                 "labels" => {
                     if labels.is_some() {
                         return Err(self.failed("repeated labels stanza"));
                     }
-                    labels = Some(stanza.args);
+                    labels = Some(core::mem::take(&mut stanza.args));
                     self.write("ok", &[], &[])?;
                 }
                 "error" => {
@@ -223,18 +331,7 @@ impl<R: BufRead, W: Write> Exchange<'_, R, W> {
                     return Err(self.failed(&String::from_utf8_lossy(&stanza.body)));
                 }
                 "done" => break,
-                // No UI yet: the answers of Go with no UI callback, not the
-                // answers of the Go binary (see the module documentation).
-                "msg" | "request-secret" | "request-public" => self.write("fail", &[], &[])?,
-                "confirm" => {
-                    if !(1..=2).contains(&stanza.args.len()) {
-                        return Err(
-                            self.failed("malformed confirm stanza: unexpected number of arguments")
-                        );
-                    }
-                    self.write("fail", &[], &[])?;
-                }
-                _ => self.write("unsupported", &[], &[])?,
+                _ => self.user_command(&stanza)?,
             }
         }
         if stanzas.is_empty() {
@@ -243,27 +340,165 @@ impl<R: BufRead, W: Write> Exchange<'_, R, W> {
         Ok((stanzas, labels.unwrap_or_default()))
     }
 
+    /// The state machine `identity-v1` of the client. Gives the body of the
+    /// one `file-key 0` stanza, or `None` if the plugin sent no file key.
+    ///
+    /// Go keeps the body of a `file-key` stanza only if the body is not
+    /// empty: an empty body is no file key, so a later `file-key` is not a
+    /// duplicate. The client does the same.
+    fn identity_v1(
+        &mut self,
+        identity: &str,
+        stanzas: &[Stanza],
+        grease_draw: &mut dyn Draw,
+    ) -> Result<Option<Secret<Vec<u8>>>, PluginError> {
+        self.write("add-identity", &[identity], &[])?;
+        self.write_grease(grease_draw)?;
+        for stanza in stanzas {
+            let mut args = Vec::with_capacity(stanza.args.len() + 2);
+            args.push("0");
+            args.push(stanza.tag.as_str());
+            args.extend(stanza.args.iter().map(String::as_str));
+            self.write("recipient-stanza", &args, &stanza.body)?;
+        }
+        self.write("done", &[], &[])?;
+
+        let mut file_key: Option<Secret<Vec<u8>>> = None;
+        loop {
+            let mut stanza = self.read()?;
+            match stanza.tag.as_str() {
+                "file-key" => {
+                    self.check_file_key(&stanza)?;
+                    if file_key.is_some() {
+                        return Err(self.failed("received duplicated file-key stanza"));
+                    }
+                    if !stanza.body.is_empty() {
+                        file_key = Some(Secret::new(core::mem::take(&mut stanza.body)));
+                    }
+                    self.write("ok", &[], &[])?;
+                }
+                "error" => {
+                    self.write("ok", &[], &[])?;
+                    return Err(self.failed(&String::from_utf8_lossy(&stanza.body)));
+                }
+                "done" => break,
+                _ => self.user_command(&stanza)?,
+            }
+        }
+        Ok(file_key)
+    }
+
+    /// Checks the arguments of a `file-key` stanza, as Go does: one
+    /// argument, a decimal index that Go `strconv.Atoi` reads, and the
+    /// index 0, because the client sends one file.
+    fn check_file_key(&self, stanza: &Stanza) -> Result<(), PluginError> {
+        let [index] = stanza.args.as_slice() else {
+            return Err(self.failed("malformed file-key stanza: unexpected arguments count"));
+        };
+        let index: i64 = index
+            .parse()
+            .map_err(|_| self.failed("malformed file-key stanza: invalid index"))?;
+        if index != 0 {
+            return Err(self.failed("malformed file-key stanza: unexpected index"));
+        }
+        Ok(())
+    }
+
+    /// Answers a command that is not a command of the state machine. Go
+    /// `ClientUI.handle`, and `unsupported` for each other command.
+    ///
+    /// # Errors
+    ///
+    /// The error of the write, and a [`PluginClass::Failed`] error for a
+    /// `confirm` that Go refuses.
+    fn user_command(&mut self, stanza: &Stanza) -> Result<(), PluginError> {
+        let text = String::from_utf8_lossy(&stanza.body);
+        match stanza.tag.as_str() {
+            "msg" => match self.ui.display_message(self.name, &text) {
+                Ok(()) => self.write("ok", &[], &[]),
+                Err(_) => self.write("fail", &[], &[]),
+            },
+            "request-secret" | "request-public" => {
+                let secret = stanza.tag == "request-secret";
+                match self.ui.request_value(self.name, &text, secret) {
+                    Ok(value) => self.write("ok", &[], value.expose().as_bytes()),
+                    Err(_) => self.write("fail", &[], &[]),
+                }
+            }
+            "confirm" => {
+                let (yes, no) = self.confirm_choices(stanza)?;
+                match self.ui.confirm(self.name, &text, &yes, &no) {
+                    Ok(true) => self.write("ok", &["yes"], &[]),
+                    Ok(false) => self.write("ok", &["no"], &[]),
+                    Err(_) => self.write("fail", &[], &[]),
+                }
+            }
+            _ => self.write("unsupported", &[], &[]),
+        }
+    }
+
+    /// Gives the two choices of a `confirm` stanza: each argument is
+    /// canonical base64 with no padding. The second choice is empty if
+    /// there is no second argument.
+    fn confirm_choices(&self, stanza: &Stanza) -> Result<(String, String), PluginError> {
+        if !(1..=2).contains(&stanza.args.len()) {
+            return Err(self.failed("malformed confirm stanza: unexpected number of arguments"));
+        }
+        let choice = |arg: &str, which: &str| {
+            format::decode(arg.as_bytes())
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .ok_or_else(|| {
+                    self.failed(&format!(
+                        "malformed confirm stanza: invalid {which} option encoding"
+                    ))
+                })
+        };
+        let yes = choice(&stanza.args[0], "YES")?;
+        let no = match stanza.args.get(1) {
+            Some(arg) => choice(arg, "NO")?,
+            None => String::new(),
+        };
+        Ok((yes, no))
+    }
+
     /// Gives the stanza of a `recipient-stanza` command, with the checks of
     /// Go. The index is a decimal number, as Go `strconv.Atoi` reads it, and
     /// it must be 0, because the client sends one file key.
-    fn recipient_stanza(&self, stanza: Stanza) -> Result<Stanza, PluginError> {
-        let Stanza { mut args, body, .. } = stanza;
-        if args.len() < 2 {
+    fn recipient_stanza(&self, stanza: &mut Stanza) -> Result<Stanza, PluginError> {
+        if stanza.args.len() < 2 {
             return Err(self.failed("malformed recipient stanza: unexpected argument count"));
         }
-        let index: i64 = args[0]
+        let index: i64 = stanza.args[0]
             .parse()
             .map_err(|_| self.failed("malformed recipient stanza: invalid index"))?;
         if index != 0 {
             return Err(self.failed("malformed recipient stanza: unexpected index"));
         }
+        let mut args = core::mem::take(&mut stanza.args);
         let rest = args.split_off(2);
         let tag = args.swap_remove(1);
         Ok(Stanza {
             tag,
             args: rest,
-            body,
+            body: core::mem::take(&mut stanza.body),
         })
+    }
+
+    /// Writes a grease stanza if `draw` gives one.
+    fn write_grease(&mut self, draw: &mut dyn Draw) -> Result<(), PluginError> {
+        let Some(stanza) = grease(draw) else {
+            return Ok(());
+        };
+        self.writer
+            .write_stanza(&stanza)
+            .map_err(|error| self.protocol(&error))
+    }
+
+    /// Reads the next command of the plugin.
+    fn read(&mut self) -> Result<Stanza, PluginError> {
+        self.reader
+            .read_stanza()
+            .map_err(|error| PluginError::new(PluginClass::Protocol, self.name, &error.to_string()))
     }
 
     /// Writes one command to the plugin.

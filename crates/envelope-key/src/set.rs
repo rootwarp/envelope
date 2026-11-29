@@ -1,10 +1,15 @@
 //! The identity set of one run, and the view of one manifest.
 //!
-//! The Go sources are `internal/key/set.go` and `internal/key/decrypt.go`,
-//! with no plugin process. The rule is ADR-0015: one call of
-//! `envelope_age::decrypt` for each native identity, and the errors joined.
-//! A plugin identity loads, but its attempt fails with
-//! [`Error::NoPluginSupport`] and calls nothing (FR-RS-11, I-13).
+//! The Go sources are `internal/key/set.go` and `internal/key/decrypt.go`.
+//! The rule is ADR-0015 and I-13: one call of `envelope_age::decrypt` for
+//! each identity, with that identity only, and the errors joined. The
+//! natives come first, then the plugin identities in `-identity` order.
+//!
+//! Each attempt of a plugin identity starts the plugin one time through the
+//! [`Transport`] of the set, in the phase `identity-v1`, and counts one
+//! interaction ([`Set::interactions`]). The module `diagnose` gives the
+//! error of the attempt with the Go texts. A plugin that is absent or that
+//! fails does not stop the loop: the next identity is tried.
 //!
 //! A bundle gives the set its pin: the public MAC key id, the recorded
 //! recipients and the age ciphertext of the seed (ADR-0013). The load
@@ -16,12 +21,14 @@ use std::cell::Cell;
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use envelope_age::Secret;
+use envelope_age::plugin::{ClientUi, NoUi, PluginIdentity, Transport};
 
 use crate::bundle::{Bundle, checked_seed, constant_time_eq};
+use crate::diagnose::PluginAttempt;
 use crate::error::Error;
 use crate::identity::Identity;
 use crate::identity_file::{FileIdentities, IdentityFile};
@@ -29,6 +36,7 @@ use crate::mac::{
     MAC_KEY_ID_LEN, MAC_SOURCE_PIN, MAC_SOURCE_SCALAR, MacKey, VERSION_PIN, VERSION_SCALAR,
     derive_pin_mac_key,
 };
+use crate::plugin::NoTransport;
 
 /// The ordered identities of one run, and the pin of its bundles.
 ///
@@ -60,6 +68,14 @@ pub struct Set {
     /// The cancel token of the run. The set reads it immediately before each
     /// attempt.
     cancel: Arc<AtomicBool>,
+    /// Starts the plugin of each plugin attempt, and of each plugin
+    /// recipient of [`Bundle::add_recipients`].
+    transport: Arc<dyn Transport>,
+    /// Gets the commands of the user of each plugin attempt.
+    ui: Arc<dyn ClientUi>,
+    /// The number of plugin attempts that reached the unwrap. Go
+    /// `interactions`.
+    interactions: AtomicUsize,
     /// The number of entries to the decrypt loop, for the tests that prove
     /// that a function decrypts nothing (I-11).
     #[cfg(test)]
@@ -162,7 +178,8 @@ impl Set {
     ///
     /// A bundle gives its identity lines and its pin. The load unwraps
     /// nothing. A line with the prefix `AGE-PLUGIN-` gives a plugin identity
-    /// that holds the plugin name only, and no process starts.
+    /// that keeps the line as a secret, and no process starts. The set has
+    /// no plugin transport: see [`Set::with_transport`].
     ///
     /// # Errors
     ///
@@ -202,6 +219,9 @@ impl Set {
             pin_ambiguous: false,
             pin_mac_key: Mutex::new(None),
             cancel,
+            transport: Arc::new(NoTransport),
+            ui: Arc::new(NoUi),
+            interactions: AtomicUsize::new(0),
             #[cfg(test)]
             entries: Cell::new(0),
         }
@@ -218,6 +238,39 @@ impl Set {
     #[cfg(test)]
     pub(crate) fn entries(&self) -> usize {
         self.entries.get()
+    }
+
+    /// Gives the set the transport that starts each plugin. Each plugin
+    /// attempt of the set and each plugin recipient of
+    /// [`Bundle::add_recipients`] use it. A set with no transport has
+    /// [`NoTransport`]: each plugin attempt then fails as a plugin that is
+    /// not installed.
+    #[must_use]
+    pub fn with_transport(mut self, transport: Arc<dyn Transport>) -> Set {
+        self.transport = transport;
+        self
+    }
+
+    /// Gives the set the UI of the plugin attempts, for a test. The set of
+    /// a run has [`NoUi`].
+    #[cfg(test)]
+    pub(crate) fn with_ui(mut self, ui: Arc<dyn ClientUi>) -> Set {
+        self.ui = ui;
+        self
+    }
+
+    /// The transport of the set.
+    pub(crate) fn transport(&self) -> &Arc<dyn Transport> {
+        &self.transport
+    }
+
+    /// The number of plugin attempts of the set that reached the unwrap: the
+    /// identity side only. A wrap starts a plugin too, and is not counted.
+    /// Go `Interactions`. This is the number that the budget line of a run
+    /// gives as its upper bound. The tests use it, and no production path
+    /// may depend on it.
+    pub fn interactions(&self) -> usize {
+        self.interactions.load(Ordering::SeqCst)
     }
 
     /// The identities in decrypt order.
@@ -259,7 +312,8 @@ impl Set {
     /// - [`Error::Crypt`] with [`envelope_crypt::Error::BlobTooLarge`] for a
     ///   blob over the cap, before any attempt.
     /// - [`Error::Joined`] with the error of each attempt, in decrypt order.
-    ///   If the cancel token is set before an attempt, the last member is
+    ///   The error of a plugin attempt is its diagnosis. If the cancel token
+    ///   is set before an attempt, the last member is
     ///   [`envelope_crypt::Error::Canceled`] and no other identity is tried.
     pub fn decrypt_bytes(&self, blob: &[u8]) -> Result<(Secret<Vec<u8>>, &Identity), Error> {
         let (plain, at) = self.decrypt_bytes_at(blob)?;
@@ -307,9 +361,11 @@ impl Set {
     }
 
     /// Runs `attempt` for each identity in decrypt order until one succeeds,
-    /// and gives its value and the index of the identity. A plugin identity
-    /// gets no attempt: its member of the joined error is
-    /// [`Error::NoPluginSupport`], and the loop goes on.
+    /// and gives its value and the index of the identity. Go `eachIdentity`.
+    ///
+    /// Each call of `attempt` gets one identity. The attempt of a plugin
+    /// identity gets a [`PluginAttempt`], and its error is the diagnosis of
+    /// the module `diagnose`. An error does not stop the loop.
     fn each_identity<T>(
         &self,
         mut attempt: impl FnMut(&dyn envelope_age::Identity) -> Result<T, Error>,
@@ -327,16 +383,36 @@ impl Set {
                 errors.push(envelope_crypt::Error::Canceled.into());
                 return Err(Error::Joined(errors));
             }
-            let Some(age) = identity.age() else {
-                errors.push(Error::NoPluginSupport);
-                continue;
+            let result = match identity.age() {
+                Some(age) => attempt(age),
+                None => self.plugin_attempt(identity, &mut attempt),
             };
-            match attempt(age) {
+            match result {
                 Ok(value) => return Ok((value, at)),
                 Err(error) => errors.push(error),
             }
         }
         Err(Error::Joined(errors))
+    }
+
+    /// Runs `attempt` with the plugin identity `identity`, and gives the
+    /// diagnosis of a failure.
+    fn plugin_attempt<T>(
+        &self,
+        identity: &Identity,
+        attempt: &mut impl FnMut(&dyn envelope_age::Identity) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        // The load parsed the line, so the parse does not fail here. Go
+        // gives the wrong identity sentinel for an identity with no age
+        // identity.
+        let plugin = identity
+            .plugin_line()
+            .and_then(|line| {
+                PluginIdentity::new(line, Arc::clone(&self.transport), Arc::clone(&self.ui)).ok()
+            })
+            .ok_or(Error::Crypt(envelope_crypt::Error::WrongIdentity))?;
+        let plugin = PluginAttempt::new(identity, plugin, &self.interactions);
+        attempt(&plugin).map_err(|error| plugin.diagnose(error))
     }
 
     /// Gives the MAC key id that a manifest of `version` and `mac_source`

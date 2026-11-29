@@ -342,7 +342,8 @@ Either one alone restores it. Read [Hardware identities](#hardware-identities)
 for the full rules. Use test material only (see the v0 usage policy).
 
 The commands of this example call `envelope-legacy`, the Go binary. The Rust
-binary cannot yet decrypt with a plugin identity.
+binary decrypts with a plugin identity, but it cannot yet ask for a PIN or
+a touch on the terminal.
 
 You need `age-plugin-yubikey` on `PATH` (see
 [Install the plugin](#install-the-plugin)). On Linux and BSD, `pcscd` must be
@@ -532,7 +533,8 @@ and it is **unsafe with a real secret**.
 ## Hardware identities
 
 This section and the sections up to [Troubleshooting](#troubleshooting) apply
-to `envelope-legacy`. The Rust binary refuses a plugin identity (see
+to `envelope-legacy`. The Rust binary decrypts with a plugin identity that
+does not prompt (see
 [Hardware identities and the Rust binary](#hardware-identities-and-the-rust-binary)).
 
 An `age-plugin-*` identity is a line `AGE-PLUGIN-<NAME>-1…` that names an
@@ -719,10 +721,11 @@ file is mode `0600`, valid UTF-8, and holds no 32-byte cleartext secret.
 Ctrl-C during `bind` leaves the bundle exactly as it was.
 
 The Rust binary and a bundle that records a hardware recipient: the Rust
-binary encrypts to the hardware recipient with no card, but it cannot yet
-unwrap the pin with a plugin identity. `restore`, `verify`, `split` and
-`bind -add-recipient` work with such a bundle if a native identity of the
-run, for example the paper identity, unwraps the pin. See
+binary encrypts to the hardware recipient with no card. It unwraps the pin
+with a plugin identity that does not ask for a PIN. For a key with a PIN,
+`restore`, `verify`, `split` and `bind -add-recipient` work with such a
+bundle if a native identity of the run, for example the paper identity,
+unwraps the pin. See
 [Hardware identities and the Rust binary](#hardware-identities-and-the-rust-binary).
 
 #### The rotation trap
@@ -773,7 +776,7 @@ envelope split -identity bundle.txt -in secret.bin -out shards/ -k 3 -n 5
 - Recipient-side `Wrap` still starts plugin processes: a split to one plugin recipient spawns two (payload and manifest). For PIV both are card-free. Envelope does not budget those, because nothing under `internal/` may assume that of an arbitrary plugin.
 - `-recipient` takes only a bech32 age recipient. There is no passphrase path, ever.
 - A `-recipient` set of a hybrid recipient and an X25519 recipient is refused. See [Hybrid recipients](#hybrid-recipients).
-- The Rust binary encrypts to a plugin recipient such as `age1yubikey1…` in the same way, with the same warning. It cannot yet unwrap the pin with a plugin identity, so a native identity of the run must unwrap it.
+- The Rust binary encrypts to a plugin recipient such as `age1yubikey1…` in the same way, with the same warning. It unwraps the pin with a plugin identity only if the plugin asks for no PIN. For a key with a PIN, a native identity of the run must unwrap it.
 
 #### Indirection (not the default)
 
@@ -803,9 +806,10 @@ gate in front of an exportable key.
 | `plugin identity has no local recipient string` | A plugin identity stub carries no public key | Record the recipient with `envelope bind`, or get it from the plugin's own listing (`age-plugin-yubikey --list-all` for YubiKey) |
 | `no identity bundle in this run; create one with envelope bind` | this shard set was made with a bundle; load it with `-identity bundle.txt` | Point `-identity` at the bundle `envelope bind` wrote |
 | `two bundles in one run record different MAC keys; pass one` | two bundles in one run record different MAC keys; pass one | Pass one bundle, or two copies of the same one |
-| `age plugin binary is not installed: age-plugin-…` | The plugin named by the identity is not on `PATH` | Install it with Homebrew, Nix, your distro package, or `cargo install`; confirm `age-plugin-<name>` is on `PATH` |
-| `age plugin failed: age-plugin-…` | The plugin refused the unwrap (no card, wrong card or slot, wrong PIN, blocked PIN, AEAD failure) | Plug in the right key, check the slot, retry with the correct PIN; a wrong PIN is fatal and is not retried |
-| `age plugin protocol error: age-plugin-…` | The plugin exited non-zero or broke the age plugin protocol | Reinstall the plugin from Homebrew, Nix, the distro package, or `cargo install`; confirm `age-plugin-<name> --version` runs |
+| `age plugin binary is not installed: age-plugin-<name> is not installed; install it with Homebrew, Nix, your distro package, or cargo install` | The plugin named by the identity is not on `PATH` | Install it with Homebrew, Nix, your distro package, or `cargo install`; confirm `age-plugin-<name>` is on `PATH` |
+| `age plugin failed: age-plugin-<name> (<path>): <name> plugin: <text>` | The plugin refused the unwrap (no card, wrong card or slot, wrong PIN, blocked PIN, AEAD failure). `<path>` is the `-identity` file, and `<text>` is the first line of the error of the plugin, of 240 bytes or less | Plug in the right key, check the slot, retry with the correct PIN; a wrong PIN is fatal and is not retried |
+| `age plugin protocol error: age-plugin-<name>` | The plugin did not start, exited, or broke the age plugin protocol | Reinstall the plugin from Homebrew, Nix, the distro package, or `cargo install`; confirm `age-plugin-<name> --version` runs |
+| `<name> plugin: incorrect identity for recipient block` | The plugin found no stanza for this identity: the key of the identity is not a recipient of the file | Use the identity of a recipient of the split, or another `-identity` |
 | `algorithm error` from `age-plugin-yubikey --list` / `--generate` / `--identity` | A PIV slot (any slot the plugin enumerates) holds a key with an unsupported algorithm. Decryption of existing files still works; setup breaks. [age-plugin-yubikey#241](https://github.com/str4d/age-plugin-yubikey/issues/241) on v0.5.1 | Use a slot the plugin supports, or retire the offending slot key; do not treat this as an Envelope decrypt failure |
 | `Could not open YubiKey` / exclusive-access errors while `yubikey-agent` is running | `yubikey-agent` holds exclusive PC/SC access to the card. [age-plugin-yubikey#136](https://github.com/str4d/age-plugin-yubikey/issues/136) | Stop `yubikey-agent` (and any other exclusive PC/SC client) before Envelope |
 | Plugin sees Envelope's whole environment | `cmd.Env` is unset, so the child inherits every variable Envelope has, including anything a wrapper exported | Treat the plugin process as Envelope-equivalent; do not rely on hiding secrets from it by environment |
@@ -836,22 +840,29 @@ gate in front of an exportable key.
 | `unexpected positional argument` | Extra argument after the flags | Remove it |
 | `did you mean "…"?` | Command name is close to a known command | Use the suggested command |
 
-Interactive identities need a terminal; with none, the run is refused before any plugin starts, with `this identity needs a PIN and there is no terminal to ask on`.
+Each binary gives the four plugin diagnoses with the same text. With many
+identities, the error has one line for each identity that the run tried,
+in the order of the attempts, and the last line ends with the path of the
+file.
+
+Interactive identities need a terminal; with none, the run is refused before any plugin starts, with `this identity needs a PIN and there is no terminal to ask on`. The Rust binary does not have this check yet.
 
 A failed restore never leaves a partial output file behind.
 
 ## Hardware identities and the Rust binary
 
 The Rust binary encrypts to a plugin recipient `age1<name>1…`, for example
-the recipient of a YubiKey. It cannot yet decrypt with a plugin identity.
-For a restore or a verify with a hardware identity only, use the Go binary
-`envelope-legacy`. `make -C legacy build` writes it to
-`legacy/bin/envelope-legacy`.
+the recipient of a YubiKey, and it decrypts with a plugin identity
+`AGE-PLUGIN-<NAME>-1…`. It does not yet ask for a PIN or a touch on the
+terminal. A plugin that asks for a value or a confirmation gets the answer
+`fail`, so a YubiKey with a PIN cannot unwrap with the Rust binary yet. For
+a restore with such a key, use the Go binary `envelope-legacy`.
+`make -C legacy build` writes it to `legacy/bin/envelope-legacy`.
 
-`bind` and `split` start the plugin `age-plugin-<name>` from `PATH`, with
-the rules of [Install the plugin](#install-the-plugin). `age-plugin-yubikey`
-wraps the file key with no card, no PIN and no touch. Each wrap starts the
-plugin one time:
+`bind`, `split`, `restore` and `verify` start the plugin `age-plugin-<name>`
+from `PATH`, with the rules of [Install the plugin](#install-the-plugin).
+`age-plugin-yubikey` wraps the file key with no card, no PIN and no touch.
+Each wrap starts the plugin one time:
 
 - `bind` starts it one time for the pin.
 - `split` starts it one time for the payload and one time for the manifest.
@@ -869,24 +880,26 @@ A `split` to one plugin recipient only prints the warning of the Go binary
 before any plugin starts. See [split with a bundle](#split-with-a-bundle).
 
 The Rust identity set reads a line `AGE-PLUGIN-<NAME>-1…` as a plugin
-identity. The set keeps only the plugin name, and the load starts no
-process. When the set tries the identity, the attempt fails with this
-diagnosis:
+identity, and keeps the full line as a secret. The load starts no process.
+The set tries the native identities first, and then the plugin identities
+in `-identity` order. Each attempt of a plugin identity starts the plugin
+one time, and gives it the identity line and the stanzas of the file. One
+unwrap is one interaction:
 
-```
-plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy)
-```
+- `restore` and `verify` with a plugin identity alone unwrap the manifest,
+  the pin of the bundle and the payload: three interactions.
+- `split` with a bundle unwraps the pin: one interaction.
+- `bind -add-recipient` unwraps the pin: one interaction.
 
-The diagnosis holds no part of the identity line, and not the plugin name.
-The set tries the native identities first, and then the plugin identities.
-A plugin identity does not stop the other identities. Thus a native identity
-of the run, for example a paper identity, can decrypt the file and unwrap
-the pin of a bundle. If no identity decrypts, the error has one line for
-each identity that the set tried.
+A plugin that is not installed, that fails or that finds no stanza does not
+stop the other identities. If no identity decrypts, the error has one line
+for each identity that the set tried, with the texts of
+[Troubleshooting](#troubleshooting). No output holds a part of the identity
+line other than the plugin name.
 
-With the Rust binary, a native identity must unwrap the pin of a
-`split`. Put the paper identity into a copy of the bundle, and split with
-the copy:
+A key that asks for a PIN cannot unwrap the pin of a `split` with the Rust
+binary yet. Then put the paper identity into a copy of the bundle, and
+split with the copy:
 
 ```sh
 envelope bind -identity stub.txt -recipient age1yubikey1… \
@@ -901,10 +914,9 @@ envelope restore -identity bundle.txt -identity paper.txt -in shards/ -out secre
 > holds the paper identity, and that identity decrypts each shard set with
 > no card.
 
-`split` encrypts to the recorded recipients, also to a recorded hardware
-recipient. A bundle whose only identity is a plugin stub cannot unwrap the
-pin in the Rust binary. Then `split` fails after the encrypt, and writes no
-shard.
+The Rust binary does not check for a terminal before a plugin starts, and
+it does not print `using <path>` or the budget line yet
+(`known-differences.md`).
 
 The Rust binary has the hybrid keys of the Go binary. It reads an
 `AGE-SECRET-KEY-PQ-1…` identity line, also in a bundle, as a native identity

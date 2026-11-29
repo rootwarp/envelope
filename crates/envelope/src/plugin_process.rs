@@ -9,8 +9,9 @@
 //!   that name wins. The kernel tells if the user can execute the file, as
 //!   in Go. If that entry is a relative path, the transport refuses
 //!   the hit, as Go `execabs` does, and the error has the class
-//!   [`PluginClass::NotFound`]. An empty entry is the current directory, so
-//!   it is a relative entry.
+//!   [`PluginClass::Protocol`]: Go `exec.ErrDot` is not a
+//!   `plugin.NotFoundError`, so the Go diagnosis is a protocol error. An
+//!   empty entry is the current directory, so it is a relative entry.
 //! - **Spawn.** The argument is `--age-plugin=<phase>`. The working directory
 //!   is [`std::env::temp_dir`], or `/tmp` if `TMPDIR` is empty, as Go
 //!   `os.TempDir` gives. The stdin and the stdout of the plugin are
@@ -86,16 +87,16 @@ impl Transport for ProcessTransport {
         };
         let path = find_plugin(&file, search_path.as_deref()).map_err(|reason| {
             // Go wraps exec.ErrNotFound in plugin.NotFoundError, which adds
-            // the quoted name. exec.ErrDot has no such wrap.
-            let found = match reason {
-                LookupError::NotFound => format!("\"{name}\" plugin not found: "),
-                LookupError::Relative => String::new(),
+            // the quoted name. exec.ErrDot has no such wrap, so the Go
+            // diagnosis of it is a protocol error (diagnose.go:111-114).
+            let (class, found) = match reason {
+                LookupError::NotFound => (
+                    PluginClass::NotFound,
+                    format!("\"{name}\" plugin not found: "),
+                ),
+                LookupError::Relative => (PluginClass::Protocol, String::new()),
             };
-            start_error(
-                PluginClass::NotFound,
-                name,
-                &format!("{found}exec: \"{file}\": {reason}"),
-            )
+            start_error(class, name, &format!("{found}exec: \"{file}\": {reason}"))
         })?;
         start_plugin(name, &path, phase, &plugin_dir(std::env::temp_dir()))
     }
@@ -656,12 +657,12 @@ mod tests {
     }
 
     #[test]
-    fn test_spawn_of_a_plugin_in_a_relative_entry_gives_not_found() {
+    fn test_spawn_of_a_plugin_in_a_relative_entry_gives_a_protocol_error() {
         let dir = TestDir::new();
         dir.install("x");
         let entry = relative_to_current_dir(dir.path());
         let error = spawn(&entry, "x", Phase::Recipient).expect_err("a relative hit");
-        assert_eq!(error.class(), PluginClass::NotFound);
+        assert_eq!(error.class(), PluginClass::Protocol);
         assert_eq!(
             error.line(),
             "x plugin: couldn't start plugin: exec: \"age-plugin-x\": \
@@ -946,42 +947,6 @@ mod tests {
         assert!(log.iter().any(|l| l == "stdin=hello"), "{log:?}");
         assert!(log.contains(&tmp_cwd()), "{log:?}");
         assert_gone(dir.child_pid());
-    }
-
-    /// Gives the source of `file` before its tests.
-    fn production_source(file: &str) -> &str {
-        file.split("#[cfg(test)]").next().unwrap_or(file)
-    }
-
-    #[test]
-    fn test_restore_and_verify_use_the_process_transport() {
-        // bind and split start the fake plugin in the tests of
-        // tests/plugin_encrypt.rs, through this transport. restore and verify
-        // start no plugin yet, so this test reads their source: the command
-        // function makes its session with session(), and no other code of
-        // the file makes one.
-        for (command, file) in [
-            ("restore", include_str!("restore.rs")),
-            ("verify", include_str!("verify.rs")),
-        ] {
-            let source = production_source(file);
-            let start = format!("\nfn {command}(invocation: &Invocation, io: &mut Io<'_>)");
-            let body = source
-                .split_once(&start)
-                .and_then(|(_, rest)| rest.split_once("\n}\n"))
-                .map(|(body, _)| body)
-                .unwrap_or_else(|| panic!("{command}.rs has fn {command}"));
-            assert!(
-                body.contains("let session = plugin_process::session(io.cancel);"),
-                "{command}: {body}"
-            );
-            assert!(!source.contains("Session::"), "{command}");
-            assert_eq!(
-                source.matches("plugin_process::session(").count(),
-                1,
-                "{command}"
-            );
-        }
     }
 
     #[test]

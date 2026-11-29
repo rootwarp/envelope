@@ -187,7 +187,10 @@ pub(crate) fn open_shard_set(
     }
     let (groups, order) = group_candidates(candidates);
 
-    let set = crate::keys::load_set(identity_paths, session.cancel())?;
+    // Each plugin attempt of the set starts its plugin through the transport
+    // of the session.
+    let set = crate::keys::load_set(identity_paths, session.cancel())?
+        .with_transport(session.transport());
     crate::keys::probe_v1_key(&set)?;
     let identity_path = identity_source(&set, identity_paths);
     let manifest = choose_manifest(

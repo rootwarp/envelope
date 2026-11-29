@@ -184,43 +184,50 @@ The reasons:
 The Rust binary starts a plugin with the rules of the Go client: an
 absolute `PATH` entry, the temporary directory as the working directory,
 and the stderr of the plugin to `/dev/null`. The texts of a failed start are
-the Go texts. Two classes are different:
+the Go texts. A first `age-plugin-<name>` in a relative entry of `PATH`
+gives the same text in each binary, and the diagnosis of a plugin identity
+puts it in the protocol class in each binary. One class is different:
 
 | Input | Go binary | Rust binary |
 |---|---|---|
-| The first `age-plugin-<name>` on `PATH` is in a relative entry, for example `.` or an empty entry | the error `couldn't start plugin: exec: "age-plugin-<name>": cannot run executable found relative to current directory`. The diagnosis of a plugin identity puts it in the protocol class | the same text. The error has the class "not found" |
-| A plugin that sends `msg`, `request-secret`, `request-public` or `confirm` in a wrap of `bind` or `split` | with a terminal: shows the `msg` text on the terminal and answers `ok`, asks on the terminal for the value of a `request-secret` or a `request-public` and gives it, and answers a `confirm` after it shows the prompt. After 5 seconds with no answer of the plugin, it writes `waiting on age-plugin-<name>...` on the terminal. With no terminal: the answer `fail` | the answer `fail` to each of these commands, also with a terminal. No `waiting on` line |
+| A plugin that sends `msg`, `request-secret`, `request-public` or `confirm`, in a wrap of `bind` or `split`, or in an unwrap of `restore`, `verify`, `split` or `bind -add-recipient` | with a terminal: shows the `msg` text on the terminal and answers `ok`, asks on the terminal for the value of a `request-secret` or a `request-public` and gives it, and answers a `confirm` after it shows the prompt. After 5 seconds with no answer of the plugin, it writes `waiting on age-plugin-<name>...` on the terminal. With no terminal: the answer `fail` | the answer `fail` to each of these commands, also with a terminal. No `waiting on` line. The plugin then gives its own error, for example `age plugin failed: age-plugin-<name> (<path>): <name> plugin: <text of the plugin>` |
 
 The reasons:
 
-- The Go binary gives the client of a wrap a UI (`key.NewClientUI`). The
-  Rust client has no UI for a wrap yet. Its answers are the answers of the
-  Go library with no UI callback. `age-plugin-yubikey` sends none of these
-  commands in a wrap, so a wrap to its recipient gives the same result in
-  each binary.
-- The transport of the Rust binary refuses the relative hit in its lookup,
-  before a start, as Go `execabs` does. The lookup gives each refusal the
-  class "not found". A wrap does not use the class, so `bind` and `split`
-  give the same stderr as Go. The diagnosis of a plugin identity uses the
-  class, and the Rust binary does not decrypt with a plugin identity yet.
+- The Go binary gives the client a UI (`key.NewClientUI`). The Rust client
+  has a UI that answers `fail` to each command, the answer of the Go binary
+  with no terminal. A later phase of the port adds the terminal.
+  `age-plugin-yubikey` sends none of these commands in a wrap, so a wrap to
+  its recipient gives the same result in each binary. It asks for the PIN
+  and a touch in an unwrap.
 
 ## Plugin identities and hardware recipients
 
-The Rust binary cannot decrypt with a plugin identity yet (FR-RS-11). It
-loads an `AGE-PLUGIN-` identity line, and starts no process for it. The
-attempt of that identity fails with the diagnosis `plugin identity cannot
-decrypt: this build has no plugin support (use envelope-legacy)`, and the
-other identities are still tried. The Go binary starts the plugin
-`age-plugin-<name>` and asks for a PIN on the terminal. Thus these rows are
-different. Each row of the Go binary is for a machine with the plugin and a
-terminal. The Rust row is the same on each machine.
+Each binary decrypts with a plugin identity: each attempt starts the plugin
+`age-plugin-<name>` one time, in the phase `identity-v1`. The natives come
+first, then the plugin identities in `-identity` order, and a plugin that
+is absent or that fails does not stop a later identity. The diagnosis of a
+failed attempt is the Go text in each binary:
+
+- `age plugin binary is not installed: age-plugin-<name> is not installed; install it with Homebrew, Nix, your distro package, or cargo install`
+- `age plugin protocol error: age-plugin-<name>`
+- `age plugin failed: age-plugin-<name> (<path>): <name> plugin: <one line of the plugin error>`
+- `<name> plugin: incorrect identity for recipient block`
+
+The test `test_each_diagnosis_is_the_go_text` of
+`crates/envelope/tests/plugin_decrypt.rs` compares the two binaries for each
+mode of the fake plugin that needs no user. The Go binary needs a terminal
+before it starts a plugin, and it prints two more lines. The Rust binary
+does not check for a terminal yet, and it does not print these lines yet.
+Thus these rows are different:
 
 | Input | Go binary | Rust binary |
 |---|---|---|
-| `restore` or `verify` with `fixtures/v2-plugin-and-native/bundle.txt` alone: the only identity is a plugin stub | stderr `using <path of the plugin>`, then the plugin unwraps the pin and decrypts, exit code 0. With no terminal: `this identity needs a PIN and there is no terminal to ask on`, exit code 1 | `plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy): <in>/manifest.age`, exit code 1, no report, no file changes |
-| `restore` or `verify` with a bundle that holds a plugin stub and a native identity that opens the set, for example `-identity bundle.txt -identity paper.txt` of `fixtures/v2-plugin-and-native`, or `-identity id.txt -identity stub.txt` | stderr `this run needs <n> plugin interactions, each of which may prompt` before the other lines. Exit code 0 | the same exit code, files and stdout. stderr has no line about the plugin |
-| `split` with a bundle whose only identity is a plugin stub, with or with no `-recipient`, for example `fixtures/v2-plugin-and-native/bundle.txt` | the plugin wraps the file key and unwraps the pin, and the split writes a v2 shard set, exit code 0. With no terminal: `this identity needs a PIN and there is no terminal to ask on`, exit code 1, and an empty `-out` | each plugin recipient wraps the file key. Then `identity bundle pin: plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy)`, exit code 1, and an empty `-out` with mode 0700 |
-| `bind -bundle bundle.txt -add-recipient <native>` with a bundle whose only identity is a plugin stub | the plugin unwraps the pin, and the seed is wrapped to the larger set, exit code 0. With no terminal: `this identity needs a PIN and there is no terminal to ask on`, exit code 1 | `identity bundle pin is corrupt: plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy)`, exit code 1, no file changes |
+| `restore`, `verify`, `split` or `bind -add-recipient` with a plugin identity, and the plugin on `PATH` | stderr `using <path of the plugin>`, then the budget line `this run needs <n> plugin interactions, each of which may prompt`, then the lines of the command | the lines of the command only. The exit code, stdout and the files are the same |
+| The same commands with no terminal, and no native X25519 identity in the set, for example `restore -identity fixtures/v2-plugin-and-native/bundle.txt` | `this identity needs a PIN and there is no terminal to ask on`, exit code 1, before any plugin starts | the plugin starts. With the plugin on `PATH`, the result of the plugin. With no plugin on `PATH`, `age plugin binary is not installed: age-plugin-<name> is not installed; install it with Homebrew, Nix, your distro package, or cargo install: <in>/manifest.age` for `restore` and `verify`, exit code 1, no report, no file changes |
+| `split` with no terminal, a bundle whose only identity is a plugin stub, and no plugin on `PATH`, with a native `-recipient` | `this identity needs a PIN and there is no terminal to ask on`, exit code 1, and an empty `-out` | `identity bundle pin: age plugin binary is not installed: age-plugin-<name> is not installed; …`, exit code 1, and an empty `-out` with mode 0700 |
+| `bind -bundle bundle.txt -add-recipient <native>` with no terminal, a bundle whose only identity is a plugin stub, and no plugin on `PATH` | `this identity needs a PIN and there is no terminal to ask on`, exit code 1 | `identity bundle pin is corrupt: age plugin binary is not installed: age-plugin-<name> is not installed; …`, exit code 1, no file changes |
+| `restore` or `verify` with a bundle that holds a plugin stub and a native identity that opens the set, for example `-identity bundle.txt -identity paper.txt` of `fixtures/v2-plugin-and-native` | stderr `this run needs <n> plugin interactions, each of which may prompt` before the other lines. Exit code 0 | the same exit code, files and stdout. stderr has no line about the plugin |
 
 With no plugin on `PATH`, `split` to a recorded plugin recipient gives the
 same stderr in both binaries: `failed to wrap key for recipient #0: ...`,
@@ -228,10 +235,17 @@ exit code 1, and an empty `-out`.
 
 The reasons:
 
-- The Rust binary has no client of the state machine `identity-v1` yet. Each
-  Rust text that is not a Go text names `envelope-legacy`, the Go binary.
-- The Go lines about the plugin describe the plugin interactions of an
-  unwrap. The Rust binary has none. A wrap needs no interaction.
+- The terminal check, the `using <path>` line and the budget line are the
+  next step of the port. Until then, the Rust binary starts each plugin
+  that the run needs, and a plugin that needs the user fails.
+- The Go binary quotes the line of a malformed stanza in a plugin error.
+  The Rust binary gives the same text with no quoted line, because a line
+  of the plugin channel can hold a secret (I-17).
+- Go can cut the line of a plugin error inside a UTF-8 character at 240
+  bytes. The Rust binary keeps only the full characters before the cut.
+- A plugin that gives a file key of another length than 16 bytes fails the
+  header MAC check in each binary. The Go text is the age text of the MAC
+  check. The Rust text is `malformed age file`.
 
 ## The text of a cancel
 

@@ -37,16 +37,20 @@
 //! - [`Set::load`] reads the identities of each `-identity` path: the
 //!   native identities first, then the plugin identities, each group in
 //!   path order. A bundle gives its identity lines and its pin. A line with
-//!   the prefix `AGE-PLUGIN-` gives a [`Kind::Plugin`] identity that holds
-//!   the plugin name only. A line with the prefix `AGE-SECRET-KEY-PQ-1`
-//!   gives a native hybrid identity with no X25519 scalar: its v1 MAC key is
-//!   [`Error::NoScalar`], so it needs the pin of a bundle (ADR-0013).
-//!   [`Set::decrypt_bytes`] and [`Set::decrypt_to`]
-//!   call `envelope_age::decrypt` one time for each native identity (AD-3,
-//!   ADR-0015), and join the errors, so one identity cannot hide the
-//!   diagnosis of another (AD-7). The attempt of a plugin identity fails
-//!   with [`Error::NoPluginSupport`], and no process starts (I-13). The set
-//!   reads the cancel token before each attempt.
+//!   the prefix `AGE-PLUGIN-` gives a [`Kind::Plugin`] identity that keeps
+//!   the full line as a secret. The load starts no plugin. A line with the
+//!   prefix `AGE-SECRET-KEY-PQ-1` gives a native hybrid identity with no
+//!   X25519 scalar: its v1 MAC key is [`Error::NoScalar`], so it needs the
+//!   pin of a bundle (ADR-0013). [`Set::decrypt_bytes`] and
+//!   [`Set::decrypt_to`] call `envelope_age::decrypt` one time for each
+//!   identity, with that identity only (AD-3, ADR-0015, I-13), and join the
+//!   errors, so one identity cannot hide the diagnosis of another (AD-7).
+//!   The attempt of a plugin identity starts the plugin through the
+//!   transport of [`Set::with_transport`], and counts one interaction
+//!   ([`Set::interactions`]). Its error is the Go diagnosis:
+//!   [`Error::PluginNotInstalled`], [`Error::PluginProtocol`],
+//!   [`Error::PluginFailed`] or [`Error::PluginNoMatch`]. The set reads the
+//!   cancel token before each attempt.
 //! - [`ManifestKeys`] is the view of a set for one manifest. Its MAC key for
 //!   version 1 is the key of the identity that opened the manifest (I-10).
 //!   Its MAC key for version 2 is the key of the pin.
@@ -73,6 +77,7 @@
 #![forbid(unsafe_code)]
 
 mod bundle;
+mod diagnose;
 mod error;
 mod gostr;
 mod identity;

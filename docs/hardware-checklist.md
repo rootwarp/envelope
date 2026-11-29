@@ -46,9 +46,9 @@ The Rust binary on the hardware set of item 9: the complete `(3,5)` v2 set, with
 
 20. With every card plugged in, `envelope restore -identity bundle.txt -identity paper.txt -in shards/ -out out20.bin` exits 0, and `cmp` with the payload prints nothing. `envelope verify` with the same identities prints `result: healthy`. No PIN is asked, and `pgrep age-plugin` finds no process during the run.
 
-21. `out21.bin` does not exist. `envelope restore -identity bundle.txt -in shards/ -out out21.bin` (the stubs alone) exits 1. stderr has one line `plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy)` for each stub in the bundle, and the last line ends with `: shards/manifest.age`. No `out21.bin` and no `out21.bin.partial` exist after the run.
+21. `out21.bin` does not exist. `envelope restore -identity bundle.txt -in shards/ -out out21.bin` (the stubs alone) exits 1. The Rust binary starts the plugin one time for each stub, and answers `fail` to the PIN request. stderr has one line that starts with `age plugin failed: age-plugin-yubikey (bundle.txt): yubikey plugin: ` for each stub in the bundle, and the last line ends with `: shards/manifest.age`. No line holds a part of a stub after the plugin name. No `out21.bin`, no `out21.bin.partial` and no `age-plugin-yubikey` process exist after the run.
 
-22. `envelope split -identity bundle.txt -in secret.bin -out new/` exits 1. The plugin wraps the payload with no PIN and no touch, and then stderr starts with `identity bundle pin: plugin identity cannot decrypt: this build has no plugin support (use envelope-legacy)`. `new/` is empty.
+22. `envelope split -identity bundle.txt -in secret.bin -out new/` exits 1. The plugin wraps the payload with no PIN and no touch. Then the unwrap of the pin starts the plugin for each stub, and stderr starts with `identity bundle pin: age plugin failed: age-plugin-yubikey (bundle.txt): yubikey plugin: `. `new/` is empty.
 
 ## Recurring: every six months
 

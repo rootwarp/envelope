@@ -22,8 +22,11 @@ use std::iter;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
 use crate::Secret;
 use crate::error::{DecryptError, HeaderError, MalformedStanza};
+use crate::secret::extend_wiped;
 
 /// The version line.
 const INTRO: &[u8] = b"age-encryption.org/v1\n";
@@ -64,7 +67,9 @@ const CLOSING_LINE_LIMIT: usize = FOOTER_PREFIX.len() + 1 + 43 + 1;
 ///
 /// The `Debug` output shows the type, the number of arguments and the length
 /// of the body only. The body of a plugin `file-key` stanza is the file key,
-/// and the argument of `add-identity` is an identity string (I-17).
+/// and the argument of `add-identity` is an identity string (I-17). Thus a
+/// drop of the stanza clears the arguments and the body. A field cannot
+/// move out of the stanza: use [`core::mem::take`].
 #[derive(Clone, PartialEq, Eq)]
 pub struct Stanza {
     /// The first argument of the stanza line, for example `X25519`.
@@ -83,6 +88,40 @@ impl fmt::Debug for Stanza {
             .field("body_len", &self.body.len())
             .finish_non_exhaustive()
     }
+}
+
+impl Zeroize for Stanza {
+    /// Clears the arguments and the body. The type is not a secret.
+    fn zeroize(&mut self) {
+        #[cfg(test)]
+        WIPED_ARG_BYTES.with(|count| {
+            count.set(count.get() + self.args.iter().map(String::len).sum::<usize>());
+        });
+        self.args.zeroize();
+        self.body.zeroize();
+    }
+}
+
+impl Drop for Stanza {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for Stanza {}
+
+// The number of argument bytes that the zeroize of a stanza cleared on this
+// thread, for the tests that prove that a failed read clears them.
+#[cfg(test)]
+thread_local! {
+    static WIPED_ARG_BYTES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// The number of argument bytes that [`Stanza::zeroize`] cleared on this
+/// thread.
+#[cfg(test)]
+pub(crate) fn wiped_arg_bytes() -> usize {
+    WIPED_ARG_BYTES.with(core::cell::Cell::get)
 }
 
 impl Stanza {
@@ -249,7 +288,10 @@ impl From<ReadFault> for DecryptError {
 ///
 /// The stanza line has no length limit, as in Go. A body line has at most
 /// 64 columns. Each body line is decoded into a buffer that is cleared on
-/// drop, because the body of a plugin command can be a secret.
+/// drop, because the body of a plugin command can be a secret. The body
+/// grows with no copy in released memory. Each argument is a new string of
+/// its exact length, so it does not grow. A failure of a body line clears
+/// the arguments and the body.
 pub(crate) fn read_stanza(lines: &mut impl LineSource) -> Result<Stanza, ReadFault> {
     let line = match lines.line(usize::MAX).map_err(ReadFault::Read)? {
         Line::Complete(line) => line,
@@ -268,7 +310,16 @@ pub(crate) fn read_stanza(lines: &mut impl LineSource) -> Result<Stanza, ReadFau
     let tag = args.next().ok_or(MalformedStanza::Line)??;
     let args = args.collect::<Result<Vec<String>, MalformedStanza>>()?;
 
-    let mut body = Vec::new();
+    // The stanza holds the arguments before the first body line, so each
+    // failure of a body line drops them through the stanza, which clears
+    // them. The body starts with room for one full line, and it grows only
+    // through extend_wiped. Thus no copy of an argument or of the body
+    // stays in released memory.
+    let mut stanza = Stanza {
+        tag,
+        args,
+        body: Vec::with_capacity(BYTES_PER_LINE),
+    };
     let mut bytes = Secret::new([0u8; BYTES_PER_LINE]);
     loop {
         let line = match lines.line(BODY_LINE_LIMIT).map_err(ReadFault::Read)? {
@@ -283,10 +334,10 @@ pub(crate) fn read_stanza(lines: &mut impl LineSource) -> Result<Stanza, ReadFau
             }
             return Err(MalformedStanza::BodyLine.into());
         };
-        body.extend_from_slice(&bytes.expose()[..n]);
+        extend_wiped(&mut stanza.body, &bytes.expose()[..n]);
         // The body ends with the first line that is shorter.
         if n < BYTES_PER_LINE {
-            return Ok(Stanza { tag, args, body });
+            return Ok(stanza);
         }
     }
 }

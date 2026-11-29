@@ -85,7 +85,7 @@ impl Scripted {
     fn commands(&self) -> Vec<String> {
         self.transcript()
             .into_iter()
-            .map(|s| s.tag)
+            .map(|s| s.tag.clone())
             .filter(|tag| !tag.starts_with("grease-"))
             .collect()
     }
@@ -254,11 +254,26 @@ fn test_wrap_sends_the_go_sequence_with_grease() {
     );
 }
 
+// The client reads the plugin through the reader with a secret buffer:
+// one reader for each wrap. A std BufReader releases its buffer with no
+// clear.
+#[test]
+fn test_wrap_reads_the_plugin_through_a_secret_buffer() {
+    let transport = Arc::new(Scripted::new(&ok_answers()));
+    let before = crate::plugin::channel::readers();
+    wrap(&transport, &mut no_grease()).expect("the wrap");
+    assert_eq!(crate::plugin::channel::readers() - before, 1);
+}
+
 #[test]
 fn test_wrap_with_no_grease_sends_no_grease_stanza() {
     let transport = Arc::new(Scripted::new(&ok_answers()));
     wrap(&transport, &mut no_grease()).expect("the wrap");
-    let tags: Vec<String> = transport.transcript().into_iter().map(|s| s.tag).collect();
+    let tags: Vec<String> = transport
+        .transcript()
+        .into_iter()
+        .map(|s| s.tag.clone())
+        .collect();
     assert_eq!(
         tags,
         [
@@ -515,6 +530,7 @@ fn test_a_failed_write_is_a_protocol_error() {
         name: "envtest",
         reader: StanzaReader::new(&b""[..]),
         writer: StanzaWriter::new(Broken),
+        ui: &NoUi,
     };
     let error = exchange
         .recipient_v1(
@@ -656,3 +672,5 @@ fn test_system_grease_gives_a_valid_stanza_two_times_in_three() {
     // The chance of a count outside 140..=260 is below 1e-9.
     assert!((140..=260).contains(&some), "{some} of 300");
 }
+
+mod identity;

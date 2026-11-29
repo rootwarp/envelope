@@ -18,6 +18,7 @@ use envelope_age::plugin::Phase;
 use super::*;
 use crate::error::BadRecipient;
 use crate::identity::Identity;
+use crate::plugin::NoTransport;
 use fake::{FakeTransport, LABELS, WRAP_MASK, fake_recipient};
 
 /// The transport of a set of native recipients: it starts no plugin.
@@ -593,7 +594,10 @@ fn test_parse_recipients_go_written_plugin_recipient_wraps_with_the_native() {
     let mine = recipient(&identity);
     let set = super::parse_recipients(&[&mine, plugin], &fake.arc()).expect("the set");
     let blob = set.encrypt_bytes(b"either").expect("encrypt");
-    let tags: Vec<String> = header_stanzas(&blob).into_iter().map(|s| s.tag).collect();
+    let tags: Vec<String> = header_stanzas(&blob)
+        .into_iter()
+        .map(|s| s.tag.clone())
+        .collect();
     assert_eq!(tags, ["X25519", "envfixture"]);
     assert_eq!(decrypt(&blob, &identity), b"either");
 }
