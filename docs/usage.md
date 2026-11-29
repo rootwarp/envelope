@@ -30,8 +30,8 @@ make -C legacy build
 ```
 
 `envelope-legacy -version` prints the Go build and the `age` and
-`reedsolomon` versions. The two binaries read and write the same files. See
-[Hardware identities and the Rust binary](#hardware-identities-and-the-rust-binary).
+`reedsolomon` versions. The two binaries read and write the same files, also
+with a hardware identity. See [Hardware identities](#hardware-identities).
 
 ## The things you keep
 
@@ -341,13 +341,11 @@ cmp secret.bin restored.bin && echo identical
 ## YubiKey example
 
 This example protects a file with a YubiKey and a paper recovery identity.
-Either one alone restores it. Read [Hardware identities](#hardware-identities)
+Each of the two alone restores the file. Read [Hardware identities](#hardware-identities)
 for the full rules. Use test material only (see the v0 usage policy).
 
-The commands of this example call `envelope-legacy`, the Go binary. The Rust
-binary also decrypts with a plugin identity. It asks for the PIN on the
-terminal, and it answers the insert prompt of the plugin (see
-[Two keys, one shard set](#two-keys-one-shard-set)).
+The commands use `envelope`, the Rust binary. `envelope-legacy` accepts the
+same commands, and each binary reads the files of the other binary.
 
 You need `age-plugin-yubikey` on `PATH` (see
 [Install the plugin](#install-the-plugin)). On Linux and BSD, `pcscd` must be
@@ -361,7 +359,7 @@ age-plugin-yubikey --version
 
 ### 1. Make the key on the YubiKey
 
-Envelope never creates hardware keys. The plugin does:
+Envelope never makes hardware keys. The plugin makes them:
 
 ```sh
 age-plugin-yubikey --generate --pin-policy once --touch-policy cached > yk-stub.txt
@@ -369,48 +367,49 @@ age-plugin-yubikey --list
 ```
 
 `yk-stub.txt` is the identity stub: one `AGE-PLUGIN-YUBIKEY-1…` line with a
-serial, a slot, and a short fingerprint. It holds no private key. `--list`
+serial, a slot and a short fingerprint. It holds no private key. `--list`
 prints the public `age1yubikey1…` recipient. Copy that line:
 
 ```sh
 YK=age1yubikey1…            # paste the recipient that --list printed
 ```
 
-A key generated on the card cannot be backed up. For a key you can move to a
-replacement YubiKey, import it instead; see
-[Imported-key recovery](#imported-key-recovery). Then use
-`--identity --slot N` to write the stub, and `--list-all` to see the
-recipient.
+You cannot make a backup of a key that the card generated. To move a key to
+a replacement YubiKey, import the key (see
+[Imported-key recovery](#imported-key-recovery)). Then write the stub with
+`--identity --slot N`, and get the recipient with `--list-all`.
 
 ### 2. Make the paper recovery identity
 
 ```sh
-envelope-legacy keygen -out paper.txt
-PAPER=$(envelope-legacy recipient -identity paper.txt)
+envelope keygen -out paper.txt
+PAPER=$(envelope recipient -identity paper.txt)
 ```
 
 ### 3. Bind the bundle
 
 ```sh
-envelope-legacy bind -identity yk-stub.txt -recipient "$YK" -recipient "$PAPER" -out bundle.txt
-envelope-legacy recipient -identity bundle.txt
+envelope bind -identity yk-stub.txt -recipient "$YK" -recipient "$PAPER" -out bundle.txt
+envelope recipient -identity bundle.txt
 ```
 
-`bind` does not use the card and prints nothing on success. `recipient` prints
-the two recorded recipients, `$YK` first, then `$PAPER`.
+`bind` does not use the card, and it prints nothing when it succeeds.
+`recipient` prints the two recorded recipients: `$YK` first, then `$PAPER`.
 
 ### 4. Split
 
 Plug in the YubiKey:
 
 ```sh
-envelope-legacy split -identity bundle.txt -in secret.bin -out shards/ -k 3 -n 5
+envelope split -identity bundle.txt -in secret.bin -out shards/ -k 3 -n 5
 ```
 
-The payload and the manifest are encrypted to `$YK` and `$PAPER` without the
-card. The card is needed only to unwrap the bundle's pin: enter the PIN when
-the plugin asks for it on the terminal. Then touch the key. Envelope shows no
-touch prompt; after five seconds it prints `waiting on age-plugin-yubikey...`.
+`envelope` encrypts the payload and the manifest to `$YK` and `$PAPER` with
+no card. It needs the card only to unwrap the pin of the bundle:
+
+1. The terminal shows the PIN prompt of the plugin. Type the PIN.
+2. Touch the key. Envelope shows no touch prompt. After five seconds, it
+   writes `waiting on age-plugin-yubikey...` on the terminal.
 
 ```
 encrypted N bytes
@@ -423,11 +422,11 @@ wrote 5 shards to shards/
 
 ```sh
 rm shards/shard-03 shards/shard-04          # lose two shards
-envelope-legacy restore -identity bundle.txt -in shards/ -out restored.bin
+envelope restore -identity bundle.txt -in shards/ -out restored.bin
 cmp secret.bin restored.bin && echo identical
 ```
 
-Before any plugin starts, Envelope prints the plugin path and the
+Before a plugin starts, `envelope` writes the path of the plugin and the
 interaction budget on stderr:
 
 ```
@@ -436,22 +435,22 @@ this run needs 3 plugin interactions, each of which may prompt
 restored 1048576 bytes to restored.bin
 ```
 
-With `--pin-policy once` and `--touch-policy cached`, that is usually one PIN
-and one touch.
+With `--pin-policy once` and `--touch-policy cached`, the three
+interactions usually need one PIN and one touch.
 
 ### 6. Restore with the paper identity
 
-Unplug the YubiKey. Put the paper identity first:
+Unplug the YubiKey. Then restore with the paper identity and the bundle:
 
 ```sh
-envelope-legacy restore -identity paper.txt -identity bundle.txt -in shards/ -out restored-paper.bin
+envelope restore -identity paper.txt -identity bundle.txt -in shards/ -out restored-paper.bin
 cmp secret.bin restored-paper.bin && echo identical
 ```
 
-File identities are tried before the card, so this run never asks for the
-PIN. The budget line is still printed, but the run uses no plugin
-interactions. `bundle.txt` is still necessary: it holds
-the pin that authenticates the manifest. Without it, restore stops with
+`envelope` tries the file identities before the card, so this run does not
+ask for the PIN. The budget line comes, but the run uses no plugin
+interaction. `bundle.txt` is necessary, because it holds the pin that
+authenticates the manifest. Without the bundle, restore stops with
 `no identity bundle in this run; create one with envelope bind`.
 
 ### What to keep
@@ -460,11 +459,11 @@ the pin that authenticates the manifest. Without it, restore stops with
 |---|---|
 | The YubiKey | With you |
 | `paper.txt` | Offline, for example printed and locked away. It is a plaintext secret: delete the disk copy after you store it |
-| `bundle.txt` | Next to each copy of the paper identity, and anywhere else. It holds no secret, but without it **no** shard set restores |
+| `bundle.txt` | Next to each copy of the paper identity, and in other places. It holds no secret, but without it **no** shard set restores |
 | Shards and `manifest.age` | In different places, with a `manifest.age` next to each shard |
 
-`yk-stub.txt` is not necessary after `bind`: the bundle holds its identity
-line.
+`yk-stub.txt` is not necessary after `bind`, because the bundle holds its
+identity line.
 
 ## Help
 
@@ -547,34 +546,33 @@ Envelope configuration source.
 
 ## Hardware identities
 
-This section and the sections up to [Troubleshooting](#troubleshooting) apply
-to `envelope-legacy`. The Rust binary decrypts with a plugin identity. It
-asks for a PIN as in [The PIN prompt](#the-pin-prompt), and it answers the
-insert prompt of a plugin as in [Two keys, one shard set](#two-keys-one-shard-set)
-(see also
-[Hardware identities and the Rust binary](#hardware-identities-and-the-rust-binary)).
+This section and the sections up to [Troubleshooting](#troubleshooting)
+apply to `envelope`. `envelope-legacy` has the same rules and the same
+texts. Each binary reads the bundles and the shard sets of the other
+binary, and it can update a bundle of the other binary.
+[known-differences.md](../known-differences.md) gives each difference
+between the two binaries.
 
-An `age-plugin-*` identity is a line `AGE-PLUGIN-<NAME>-1…` that names an
-external plugin binary (`age-plugin-<name>` on `PATH`). Envelope execs that
-binary when it needs to unwrap a file; it never holds the private key.
+An `age-plugin-*` identity is a line `AGE-PLUGIN-<NAME>-1…`. The line names
+an external plugin binary, `age-plugin-<name>` on `PATH`. `envelope` starts
+that binary when it must unwrap a file key. It never holds the private key.
 
-Envelope never creates hardware keys. Generate or import them with the plugin
-itself (`age-plugin-yubikey --generate`) or with `ykman piv keys import`, then
-pass the identity file the plugin prints as `-identity`.
+Envelope never makes hardware keys. Generate or import them with the plugin
+(`age-plugin-yubikey --generate`) or with `ykman piv keys import`. Then give
+the identity file that the plugin prints to `-identity`.
 
-Any `age-plugin-*` works. YubiKey is the documented example, not a special case
-in the tool.
+Each `age-plugin-*` works. YubiKey is the documented example. It is not a
+special case in the tool.
 
 ### Two keys, one shard set
 
-You can give `-identity` two times or more. Each binary (`envelope` and
-`envelope-legacy`) tries the identities in the order that you give. The
-native (file) identities come first, so a paper backup never waits on a
-card.
+You can give `-identity` two times or more. `envelope` tries the identities
+in the order that you give, with the native (file) identities first. Thus a
+paper backup never waits on a card. `envelope-legacy` uses the same order.
 
 An absent key does not block a present key. If the plugin cannot open the
-card, it asks you to insert the card. Each binary answers this prompt with
-the same rules:
+card, it asks you to insert the card. `envelope` answers this prompt with
+these rules:
 
 1. If more identities are untried, the terminal shows the prompt with the
    two choices of the plugin, `<prompt> (<yes> / <no>)`. Envelope answers
@@ -590,24 +588,25 @@ the same rules:
    gave up waiting for age-plugin-<name> after 3 attempts
    ```
 
-For example, `restore -identity yk1.txt -identity yk2.txt` with only YK2
-plugged in succeeds, in each order. With YK1 first, the terminal shows the
-skip prompt one time for each unwrap.
+For example, `envelope restore -identity yk1.txt -identity yk2.txt` with
+only YK2 plugged in succeeds, in each order. With YK1 first, the terminal
+shows the skip prompt one time for each unwrap.
 
 ### Install the plugin
 
-Install `age-plugin-yubikey` from Homebrew, Nix, your distro package, or
-`cargo install`. Do **not** send Linux operators to the v0.5.1 GitHub release
-assets: that release ships darwin (arm64 and x86_64) and windows only, and has
-**no Linux artifact**.
+Install `age-plugin-yubikey` from Homebrew, Nix, the package of your
+distribution, or `cargo install`. Do **not** send Linux operators to the
+release assets of v0.5.1 on GitHub. That release has darwin (arm64 and
+x86_64) and windows assets only, and it has **no Linux asset**.
 
-Linux and BSD need `pcscd` installed and running. macOS needs nothing extra.
-On WSL, put the Windows-host plugin binary on the WSL `PATH`.
+Linux and BSD need `pcscd`, installed and running. macOS needs nothing more.
+On WSL, put the plugin binary of the Windows host on the WSL `PATH`.
 
-The plugin inherits Envelope's entire environment. Envelope execs whichever
-`age-plugin-<name>` is first on `PATH`. The resolved absolute path is printed
-on stderr the first time one launches, so a surprising binary is visible
-rather than silent.
+`envelope` starts the first `age-plugin-<name>` on `PATH`. The plugin gets
+the full environment of `envelope`. Before the first plugin starts,
+`restore` and `verify` write the absolute path of the plugin on stderr, as
+`using <path>`, if the set has no native X25519 identity (see
+[The budget line](#the-budget-line)). Thus you can see an unexpected binary.
 
 Put the directory of the plugin on `PATH` as an absolute path, for example
 `/opt/homebrew/bin`. Envelope does not start a plugin that it finds through
@@ -635,7 +634,7 @@ terminal is refused up front rather than started and killed.
 Envelope never falls back to stdin, which may be the payload.
 
 A SIGINT or a SIGTERM that goes to Envelope only, for example from `kill`,
-also cancels the run. The Rust binary then stops the plugin:
+also cancels the run. `envelope` then stops the plugin:
 
 1. It stops the read of the plugin output. The read stops also if a second
    process keeps that output open, for example a wrapper script with no
@@ -682,7 +681,7 @@ Ctrl-C at the PIN prompt cancels the run:
 
 After the restore, a second Ctrl-C stops Envelope immediately. SIGTERM at
 the prompt also turns echo on again. That signal goes to Envelope only, and
-Envelope then stops the plugin. After a cancel, the Rust binary sends
+Envelope then stops the plugin. After a cancel, `envelope` sends
 nothing more to the plugin. Thus the error line of a Ctrl-C at the prompt
 of the unwrap of `manifest.age` is the same in each binary:
 
@@ -698,7 +697,7 @@ terminal, with three full stops. Each binary writes it when an unwrap waits
 each wait, and the run continues when the plugin answers. The unwraps are the
 manifest, the pin and the payload of `restore` and `verify`, the pin of a
 v2 `split`, and the pin of `bind -add-recipient`. A wrap to a plugin
-recipient gives no notice in the Rust binary.
+recipient gives no notice in `envelope`.
 
 ### The budget line
 
@@ -803,105 +802,145 @@ identity file with no `-recipient` gives `identity is not an X25519
 identity`. With a `-recipient` set, it gives `no identity bundle in this run;
 create one with envelope bind`.
 
+`envelope` and `envelope-legacy` read an `AGE-SECRET-KEY-PQ-1…` identity
+line, also in a bundle, as a native identity with no X25519 scalar. Each
+binary encrypts to an `age1pq1…` recipient, and each binary restores a
+hybrid set of the other binary. The two binaries give the same texts and
+exit codes for the rules of this section.
+
+`envelope-legacy` makes `-out` before it refuses a mixed set on `split`, and
+it leaves the empty directory. `envelope` refuses the set before it makes
+`-out`. It gives the Go text of a `-out` with an entry, of a `-out` that is
+not a directory, and of a `-in` that does not open, because
+`envelope-legacy` finds these errors before its encrypt.
+
 ### The bundle
 
-A hardware identity is stored as one small **bundle** file you back up. It
-holds identity lines, the recorded public recipient strings, a public
-`mac_key_id`, and a pin — the 32-byte seed, encrypted to those recipients. It
-holds no plaintext secret. A stolen bundle yields nothing, because the seed is
-encrypted to hardware.
+`envelope bind` stores a hardware identity in one small **bundle** file.
+Make a backup of this file. The bundle holds:
 
-**Its loss makes every shard set unverifiable and therefore unrestorable even
-with a working key.** The bundle and the recovery recipient's key material are
-the two durable artifacts; losing the bundle is not the same as still having
-the card.
+- the identity lines;
+- the recorded public recipient strings;
+- a public `mac_key_id`;
+- the pin: a seed of 32 bytes, encrypted to those recipients.
 
-The file is still a valid `age` identity file (`age -d -i bundle.txt` works):
-metadata lives on `#` lines, and the pin is base64, not age armor. `mac_key_id`
-is public metadata — 32 lowercase hex characters on the `envelope-mac-key-id`
-line — so you can read a backup and confirm it is the right one without the
-card. The seed is long-lived on purpose and is never regenerated: a silently
-new seed would look, to you, like every shard set you own had been forged.
+The bundle holds no plaintext secret. A stolen bundle gives nothing to the
+thief, because the seed is encrypted to the hardware.
 
-A v2 manifest is not readable by a pre-hardware Envelope. Back the bundle up
-alongside the key material, and **do not roll back past this release after
-splitting with a bundle**.
+**If you lose the bundle, you cannot verify or restore a shard set, also
+with a working key.** The bundle and the key material of the recovery
+recipient are the two durable artifacts. A card alone is not enough.
+
+The bundle is also a valid `age` identity file (`age -d -i bundle.txt`
+works). The metadata is on `#` lines, and the pin is base64, not age armor.
+`mac_key_id` is public metadata: 32 lowercase hex characters on the
+`envelope-mac-key-id` line. Thus you can read a backup and make sure that it
+is the correct one, with no card. The seed is long-lived on purpose, and
+Envelope never makes a new seed. A new seed would make each shard set that
+you have look forged.
+
+`envelope` and `envelope-legacy` write the same bundle format. Each binary
+reads and updates a bundle of the other binary.
+
+A pre-hardware Envelope cannot read a v2 manifest. Keep the backup of the
+bundle with the key material, and **do not go back to an earlier release
+after you split with a bundle**.
 
 ### bind
 
-`bind` writes the bundle. It is not keygen-for-hardware: it creates **no key
-material on a device**. `age-plugin-yubikey --generate` or `ykman piv keys
-import` owns that. Envelope never drives the PIV applet, manages PINs, or
-writes certificates.
+`envelope bind` writes the bundle. It is not keygen for hardware: it makes
+**no key material on a device**. `age-plugin-yubikey --generate` or `ykman
+piv keys import` makes the key. Envelope never drives the PIV applet,
+manages PINs or writes certificates.
 
-Three modes. Exactly one of `-out` with `-identity`, `-bundle` with
-`-add-recipient`, or `-bundle` with `-replace-identity`. A conflict or a
-missing pair is usage (exit 2). None of the flags is required on its own,
-because there are three shapes.
+`bind` has three modes. Give exactly one of these pairs: `-out` with
+`-identity`, `-bundle` with `-add-recipient`, or `-bundle` with
+`-replace-identity`. A conflict or a missing pair is a usage error (exit 2).
+No flag is required alone, because there are three shapes.
 
-**Create** costs **0** plugin interactions (encryption is to recipient
-strings only):
+**Create** costs **0** plugin interactions, because it encrypts to recipient
+strings only. It starts the plugin of each plugin recipient one time to wrap
+the pin. For `age-plugin-yubikey`, this wrap needs no card, no PIN and no
+touch:
 
 ```sh
 envelope bind -identity stub.txt -recipient age1yubikey1… -recipient age1… -out bundle.txt
 ```
 
-**Add a recipient** re-wraps the **same** seed and costs **1** plugin
-interaction (never mints a seed):
+**Add a recipient** wraps the **same** seed again, and it costs **1** plugin
+interaction. It never makes a new seed. The card must be plugged in, and the
+plugin can ask for the PIN:
 
 ```sh
 envelope bind -bundle bundle.txt -add-recipient age1…
 ```
 
-**Replace the identity line** copies the pin ciphertext verbatim, leaves
-recipients and `mac_key_id` untouched, and costs **0** plugin interactions:
+**Replace the identity line** copies the pin ciphertext with no change. The
+recipients and `mac_key_id` do not change, and this mode costs **0** plugin
+interactions:
 
 ```sh
 envelope bind -bundle bundle.txt -replace-identity stub.txt
 ```
 
-Create refuses to overwrite: `identity file already exists` (exit 1). The
-file is mode `0600`, valid UTF-8, and holds no 32-byte cleartext secret.
-Ctrl-C during `bind` leaves the bundle exactly as it was.
+Create does not overwrite a file: `identity file already exists` (exit 1).
+The bundle has mode `0600`, it is valid UTF-8, and it holds no cleartext
+secret of 32 bytes. Ctrl-C during `bind` leaves the bundle as it was.
 
-The Rust binary and a bundle that records a hardware recipient: the Rust
-binary encrypts to the hardware recipient with no card. It unwraps the pin
-through the plugin identity of the bundle. If the plugin asks for the PIN,
-the Rust binary asks on the terminal. `restore`, `verify`, `split` and
-`bind -add-recipient` unwrap the pin one time in a run.
-`bind -replace-identity` starts no plugin. See
-[Hardware identities and the Rust binary](#hardware-identities-and-the-rust-binary).
+If `-add-recipient` cannot unwrap the pin, `bind` stops with exit code 1 and
+does not change the bundle. The error starts with
+`identity bundle pin is corrupt: `, and the diagnosis of the plugin follows.
+With no terminal, the error is
+`this identity needs a PIN and there is no terminal to ask on`.
 
 #### The rotation trap
 
-`-add-recipient` re-wraps the same seed so every existing *manifest* keeps
-verifying, but age has no recipient rotation. Payloads already written remain
-decryptable only by the original set. Adding a recipient for the *payload*
-means a fresh `split`. See [issue #75](https://github.com/rootwarp/envelope/issues/75).
+`-add-recipient` wraps the same seed again, so each existing *manifest*
+continues to verify. But age has no recipient rotation. Only the original
+set of recipients can decrypt a payload that a split wrote before. To add a
+recipient for the *payload*, run `envelope split` again. See
+[issue #75](https://github.com/rootwarp/envelope/issues/75).
 
 #### Imported-key recovery
 
-The recoverable configuration is Envelope's recommendation, because a
-generated-on-card key dies with the device. Generate a P-256 key offline,
-`ykman piv keys import` it, generate a certificate, then
-`age-plugin-yubikey --identity --slot N`. Bare `--identity` **hides** imported
-keys: the gate is the certificate's Subject Organization attribute, not
-attestation. An imported key cannot satisfy attestation, so the plugin reads
-neither PIN nor touch policy and **always prompts for a PIN**. The recoverable
-configuration is the noisier one.
+Envelope recommends the recoverable configuration, because the key of the
+card is lost with the device if the card generated it. Do these steps:
 
-Record, for each key: model, firmware (5.7+ preferred), serial, retired slot,
-generated-on-card vs imported, PIN and touch policies — and that an imported
-key's policies are unreadable. Get the recipient string from `--list` /
+1. Generate a P-256 key offline.
+2. Import the key with `ykman piv keys import`, and make its certificate.
+3. Write the stub with `age-plugin-yubikey --identity --slot N`.
+4. Give the stub to `envelope bind -identity`.
+
+A bare `--identity` **hides** imported keys. The gate is the Subject
+Organization attribute of the certificate, not the attestation. An imported
+key cannot satisfy the attestation. Thus the plugin reads neither the PIN
+policy nor the touch policy, and it **always asks for a PIN**. The
+recoverable configuration is the noisier one.
+
+Record these data for each key: the model, the firmware (5.7 or later is
+better), the serial, the retired slot, generated on the card or imported,
+and the PIN and touch policies. For an imported key, record that its
+policies are unreadable. Get the recipient string from `--list` or
 `--list-all`.
 
 #### Replacement drill
 
-Import the backed-up P-256 key into a replacement YubiKey, regenerate the
-stub (`--identity --slot N`), then `envelope bind -replace-identity`. Every
-existing shard set restores unchanged, with no re-encryption. The recipient
-string is byte-identical (it is the public key); the stub is not, because it
-embeds the device serial.
+Do the drill when you replace a YubiKey:
+
+1. Import the backup of the P-256 key into the replacement YubiKey.
+2. Write a new stub with `age-plugin-yubikey --identity --slot N > new-stub.txt`.
+3. Put the new stub into the bundle, and verify and restore a shard set:
+
+```sh
+envelope bind -bundle bundle.txt -replace-identity new-stub.txt
+envelope verify -identity bundle.txt -in shards/
+envelope restore -identity bundle.txt -in shards/ -out restored.bin
+cmp secret.bin restored.bin && echo identical
+```
+
+Each existing shard set restores with no change, and nothing is encrypted
+again. The recipient string is byte-identical, because it is the public key.
+The stub is different, because it holds the serial of the device.
 
 ### split with a bundle
 
@@ -909,18 +948,45 @@ embeds the device serial.
 envelope split -identity bundle.txt -in secret.bin -out shards/ -k 3 -n 5
 ```
 
-- **Encryption does not need the card.** The payload and the manifest go to recorded recipient *strings*, which is pure software — no PC/SC at all. **The pin unwrap does**, and that is the only thing you are prompted for at `split`. With `PinPolicy::Once` + `TouchPolicy::Cached` that is one PIN and one touch for the whole split.
-- `-recipient` replaces the recorded set **for this split only** and never rewrites the bundle. Manifest verification still needs a bundle identity; the payload needs a member of the set you encrypted to. Those are two different questions.
-- A split to a single plugin recipient warns, before any plugin starts:
+- **Encryption does not need the card.** The payload and the manifest go to the recorded recipient *strings*. That is software only, with no PC/SC. **The pin unwrap needs the card**, and it is the only step of `split` that asks you for something. With `PinPolicy::Once` and `TouchPolicy::Cached`, the full split needs one PIN and one touch.
+- `-recipient` replaces the recorded set **for this split only**. It never writes the bundle. The verify of the manifest still needs a bundle identity, and the payload needs a member of the set that you encrypted to. These are two different questions.
+- A split to a single plugin recipient writes this warning before a plugin starts:
 
   ```
   only one recipient (age1…): if that key is lost, reset or replaced by a firmware recall, this payload is gone. `envelope bind -add-recipient` adds a recovery recipient, but only for future splits.
   ```
 
-- Recipient-side `Wrap` still starts plugin processes: a split to one plugin recipient spawns two (payload and manifest). For PIV both are card-free. Envelope does not budget those, because nothing under `internal/` may assume that of an arbitrary plugin.
+- Each wrap to a plugin recipient starts the plugin one time. Thus a split to one plugin recipient starts two plugin processes (payload and manifest). For PIV, the two wraps need no card. The budget line does not count the wraps, because a different plugin can need its device for a wrap.
+- `split` encrypts the payload before it unwraps the pin. If the set has no native X25519 identity and there is no terminal, the plugin of a plugin recipient starts first. Then `split` stops with `this identity needs a PIN and there is no terminal to ask on`, and `-out` stays empty.
 - `-recipient` takes only a bech32 age recipient. There is no passphrase path, ever.
 - A `-recipient` set of a hybrid recipient and an X25519 recipient is refused. See [Hybrid recipients](#hybrid-recipients).
-- The Rust binary encrypts to a plugin recipient such as `age1yubikey1…` in the same way, with the same warning. It unwraps the pin through the plugin identity of the bundle. If the plugin asks for the PIN, the Rust binary asks on the terminal.
+
+#### Split with no card
+
+A `split` with a bundle of plugin stubs only unwraps the pin through the
+plugin, so it needs the key and its PIN. To split with no key, put the paper
+identity into a copy of your bundle, and split with the copy.
+
+Your bundle must record the recipient of `paper.txt`, as the bundle of the
+[YubiKey example](#yubikey-example) does. If the recipient is not in your
+bundle, add it first with `-add-recipient` (see [bind](#bind)). That step
+needs the key and its PIN.
+
+> **Warning:** Use a copy of your bundle. Do not make a new bundle for this
+> split. A new bundle has a new seed, and your shard sets do not restore
+> with the new bundle.
+
+> **Warning:** Keep `paper-bundle.txt` as safe as `paper.txt`. The copy
+> holds the paper identity, and that identity decrypts each shard set with
+> no card.
+
+```sh
+cp bundle.txt paper-bundle.txt
+envelope bind -bundle paper-bundle.txt -replace-identity paper.txt
+envelope split -identity paper-bundle.txt -in secret.bin -out shards/
+envelope restore -identity bundle.txt -identity paper.txt -in shards/ -out restored.bin
+cmp secret.bin restored.bin && echo identical
+```
 
 #### Indirection (not the default)
 
@@ -946,21 +1012,25 @@ gate in front of an exportable key.
 | `identity bundle exceeds size limit` | The file is larger than 64 KiB | Use another copy of the bundle; a real bundle is small |
 | `identity file exceeds size limit` | The identity file is larger than 16 MiB | Refused before the file is read. 16 MiB is age's own identity parse limit, so a file age would parse in full is not refused |
 | `identity bundle requires at least one recipient` | The bundle would record no public recipient, so it could not split | Get the public recipient from the plugin's own listing (`age-plugin-yubikey --list-all` for YubiKey) and record it |
-| `identity bundle pin is corrupt` | The wrapped seed does not match this bundle's `mac_key_id` | Restore a known-good copy of the bundle; do not regenerate a seed |
+| `identity bundle pin is corrupt` | The wrapped seed does not agree with the `mac_key_id` of the bundle | Restore a known-good copy of the bundle. Do not make a new seed |
+| `identity bundle pin is corrupt: <diagnosis>` | `envelope bind -add-recipient` could not unwrap the pin through the plugin. The diagnosis of the plugin follows, for example a wrong PIN. The bundle does not change | Plug in the correct key, and type the correct PIN. See the plugin rows below |
 | `plugin identity has no local recipient string` | A plugin identity stub carries no public key | Record the recipient with `envelope bind`, or get it from the plugin's own listing (`age-plugin-yubikey --list-all` for YubiKey) |
 | `no identity bundle in this run; create one with envelope bind` | this shard set was made with a bundle; load it with `-identity bundle.txt` | Point `-identity` at the bundle `envelope bind` wrote |
 | `two bundles in one run record different MAC keys; pass one` | two bundles in one run record different MAC keys; pass one | Pass one bundle, or two copies of the same one |
-| `age plugin binary is not installed: age-plugin-<name> is not installed; install it with Homebrew, Nix, your distro package, or cargo install` | The plugin named by the identity is not on `PATH` | Install it with Homebrew, Nix, your distro package, or `cargo install`; confirm `age-plugin-<name>` is on `PATH` |
+| `age plugin binary is not installed: age-plugin-<name> is not installed; install it with Homebrew, Nix, your distro package, or cargo install` | The plugin that the identity names is not on `PATH` | Install the plugin with Homebrew, Nix, the package of your distribution, or `cargo install`. Make sure that `age-plugin-<name>` is in an absolute directory of `PATH` |
+| `failed to wrap key for recipient #<i>: <name> plugin: couldn't start plugin: …` | `envelope bind` or `envelope split` could not start the plugin of a plugin recipient, for example because the plugin is not on `PATH`. `split` leaves an empty `-out` | Install the plugin as in the row above. Then run the command again with a new or empty `-out` |
+| `this identity needs a PIN and there is no terminal to ask on` | The identity set has no native X25519 identity, and the run has no controlling terminal. The run stops before it starts a plugin for an unwrap, and it writes nothing | Run `envelope` in a terminal. Or give a file identity of a recipient of the set with `-identity` |
+| `gave up waiting for age-plugin-<name> after 3 attempts` | The plugin asked three times to insert the card, and the card did not come. `envelope` then tries the remaining identities | Insert the card when the terminal shows the prompt, or give another `-identity` |
 | `age plugin failed: age-plugin-<name> (<path>): <name> plugin: <text>` | The plugin refused the unwrap (no card, wrong card or slot, wrong PIN, blocked PIN, AEAD failure). `<path>` is the `-identity` file, and `<text>` is the first line of the error of the plugin, of 240 bytes or less | Plug in the right key, check the slot, retry with the correct PIN; a wrong PIN is fatal and is not retried |
 | `age plugin protocol error: age-plugin-<name>` | The plugin did not start, exited, or broke the age plugin protocol | Reinstall the plugin from Homebrew, Nix, the distro package, or `cargo install`; confirm `age-plugin-<name> --version` runs |
 | `<name> plugin: incorrect identity for recipient block` | The plugin found no stanza for this identity: the key of the identity is not a recipient of the file | Use the identity of a recipient of the split, or another `-identity` |
 | `algorithm error` from `age-plugin-yubikey --list` / `--generate` / `--identity` | A PIV slot (any slot the plugin enumerates) holds a key with an unsupported algorithm. Decryption of existing files still works; setup breaks. [age-plugin-yubikey#241](https://github.com/str4d/age-plugin-yubikey/issues/241) on v0.5.1 | Use a slot the plugin supports, or retire the offending slot key; do not treat this as an Envelope decrypt failure |
 | `Could not open YubiKey` / exclusive-access errors while `yubikey-agent` is running | `yubikey-agent` holds exclusive PC/SC access to the card. [age-plugin-yubikey#136](https://github.com/str4d/age-plugin-yubikey/issues/136) | Stop `yubikey-agent` (and any other exclusive PC/SC client) before Envelope |
-| Plugin sees Envelope's whole environment | `cmd.Env` is unset, so the child inherits every variable Envelope has, including anything a wrapper exported | Treat the plugin process as Envelope-equivalent; do not rely on hiding secrets from it by environment |
+| The plugin sees the full environment of Envelope | Envelope does not clear the environment of the plugin. The plugin gets each variable of Envelope, also a variable that a wrapper exported | Trust the plugin process as much as Envelope. Do not use the environment to hide a secret from the plugin |
 | `output directory is not empty: …` | `split -out` has files in it | Use a new or empty directory |
 | `k must be at least 1` / `n must be greater than k` / `n must not exceed 256` | Invalid `(k, n)` | Pick `1 ≤ k < n ≤ 256` |
 | `no manifest.age in the shard directory: …` | `manifest.age` wasn't copied into `-in` | Copy any surviving copy of the manifest in |
-| `a .partial file from a previous run is present: …` | An earlier restore was killed hard (e.g. power loss) | Delete the `.partial` — it may hold plaintext — then retry |
+| `a .partial file from a previous run is present: …` | An earlier restore stopped hard, for example at a power loss | Delete the `.partial` — it may hold plaintext — then retry |
 | `fatal error: out of memory` | The process ran out of memory. Exit 2 here is not a usage error | Restore exhausts memory before `.partial` exists and leaves nothing. Split leaves an empty `0700` `-out` directory |
 | `output written but directory could not be synced: …` | The restored file was renamed into place, then directory fsync failed | Keep the output; treat crash durability of the directory entry as uncertain |
 | `need at least K usable shards, have H` | Fewer than `k` shards survived the digest check | Find more shards; check that names/indices are right |
@@ -989,110 +1059,9 @@ identities, the error has one line for each identity that the run tried,
 in the order of the attempts, and the last line ends with the path of the
 file.
 
-Interactive identities need a terminal; with none, the run is refused before any plugin starts, with `this identity needs a PIN and there is no terminal to ask on`.
+An identity that can ask for a PIN needs a terminal. With no terminal, the run stops before a plugin starts for an unwrap, with `this identity needs a PIN and there is no terminal to ask on`.
 
 A failed restore never leaves a partial output file behind.
-
-## Hardware identities and the Rust binary
-
-The Rust binary encrypts to a plugin recipient `age1<name>1…`, for example
-the recipient of a YubiKey, and it decrypts with a plugin identity
-`AGE-PLUGIN-<NAME>-1…`. It asks for a PIN on the terminal, as in
-[The PIN prompt](#the-pin-prompt). It answers a confirmation of the plugin,
-for example the prompt to insert the key, with the rules of
-[Two keys, one shard set](#two-keys-one-shard-set). The texts on the
-terminal and on stderr are the texts of the Go binary.
-`make -C legacy build` writes the Go binary to
-`legacy/bin/envelope-legacy`.
-
-`bind`, `split`, `restore` and `verify` start the plugin `age-plugin-<name>`
-from `PATH`, with the rules of [Install the plugin](#install-the-plugin).
-`age-plugin-yubikey` wraps the file key with no card, no PIN and no touch.
-Each wrap starts the plugin one time:
-
-- `bind` starts it one time for the pin.
-- `split` starts it one time for the payload and one time for the manifest.
-
-The recipient strings are public, so the Rust binary needs no card for
-these steps. The texts are the texts of the Go binary. For example, if the
-plugin is not on `PATH`, `bind` and `split` fail with exit code 1 and this
-error, and `split` leaves an empty `-out`:
-
-```
-failed to wrap key for recipient #0: <name> plugin: couldn't start plugin: "<name>" plugin not found: exec: "age-plugin-<name>": executable file not found in $PATH
-```
-
-A `split` to one plugin recipient only prints the warning of the Go binary
-before any plugin starts. See [split with a bundle](#split-with-a-bundle).
-
-The Rust identity set reads a line `AGE-PLUGIN-<NAME>-1…` as a plugin
-identity, and keeps the full line as a secret. The load starts no process.
-The set tries the native identities first, and then the plugin identities
-in `-identity` order. Each attempt of a plugin identity starts the plugin
-one time, and gives it the identity line and the stanzas of the file. One
-unwrap is one interaction:
-
-- `restore` and `verify` with a plugin identity alone unwrap the manifest,
-  the pin of the bundle and the payload: three interactions.
-- `split` with a bundle unwraps the pin: one interaction.
-- `bind -add-recipient` unwraps the pin: one interaction.
-
-A plugin that is not installed, that fails or that finds no stanza does not
-stop the other identities. If no identity decrypts, the error has one line
-for each identity that the set tried, with the texts of
-[Troubleshooting](#troubleshooting). No output holds a part of the identity
-line other than the plugin name.
-
-A `split` with a bundle that has only plugin identities unwraps the pin
-through the plugin, so it needs the key and its PIN. To split with no key,
-put the paper identity into a copy of the bundle, and split with the copy:
-
-```sh
-envelope bind -identity stub.txt -recipient age1yubikey1… \
-  -recipient "$(envelope recipient -identity paper.txt)" -out bundle.txt
-cp bundle.txt paper-bundle.txt
-envelope bind -bundle paper-bundle.txt -replace-identity paper.txt
-envelope split -identity paper-bundle.txt -in secret.bin -out shards/
-envelope restore -identity bundle.txt -identity paper.txt -in shards/ -out secret.bin
-```
-
-> **Warning:** Keep `paper-bundle.txt` as safe as `paper.txt`. The copy
-> holds the paper identity, and that identity decrypts each shard set with
-> no card.
-
-A plugin identity needs the terminal `/dev/tty`, as in the Go binary. If
-the set has no native X25519 identity and there is no terminal, `restore`,
-`verify`, `split` and `bind -add-recipient` stop with exit code 1 before any
-plugin starts:
-
-```
-this identity needs a PIN and there is no terminal to ask on
-```
-
-`split` encrypts the payload before the pin, as in Go, so a plugin
-recipient starts its plugin before this error. A native identity with a
-scalar never needs the terminal, because the natives come first. The Rust
-binary never reads a value from stdin, because stdin can be the payload.
-
-With a terminal, the Rust binary writes each `msg` of the plugin, each
-insert prompt and the wait notice of [Prompts and touches](#prompts-and-touches)
-on it, and it reads each PIN from it. The wait notice is the only notice
-of a touch.
-`restore` and `verify` write `using <path>` and the budget line on stderr
-before any plugin starts, with the texts of the Go binary.
-
-The Rust binary has the hybrid keys of the Go binary. It reads an
-`AGE-SECRET-KEY-PQ-1…` identity line, also in a bundle, as a native identity
-with no X25519 scalar. It encrypts to an `age1pq1…` recipient, and it reads
-the sets of the Go binary that use hybrid keys. Each binary restores a
-hybrid set of the other. The rules of [Hybrid recipients](#hybrid-recipients)
-apply with the Go texts and exit codes.
-
-The Go binary makes `-out` before it refuses a mixed set on `split`, and
-leaves the empty directory. The Rust binary refuses the set before it makes
-`-out`. It gives the Go text of a `-out` with an entry, of a `-out` that is
-not a directory, and of a `-in` that does not open, because the Go binary
-finds these errors before its encrypt.
 
 ## Memory of the Rust binary
 

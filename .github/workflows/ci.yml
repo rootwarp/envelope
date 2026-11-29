@@ -130,7 +130,8 @@ jobs:
 
       # The Go client against the Rust fake age plugin: the Go binary binds,
       # splits and restores with it, and the Go tests of the plugin path run
-      # with it in place of the Go fake.
+      # with it in place of the Go fake. Then the plugin path runs across
+      # both binaries, with the Go fake and with the Rust fake.
       - name: Interop (Go client and the Rust fake plugin)
         run: |
           cargo build -p envelope --locked --features fakeplugin --bin age-plugin-envtest --target ${{ matrix.target }}

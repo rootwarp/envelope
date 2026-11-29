@@ -17,17 +17,22 @@
 //!   payload and the PIN of the fake are in no output, no log and no
 //!   shard), and the ports of the SIGINT tests of
 //!   `cmd/envelope/plugin_signal_test.go`.
+//! - The commands of the hardware sections of `docs/usage.md`, each on a
+//!   pty with the fake in place of the plugin of the document. The module
+//!   `docs` reads the `sh` blocks, as for the README.
 //!
 //! Run these tests with `cargo test -p envelope --features fakeplugin`.
 
 #[allow(dead_code, reason = "this file does not use each helper of the module")]
 mod common;
+mod docs;
 #[allow(dead_code, reason = "this file does not use each helper of the module")]
 mod fakeplugin;
 #[allow(dead_code, reason = "this file does not use each helper of the module")]
 mod new_session;
 mod pty;
 
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -916,5 +921,507 @@ fn test_signal_at_the_pin_prompt_of_the_payload_of_a_verify_gives_no_report() {
     assert!(run.stderr.ends_with(PAYLOAD_STOPPED_LINE), "{}", run.stderr);
     assert_eq!(run.stdout, "");
     assert_no_pin(&run.stderr, "the stderr");
+    assert_no_plugin_left(&plugins);
+}
+
+/// The start of the name of each plugin binary.
+const PLUGIN_PREFIX: &str = "age-plugin-";
+
+/// The plugin of the commands of `docs/usage.md` in this test.
+const DOC_FAKE: &str = "envtest";
+
+/// A shell for the `sh` lines of the hardware sections of `docs/usage.md`.
+/// It knows the few forms of line that the sections use, and a line of
+/// another form fails the test. Each `envelope` command runs with the Rust
+/// binary on a new pty, and the test types the PIN of the fake at each
+/// prompt. The fake `envtest` takes the place of the plugin of the
+/// document:
+///
+/// - The recipient `age1<plugin>1…` of the document is the fake recipient
+///   in the mode OK, and the recipient `age1…` is the recipient of a new
+///   native identity.
+/// - A command of the plugin of the document that writes a stub writes a
+///   stub of the fake in the mode PIN. Each other command of the plugin
+///   lists or prints a version, and does nothing here.
+struct DocShell<'a> {
+    plugins: &'a FakePlugins,
+    root: &'a Path,
+    /// The name of the plugin of the document.
+    plugin: &'a str,
+    /// The values of `NAME=…` lines.
+    vars: HashMap<String, String>,
+    /// The directory of `mkdir -p <dir> && cd <dir>`, which is `root` here.
+    demo: Option<String>,
+    /// Each `envelope` command and the number of its PIN prompts.
+    runs: Vec<(String, usize)>,
+    /// The number of new native identities for `age1…`.
+    spares: usize,
+}
+
+impl<'a> DocShell<'a> {
+    fn new(plugins: &'a FakePlugins, root: &'a Path, plugin: &'a str) -> DocShell<'a> {
+        DocShell {
+            plugins,
+            root,
+            plugin,
+            vars: HashMap::new(),
+            demo: None,
+            runs: Vec::new(),
+            spares: 0,
+        }
+    }
+
+    /// The path of a word of the document in the scratch directory.
+    fn path(&self, word: &str) -> PathBuf {
+        match &self.demo {
+            Some(demo) if word.starts_with(demo.as_str()) => {
+                self.root.join(word[demo.len()..].trim_start_matches('/'))
+            }
+            _ => self.root.join(word),
+        }
+    }
+
+    /// The value of a word of the document: a variable, a placeholder that
+    /// ends with `…`, or the word.
+    fn word(&mut self, word: &str) -> String {
+        let word = word
+            .strip_prefix('"')
+            .and_then(|w| w.strip_suffix('"'))
+            .unwrap_or(word);
+        if let Some(name) = word.strip_prefix('$') {
+            return self
+                .vars
+                .get(name)
+                .unwrap_or_else(|| panic!("the document uses ${name} before it sets it"))
+                .clone();
+        }
+        if word == format!("age1{}1…", self.plugin) {
+            return recipient(DOC_FAKE, Mode::Ok);
+        }
+        if word == "age1…" {
+            self.spares += 1;
+            let spare = format!(".spare-{}.txt", self.spares);
+            let out = run(
+                self.plugins,
+                Path::new(RUST),
+                self.root,
+                &["keygen", "-out", &spare],
+            );
+            assert_eq!(out.status.code(), Some(0), "keygen of {spare}");
+            let out = run(
+                self.plugins,
+                Path::new(RUST),
+                self.root,
+                &["recipient", "-identity", &spare],
+            );
+            assert_eq!(out.status.code(), Some(0), "recipient of {spare}");
+            return String::from_utf8(out.stdout)
+                .expect("UTF-8")
+                .trim()
+                .to_owned();
+        }
+        assert!(
+            !word.ends_with('…'),
+            "a placeholder that the test does not know: {word}"
+        );
+        word.to_owned()
+    }
+
+    /// Runs `envelope` with the words `args` on a new pty, and gives its
+    /// stdout. The run must succeed.
+    fn envelope(&mut self, args: &[&str]) -> String {
+        let args: Vec<String> = args.iter().map(|arg| self.word(arg)).collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let run = on_terminal(self.plugins, Path::new(RUST), self.root, &args, Answer::Pin);
+        // Before a message that holds the stderr.
+        assert_no_pin(&run.stderr, "the stderr");
+        assert_no_pin(&run.transcript, "the terminal");
+        assert_eq!(
+            run.code,
+            Some(0),
+            "envelope {}: {}",
+            args.join(" "),
+            run.stderr
+        );
+        self.runs
+            .push((format!("envelope {}", args[0]), run.prompts));
+        run.stdout
+    }
+
+    /// Runs one line of a `sh` block.
+    fn line(&mut self, line: &str) {
+        let line = line.split_once(" #").map_or(line, |(code, _)| code).trim();
+        if let Some((name, value)) = line.split_once('=')
+            && !name.is_empty()
+            && name.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+        {
+            let value = match value.strip_prefix("$(").and_then(|v| v.strip_suffix(')')) {
+                Some(command) => {
+                    let words: Vec<&str> = command.split_whitespace().collect();
+                    let ["envelope", args @ ..] = words.as_slice() else {
+                        panic!("a command substitution that the test does not know: {line}");
+                    };
+                    self.envelope(args).trim().to_owned()
+                }
+                None => self.word(value),
+            };
+            self.vars.insert(name.to_owned(), value);
+            return;
+        }
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.as_slice() {
+            ["mkdir", "-p", dir, "&&", "cd", again] if dir == again => {
+                self.demo = Some((*dir).to_owned());
+            }
+            ["dd", "if=/dev/urandom", of, bs, count] => {
+                let number = |word: &str, key: &str| -> usize {
+                    word.strip_prefix(key)
+                        .and_then(|n| n.parse().ok())
+                        .unwrap_or_else(|| panic!("dd: {word}"))
+                };
+                let len = number(bs, "bs=") * number(count, "count=");
+                let of = of.strip_prefix("of=").expect("dd: of=");
+                let bytes: Vec<u8> = payload().into_iter().cycle().take(len).collect();
+                fs::write(self.path(of), bytes).expect("write the input");
+            }
+            ["rm", files @ ..] => {
+                for file in files {
+                    fs::remove_file(self.path(file)).expect("rm");
+                }
+            }
+            ["cp", from, to] => {
+                fs::copy(self.path(from), self.path(to)).expect("cp");
+            }
+            ["cmp", a, b, "&&", "echo", "identical"] => {
+                let a = fs::read(self.path(a)).expect("cmp: read");
+                let b = fs::read(self.path(b)).expect("cmp: read");
+                assert!(a == b, "cmp: {line}");
+            }
+            ["envelope", args @ ..] => {
+                self.envelope(args);
+            }
+            [program, args @ ..] if program.strip_prefix(PLUGIN_PREFIX) == Some(self.plugin) => {
+                let command = PluginCommand::parse(line, args);
+                let options: Vec<&str> = command.options.iter().map(|(flag, _)| *flag).collect();
+                let known = |allowed: &[&str]| options.iter().all(|flag| allowed.contains(flag));
+                match (command.command, command.out) {
+                    ("--version" | "--list" | "--list-all", None) if options.is_empty() => {}
+                    ("--generate", Some(file)) if known(GENERATE_OPTIONS) => {
+                        write_line(self.root, file, &identity(DOC_FAKE, Mode::Pin));
+                    }
+                    ("--identity", Some(file)) if known(IDENTITY_OPTIONS) => {
+                        write_line(self.root, file, &second_stub());
+                    }
+                    _ => panic!("a plugin command that the test does not know: {line}"),
+                }
+            }
+            _ => panic!("docs/usage.md has a command that the test does not know: {line}"),
+        }
+    }
+}
+
+/// The flags of the plugin of the document, version 0.5, that select the
+/// command. Each command of the plugin has exactly one of them.
+const PLUGIN_COMMANDS: &[&str] = &[
+    "--generate",
+    "--identity",
+    "--list",
+    "--list-all",
+    "--version",
+];
+
+/// The options that `--generate` of the plugin of the document accepts.
+const GENERATE_OPTIONS: &[&str] = &[
+    "--name",
+    "--pin-policy",
+    "--serial",
+    "--slot",
+    "--touch-policy",
+];
+
+/// The options that `--identity` of the plugin of the document accepts.
+const IDENTITY_OPTIONS: &[&str] = &["--serial", "--slot"];
+
+/// Gives true if `value` is a valid value of the option `flag` of the
+/// plugin of the document, version 0.5. Gives `None` for a flag that is not
+/// an option of the plugin.
+fn plugin_option_value_ok(flag: &str, value: &str) -> Option<bool> {
+    let digits = !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    match flag {
+        "--pin-policy" => Some(matches!(value, "always" | "once" | "never")),
+        "--touch-policy" => Some(matches!(value, "always" | "cached" | "never")),
+        "--slot" => Some(digits && value.parse::<u8>().is_ok_and(|n| (1..=20).contains(&n))),
+        // The plugin reads the serial as a `u32`.
+        "--serial" => Some(digits && value.parse::<u32>().is_ok()),
+        "--name" => Some(!value.is_empty() && !value.starts_with('-')),
+        _ => None,
+    }
+}
+
+/// A command of the plugin of the document, as version 0.5 of the plugin
+/// reads its arguments.
+struct PluginCommand<'w> {
+    /// The flag of `PLUGIN_COMMANDS`.
+    command: &'w str,
+    /// Each option and its value, in the order of the line.
+    options: Vec<(&'w str, &'w str)>,
+    /// The file of `> file`, if the line has one.
+    out: Option<&'w str>,
+}
+
+impl<'w> PluginCommand<'w> {
+    /// Parses the arguments `args` of the plugin on the line `line`. An
+    /// unknown flag, an option with no value or with a value that the
+    /// plugin refuses, a repeated option, no command or two commands fail
+    /// the test.
+    fn parse(line: &str, args: &[&'w str]) -> PluginCommand<'w> {
+        let (args, out) = match args {
+            [rest @ .., ">", file] => (rest, Some(*file)),
+            _ => (args, None),
+        };
+        let mut command = None;
+        let mut options: Vec<(&'w str, &'w str)> = Vec::new();
+        let mut words = args.iter();
+        while let Some(&flag) = words.next() {
+            if PLUGIN_COMMANDS.contains(&flag) {
+                assert!(command.is_none(), "two plugin commands: {line}");
+                command = Some(flag);
+                continue;
+            }
+            let value = words
+                .next()
+                .copied()
+                .unwrap_or_else(|| panic!("the plugin option {flag} has no value: {line}"));
+            match plugin_option_value_ok(flag, value) {
+                Some(true) => {}
+                Some(false) => panic!("the plugin refuses {flag} {value}: {line}"),
+                None => panic!("a flag that the plugin does not have: {flag}: {line}"),
+            }
+            assert!(
+                options.iter().all(|(seen, _)| *seen != flag),
+                "the plugin option {flag} is repeated: {line}"
+            );
+            options.push((flag, value));
+        }
+        let command = command.unwrap_or_else(|| panic!("no plugin command: {line}"));
+        PluginCommand {
+            command,
+            options,
+            out,
+        }
+    }
+}
+
+/// A second stub of the fake in the mode PIN, as the stub of a replacement
+/// key: other data after the mode byte.
+fn second_stub() -> String {
+    envelope_age::plugin::encode_identity(DOC_FAKE, &[Mode::Pin as u8, 2])
+        .expect("a valid plugin name")
+        .expose()
+        .to_string()
+}
+
+/// A scratch directory for one `sh` block of the hardware sections, with
+/// the files of a user of the document: `stub.txt`, `new-stub.txt`,
+/// `paper.txt`, `secret.bin` and `bundle.txt`, and also a shard set in
+/// `shards/` if the block uses it and does not write it. The bundle records
+/// the plugin recipient and the paper recipient. With `with_bundle` false
+/// the directory has no `bundle.txt`, and the block must start with the
+/// create of `bundle.txt`. The caller chooses this by the place of the
+/// block in the document, not by its text. Thus each other block that
+/// creates the bundle again stops with `identity file already exists`.
+fn block_dir(plugins: &FakePlugins, block: &[String], with_bundle: bool) -> ScratchDir {
+    let dir = ScratchDir::new("envelope-plugin-pin-docs");
+    let root = dir.root();
+    let text = block.join("\n");
+    write_line(root, "stub.txt", &identity(DOC_FAKE, Mode::Pin));
+    write_line(root, "new-stub.txt", &second_stub());
+    fs::write(root.join("secret.bin"), payload()).expect("write the input");
+    let out = run(
+        plugins,
+        Path::new(RUST),
+        root,
+        &["keygen", "-out", "paper.txt"],
+    );
+    assert_eq!(out.status.code(), Some(0), "keygen");
+    let out = run(
+        plugins,
+        Path::new(RUST),
+        root,
+        &["recipient", "-identity", "paper.txt"],
+    );
+    let paper = String::from_utf8(out.stdout)
+        .expect("UTF-8")
+        .trim()
+        .to_owned();
+    let creates_bundle = block.first().is_some_and(|line| {
+        line.starts_with("envelope bind -identity") && line.contains("-out bundle.txt")
+    });
+    if !with_bundle {
+        assert!(
+            creates_bundle,
+            "a block with no bundle must create it: {text}"
+        );
+    } else {
+        let plugin = recipient(DOC_FAKE, Mode::Ok);
+        let bind = [
+            "bind",
+            "-identity",
+            "stub.txt",
+            "-recipient",
+            &plugin,
+            "-recipient",
+            &paper,
+            "-out",
+            "bundle.txt",
+        ];
+        let out = run(plugins, Path::new(RUST), root, &bind);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "bind: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    if text.contains("shards/") && !text.contains("-out shards/") {
+        let split = [
+            "split",
+            "-identity",
+            "bundle.txt",
+            "-in",
+            "secret.bin",
+            "-out",
+            "shards/",
+        ];
+        let run = on_terminal(plugins, Path::new(RUST), root, &split, Answer::Pin);
+        // Before a message that holds the stderr.
+        assert_no_pin(&run.stderr, "the stderr");
+        assert_no_pin(&run.transcript, "the terminal");
+        assert_eq!(run.code, Some(0), "split: {}", run.stderr);
+    }
+    dir
+}
+
+/// The `envelope-mac-key-id` line of the bundle `text`.
+fn mac_key_id(text: &[u8]) -> String {
+    String::from_utf8_lossy(text)
+        .lines()
+        .find(|line| line.starts_with("# envelope-mac-key-id:"))
+        .expect("a mac-key-id line")
+        .to_owned()
+}
+
+/// The commands of `runs` as text, with the number of PIN prompts.
+fn run_list(runs: &[(String, usize)]) -> Vec<(&str, usize)> {
+    runs.iter()
+        .map(|(command, prompts)| (command.as_str(), *prompts))
+        .collect()
+}
+
+// The acceptance of the docs: each command that the hardware sections of
+// docs/usage.md quote parses and succeeds with the Rust binary and the fake
+// plugin, on a pty that gives the PIN. The example of a hardware key runs
+// as one session in one directory, in the order of the document. Each
+// other block runs in its own directory. The number of PIN prompts of each
+// command is the number of plugin interactions that the document gives:
+// three for a restore or a verify with the bundle alone, one for a split
+// and for -add-recipient, and none for the paper identity.
+#[test]
+fn test_usage_hardware_commands_run_with_the_fake() {
+    let plugins = install_fake_plugin();
+    let usage = docs::read("docs/usage.md");
+    // The section of the example is the last section of level 2 before the
+    // first command of the plugin. Thus the test names neither the plugin
+    // nor the key.
+    let first = usage
+        .lines()
+        .find(|line| line.starts_with(PLUGIN_PREFIX))
+        .expect("docs/usage.md has a command of the plugin");
+    let plugin = first[PLUGIN_PREFIX.len()..]
+        .split_whitespace()
+        .next()
+        .expect("the plugin name");
+    let heading = usage
+        .lines()
+        .take_while(|line| *line != first)
+        .filter(|line| line.starts_with("## "))
+        .last()
+        .expect("the section of the example");
+
+    let dir = ScratchDir::new("envelope-plugin-pin-docs");
+    let mut shell = DocShell::new(&plugins, dir.root(), plugin);
+    for line in docs::sh_blocks(&usage, heading).concat() {
+        shell.line(&line);
+    }
+    assert_eq!(
+        run_list(&shell.runs),
+        [
+            ("envelope keygen", 0),
+            ("envelope recipient", 0),
+            ("envelope bind", 0),
+            ("envelope recipient", 0),
+            ("envelope split", 1),
+            ("envelope restore", 3),
+            ("envelope restore", 0),
+        ],
+        "the commands of {heading:?}"
+    );
+
+    let mut blocks = docs::sh_blocks(&usage, "## Hardware identities");
+    blocks.extend(docs::sh_blocks(&usage, "## Prompts and touches"));
+    let mut runs = Vec::new();
+    let last = blocks.len().saturating_sub(1);
+    for (index, block) in blocks.iter().enumerate() {
+        // Only the first block, the create of the bundle, starts with no
+        // bundle.
+        let dir = block_dir(&plugins, block, index != 0);
+        let bundle = dir.root().join("bundle.txt");
+        let before = fs::read(&bundle).ok();
+        let mut shell = DocShell::new(&plugins, dir.root(), plugin);
+        for line in block {
+            shell.line(line);
+        }
+        if index == last {
+            // Split with no card: the block works on a copy, so the bundle
+            // of the user does not change, and the copy keeps the seed.
+            let after = fs::read(&bundle).expect("the bundle after the block");
+            assert!(
+                before.as_deref() == Some(after.as_slice()),
+                "the block with no card changed bundle.txt"
+            );
+            let copy = fs::read(dir.root().join("paper-bundle.txt")).expect("the copy");
+            assert_eq!(
+                mac_key_id(&copy),
+                mac_key_id(&after),
+                "the copy has another mac-key-id"
+            );
+        }
+        runs.push(shell.runs);
+    }
+    let runs: Vec<Vec<(&str, usize)>> = runs.iter().map(|block| run_list(block)).collect();
+    assert_eq!(
+        runs,
+        [
+            // bind: create, add a recipient, replace the identity line.
+            vec![("envelope bind", 0)],
+            vec![("envelope bind", 1)],
+            vec![("envelope bind", 0)],
+            // The replacement drill.
+            vec![
+                ("envelope bind", 0),
+                ("envelope verify", 3),
+                ("envelope restore", 3),
+            ],
+            // split with a bundle.
+            vec![("envelope split", 1)],
+            // Split with no card, with a copy of the existing bundle.
+            vec![
+                ("envelope bind", 0),
+                ("envelope split", 0),
+                ("envelope restore", 0),
+            ],
+        ],
+        "the commands of the hardware sections"
+    );
     assert_no_plugin_left(&plugins);
 }

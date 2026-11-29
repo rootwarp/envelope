@@ -10,6 +10,7 @@
 mod closed_stream;
 #[allow(dead_code, reason = "this file does not use each helper of the module")]
 mod common;
+mod docs;
 #[allow(dead_code, reason = "this file does not use each helper of the module")]
 mod new_session;
 
@@ -1522,20 +1523,10 @@ fn test_split_phase_demo() {
 /// The commands of the `sh` block of the section "Round trip" of the README,
 /// one line for each command.
 fn readme_round_trip() -> Vec<String> {
-    let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"))
-        .expect("read README.md");
-    let (_, section) = readme
-        .split_once("\n## Round trip\n")
-        .expect("the README has the section Round trip");
-    let (_, block) = section
-        .split_once("```sh\n")
-        .expect("the section has a sh block");
-    let (block, _) = block.split_once("```").expect("the sh block ends");
-    block
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(str::to_owned)
-        .collect()
+    let readme = docs::read("README.md");
+    let mut blocks = docs::sh_blocks(&readme, "## Round trip");
+    assert_eq!(blocks.len(), 1, "the section Round trip has one sh block");
+    blocks.remove(0)
 }
 
 // The round trip of the README with the Rust binary: a file of 1 MiB at

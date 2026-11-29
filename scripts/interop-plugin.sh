@@ -33,6 +33,11 @@
 #      more. Then the Go binary restores the set with the bundle of the stub
 #      and a native identity that is not a recipient, so the Go fake unwraps
 #      the pin and the file key.
+#   5. The plugin path across both binaries, with the Go fake and with the
+#      Rust fake: scripts/interop-plugin-cross.sh. Each binary binds and
+#      splits with a stub that asks for the PIN, the other binary restores
+#      and verifies on a pseudo-terminal, and each binary adds a recipient
+#      to a bundle of the other binary.
 # The script prints recipients and counts, never an identity line.
 
 # The plugin recipient and the plugin identity of the committed fixture: the
@@ -184,4 +189,8 @@ unwraps=$(grep -c -x 'identity-v1 add-identity' "$go_protocol_log" || true)
 [ "$unwraps" -ge 2 ] ||
 	fail "the Go fake logged $unwraps identity-v1 add-identity lines, want 2 or more: the pin and the payload"
 printf 'plugin: go restore of the Rust-made set through the Go fake: %s unwraps\n' "$unwraps"
+
+# 5. The plugin path across both binaries, with each fake.
+# shellcheck source=scripts/interop-plugin-cross.sh
+. "$stage_plugin_cross"
 printf 'interop: plugin stage passed\n'

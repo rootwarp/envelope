@@ -55,8 +55,13 @@ deny:
 # build their own release binaries. The stage plugin: the Go client runs
 # against the Rust fake age plugin, a debug build of the feature
 # fakeplugin. The Go binary binds, splits and restores with it, and the Go
-# tests of the plugin path run with it in place of the Go fake. make
-# measure measures the memory of split.
+# tests of the plugin path run with it in place of the Go fake. Then the
+# plugin path runs across both binaries, with the Go fake and with the Rust
+# fake: each binary binds and splits, and the other binary restores and
+# verifies, with the PIN on a pseudo-terminal. Each binary also adds a
+# recipient to a bundle of the other binary. The stage builds the release
+# Rust binary with the default features. make measure measures the memory
+# of split.
 interop:
 	cargo build -p envelope --locked
 	scripts/interop.sh identity target/debug/envelope

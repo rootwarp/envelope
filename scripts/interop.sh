@@ -153,6 +153,20 @@
 #   4. The Rust client runs against the Go fake: the Rust binary (a release
 #      build of cargo) binds and splits with the Go fake on its PATH, and
 #      the Go binary restores that set through the Go fake.
+#   5. The plugin path across both binaries (scripts/interop-plugin-cross.sh),
+#      one time with the Go fake and one time with the Rust fake. The
+#      bundles hold one stub that asks for the PIN, and python3 types the
+#      PIN on a pseudo-terminal:
+#      - the Go binary binds and splits, and the Rust binary restores and
+#        verifies;
+#      - the Rust binary binds and splits, and the Go binary restores and
+#        verifies;
+#      - the Rust binary adds a recipient to the Go bundle with
+#        -add-recipient, and the Go binary restores with it, and the
+#        reverse;
+#      - each binary refuses a stub that the fake does not accept.
+#      The protocol log of the fake gives the number of plugin starts of
+#      each run, and the PIN is in no output of a run.
 #
 # ENVELOPE_INTEROP_DIR is the build directory. A relative value resolves
 # from the directory of the caller. The default is legacy/bin/ of the
@@ -292,6 +306,7 @@ stage_multidir=$repo/scripts/interop-multidir.sh
 stage_matrix=$repo/scripts/interop-matrix.sh
 stage_differential=$repo/scripts/interop-differential.sh
 stage_plugin=$repo/scripts/interop-plugin.sh
+stage_plugin_cross=$repo/scripts/interop-plugin-cross.sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/envelope-interop.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 chmod 700 "$work"
