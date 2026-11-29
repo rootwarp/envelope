@@ -48,10 +48,13 @@ that asks for no input in a wrap, for example `age-plugin-yubikey`, which
 needs no card for a wrap. The Rust binary answers `fail` to a plugin that
 asks for input in a wrap, and the Go binary asks on the terminal
 ([known-differences.md](known-differences.md)). The Rust binary decrypts
-with a plugin identity: each attempt starts the plugin one time. It answers
-`fail` to a plugin that asks for a PIN or a touch, so a hardware key with a
-PIN needs the Go binary for a restore. A native identity of the same run,
-for example a paper identity, still restores the set.
+with a plugin identity: each attempt starts the plugin one time. A plugin
+identity needs the terminal `/dev/tty`, and with no terminal the run stops
+before any plugin starts, as in the Go binary. The Rust binary shows the
+messages of the plugin and the wait notice on the terminal. It answers
+`fail` to a plugin that asks for a PIN, so a hardware key with a PIN needs
+the Go binary for a restore. A native identity of the same run, for example
+a paper identity, still restores the set.
 
 The Go module in `legacy/` is frozen. It gets security fixes and dependency
 updates only. Its module path is `github.com/rootwarp/envelope`, as before.

@@ -63,6 +63,11 @@ impl OsError {
         &self.path
     }
 
+    /// The new path of a rename, or `None` for a call on one path.
+    pub fn new_path(&self) -> Option<&Path> {
+        self.new_path.as_deref()
+    }
+
     /// The errno of the error, if it is an OS error.
     pub fn raw_os_error(&self) -> Option<i32> {
         self.source.raw_os_error()
@@ -173,6 +178,7 @@ mod tests {
         );
         assert_eq!(error.op(), "open");
         assert_eq!(error.path(), Path::new("dir/id.txt"));
+        assert_eq!(error.new_path(), None);
         assert_eq!(error.raw_os_error(), Some(2));
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         let source = std::error::Error::source(&error)
@@ -185,6 +191,8 @@ mod tests {
     fn test_link_error_text() {
         let error = OsError::link("rename", "a", "b", os(2));
         assert_eq!(error.to_string(), "rename a b: no such file or directory");
+        assert_eq!(error.path(), Path::new("a"));
+        assert_eq!(error.new_path(), Some(Path::new("b")));
     }
 
     #[test]

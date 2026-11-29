@@ -82,7 +82,18 @@ fn load_lines(dir: &TempDir, bodies: &[String]) -> Set {
         .enumerate()
         .map(|(i, body)| dir.write(&format!("id-{i}.txt"), format!("{body}\n").as_bytes()))
         .collect();
-    Set::load(&paths, no_cancel()).expect("load")
+    Set::load(&paths, no_cancel())
+        .expect("load")
+        .with_terminal(test_terminal())
+}
+
+/// A terminal source that gives a new recording terminal, so that each
+/// plugin attempt can start its plugin.
+fn test_terminal() -> TerminalSource {
+    crate::terminal::tests::counting_source(Some(Arc::new(
+        crate::terminal::tests::Recording::default(),
+    )))
+    .0
 }
 
 /// The X25519 identity of a fixture line, with no source.

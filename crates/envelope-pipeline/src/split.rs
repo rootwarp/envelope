@@ -27,8 +27,10 @@
 //!    `k · stripe` from the header length and the size of the input file.
 //! 6. Encrypt the input into the buffer. Check the token. Pad with zeros.
 //! 7. v2 only: unwrap the pin and get the MAC key and its id. This is after
-//!    the payload encryption and before the first shard write. A failure
-//!    removes nothing, because the split made no file yet.
+//!    the payload encryption and before the first shard write. A set of
+//!    plugin identities only with no terminal stops here, before the
+//!    plugin starts for the pin. A failure removes nothing, because the
+//!    split made no file yet.
 //! 8. Write each data shard from a view of the buffer, and each parity
 //!    shard from one reused row buffer, in index order. Each write is
 //!    `O_EXCL` with mode 0644, and each shard is hashed. The token is
@@ -214,7 +216,12 @@ pub(crate) fn split(
         at_ciphertext(&buffer);
     }
     // Step 7: after the payload encryption, before the first shard write.
-    let mac_key = match manifest_key(keys.v1_mac_key, &keys.set) {
+    // A v2 split with a plugin identity only needs the terminal for the pin.
+    let checked = match keys.v1_mac_key {
+        Some(_) => Ok(()),
+        None => crate::identity::refuse_without_terminal(&keys.set, session),
+    };
+    let mac_key = match checked.and_then(|()| manifest_key(keys.v1_mac_key, &keys.set)) {
         Ok(key) => key,
         Err(error) => {
             // The split made no file yet, so the abort removes nothing.
@@ -289,8 +296,9 @@ fn split_keys(
     let cancel = Arc::clone(session.cancel().flag());
     // The pin of a v2 split unwraps through the plugin transport of the
     // session.
-    let set =
-        Set::from_files(std::slice::from_ref(&file), cancel)?.with_transport(session.transport());
+    let set = Set::from_files(std::slice::from_ref(&file), cancel)?
+        .with_transport(session.transport())
+        .with_terminal(session.terminal());
     let v1 = set.bare_file_identity() && options.recipients.is_empty();
     let (recipients, v1_mac_key) = if v1 {
         let [identity] = set.identities() else {

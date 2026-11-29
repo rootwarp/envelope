@@ -97,6 +97,10 @@ pub enum Error {
         /// The plugin name.
         name: String,
     },
+    /// A plugin identity needs a terminal, and the run has none: the open
+    /// of `/dev/tty` failed. Go `ErrNoTerminal`. The set gives it for the
+    /// attempt, and starts no plugin.
+    NoTerminal,
     /// A recipient string is not a recipient that this build can use. This
     /// is the sentinel Go `ErrBadRecipient`. The text starts with `not an age
     /// recipient`.
@@ -235,6 +239,7 @@ impl Error {
             Error::PluginNoMatch { name } => {
                 format!("{name} plugin: incorrect identity for recipient block").into_bytes()
             }
+            Error::NoTerminal => b"this identity needs a terminal to prompt on".to_vec(),
             Error::BadRecipient(error) => error.render(),
             Error::IncompatibleRecipients => INCOMPATIBLE_RECIPIENTS.as_bytes().to_vec(),
             Error::BundleVersion => b"identity bundle version is not supported".to_vec(),
@@ -293,6 +298,132 @@ impl Error {
     /// `matches` accepts.
     pub fn any_crypt(&self, matches: &dyn Fn(&envelope_crypt::Error) -> bool) -> bool {
         self.any(&|error| matches!(error, Error::Crypt(inner) if matches(inner)))
+    }
+}
+
+impl Error {
+    /// Gives a new error with the same variant, the same members and the same
+    /// text, at each depth. Go `pinMACKey` gives its kept error value to each
+    /// later call, and this error has no `Clone`.
+    ///
+    /// An [`io::Error`] keeps its kind and its text. An OS error keeps its
+    /// errno. An inner error of the types that the workspace finds again,
+    /// [`envelope_crypt::Canceled`], [`envelope_age::PayloadError`] and
+    /// [`OsError`], stays an error of that type. Each other inner error
+    /// becomes its text.
+    pub(crate) fn replay(&self) -> Error {
+        match self {
+            Error::IdentityExists => Error::IdentityExists,
+            Error::NotSingleIdentity => Error::NotSingleIdentity,
+            Error::NotX25519 => Error::NotX25519,
+            Error::InvalidIdentity => Error::InvalidIdentity,
+            Error::IdentityTooLarge => Error::IdentityTooLarge,
+            Error::File(error) => Error::File(replay_txn(error)),
+            Error::Random(error) => Error::Random(*error),
+            Error::LineTooLong => Error::LineTooLong,
+            Error::NoScalar => Error::NoScalar,
+            Error::MacSourceUnsupported => Error::MacSourceUnsupported,
+            Error::NoPin => Error::NoPin,
+            Error::AmbiguousPin => Error::AmbiguousPin,
+            Error::NoNativeRecipient => Error::NoNativeRecipient,
+            Error::NoLocalRecipient => Error::NoLocalRecipient,
+            Error::NoPluginSupport => Error::NoPluginSupport,
+            Error::PluginNotInstalled { name } => Error::PluginNotInstalled { name: name.clone() },
+            Error::PluginProtocol { name } => Error::PluginProtocol { name: name.clone() },
+            Error::PluginFailed { name, source, line } => Error::PluginFailed {
+                name: name.clone(),
+                source: source.clone(),
+                line: line.clone(),
+            },
+            Error::PluginNoMatch { name } => Error::PluginNoMatch { name: name.clone() },
+            Error::NoTerminal => Error::NoTerminal,
+            Error::BadRecipient(error) => Error::BadRecipient(error.clone()),
+            Error::IncompatibleRecipients => Error::IncompatibleRecipients,
+            Error::BundleVersion => Error::BundleVersion,
+            Error::BundleField => Error::BundleField,
+            Error::BundleTooLarge => Error::BundleTooLarge,
+            Error::BundleNoRecipient { listing } => Error::BundleNoRecipient { listing: *listing },
+            Error::PinCorrupt(cause) => {
+                Error::PinCorrupt(cause.as_ref().map(|cause| Box::new(cause.replay())))
+            }
+            Error::Crypt(error) => Error::Crypt(replay_crypt(error)),
+            Error::Io(error) => Error::Io(replay_io(error)),
+            Error::Joined(errors) => Error::Joined(errors.iter().map(Error::replay).collect()),
+        }
+    }
+}
+
+/// Gives a new error of `envelope-crypt` with the same variant and text. See
+/// [`Error::replay`].
+fn replay_crypt(error: &envelope_crypt::Error) -> envelope_crypt::Error {
+    use envelope_crypt::Error as Crypt;
+    match error {
+        Crypt::Encrypt(error) => Crypt::Encrypt(error.clone()),
+        Crypt::Close(error) => Crypt::Close(replay_io(error)),
+        Crypt::WrongIdentity => Crypt::WrongIdentity,
+        Crypt::MalformedAge => Crypt::MalformedAge,
+        Crypt::BlobTooLarge => Crypt::BlobTooLarge,
+        Crypt::Canceled => Crypt::Canceled,
+        Crypt::Io(error) => Crypt::Io(replay_io(error)),
+    }
+}
+
+/// Gives a new error of a transaction with the same variant and text. See
+/// [`Error::replay`].
+fn replay_txn(error: &envelope_filetxn::Error) -> envelope_filetxn::Error {
+    use envelope_filetxn::{Error as Txn, RemoveFailure};
+    match error {
+        Txn::Os(error) => Txn::Os(replay_os(error)),
+        Txn::NotOwned => Txn::NotOwned,
+        Txn::Canceled => Txn::Canceled,
+        Txn::Remove(failures) => Txn::Remove(
+            failures
+                .iter()
+                .map(|failure| RemoveFailure {
+                    path: failure.path.clone(),
+                    error: replay_txn(&failure.error),
+                })
+                .collect(),
+        ),
+    }
+}
+
+/// Gives a new OS error with the same call, paths and cause. See
+/// [`Error::replay`].
+fn replay_os(error: &OsError) -> OsError {
+    let cause = std::error::Error::source(error)
+        .and_then(|cause| cause.downcast_ref::<io::Error>())
+        .map_or_else(|| io::Error::from(error.kind()), replay_io);
+    match error.new_path() {
+        Some(new) => OsError::link(error.op(), error.path(), new, cause),
+        None => OsError::new(error.op(), error.path(), cause),
+    }
+}
+
+/// Gives a new [`io::Error`] with the same kind and text. See
+/// [`Error::replay`].
+fn replay_io(error: &io::Error) -> io::Error {
+    if let Some(errno) = error.raw_os_error() {
+        return io::Error::from_raw_os_error(errno);
+    }
+    let kind = error.kind();
+    let Some(inner) = error.get_ref() else {
+        // A kind alone, or a constant message of the standard library.
+        let bare = io::Error::from(kind);
+        return if bare.to_string() == error.to_string() {
+            bare
+        } else {
+            io::Error::new(kind, error.to_string())
+        };
+    };
+    if let Some(canceled) = inner.downcast_ref::<envelope_crypt::Canceled>() {
+        io::Error::new(kind, *canceled)
+    } else if let Some(payload) = inner.downcast_ref::<envelope_age::PayloadError>() {
+        io::Error::new(kind, *payload)
+    } else if let Some(os) = inner.downcast_ref::<OsError>() {
+        io::Error::new(kind, replay_os(os))
+    } else {
+        io::Error::new(kind, inner.to_string())
     }
 }
 
@@ -384,6 +515,10 @@ mod tests {
             ),
             (Error::NotX25519, "identity is not an X25519 identity"),
             (
+                Error::NoTerminal,
+                "this identity needs a terminal to prompt on",
+            ),
+            (
                 Error::BadRecipient(BadRecipient::Malformed(b"identity.txt".to_vec())),
                 r#"not an age recipient: "identity.txt""#,
             ),
@@ -454,6 +589,133 @@ mod tests {
         let error = Error::Io(io::Error::other("disk"));
         assert_eq!(error.to_string(), "disk");
         assert!(std::error::Error::source(&error).is_some());
+    }
+
+    // Go pinMACKey gives its kept error value to each later call. The
+    // replay of each variant has the same Debug text, the same Go text and
+    // the same members at each depth. An inner error of the types that the
+    // workspace finds again keeps its type.
+    #[test]
+    fn test_replay_gives_the_same_error_at_each_depth() {
+        use envelope_age::PayloadError;
+        use envelope_crypt::{Canceled, Error as Crypt};
+        use envelope_filetxn::{Error as Txn, RemoveFailure};
+        let os = |errno| io::Error::from_raw_os_error(errno);
+        let path_error = || OsError::new("open", PathBuf::from("a\u{0}b"), os(2));
+        let ios = || {
+            vec![
+                os(13),
+                io::Error::from(io::ErrorKind::NotFound),
+                io::Error::other("disk"),
+                Canceled.into_io(),
+                io::Error::new(io::ErrorKind::InvalidData, PayloadError::Chunk),
+                io::Error::other(path_error()),
+                io::Error::other(Box::<dyn std::error::Error + Send + Sync>::from("boxed")),
+            ]
+        };
+        let mut errors = vec![
+            Error::IdentityExists,
+            Error::NotSingleIdentity,
+            Error::NotX25519,
+            Error::InvalidIdentity,
+            Error::IdentityTooLarge,
+            Error::File(Txn::Os(path_error())),
+            Error::File(Txn::Os(OsError::link("rename", "a", "b", os(18)))),
+            Error::File(Txn::NotOwned),
+            Error::File(Txn::Canceled),
+            Error::File(Txn::Remove(vec![RemoveFailure {
+                path: PathBuf::from("x.partial"),
+                error: Txn::Os(OsError::new("remove", "x.partial", os(1))),
+            }])),
+            Error::Random(KeyError::Random(getrandom::Error::UNSUPPORTED)),
+            Error::LineTooLong,
+            Error::NoScalar,
+            Error::MacSourceUnsupported,
+            Error::NoPin,
+            Error::AmbiguousPin,
+            Error::NoNativeRecipient,
+            Error::NoLocalRecipient,
+            Error::NoPluginSupport,
+            Error::PluginNotInstalled {
+                name: "envtest".to_owned(),
+            },
+            Error::PluginProtocol {
+                name: "envtest".to_owned(),
+            },
+            Error::PluginFailed {
+                name: "envtest".to_owned(),
+                source: Some(PathBuf::from("stub.txt")),
+                line: "envtest plugin: no card".to_owned(),
+            },
+            Error::PluginFailed {
+                name: "envtest".to_owned(),
+                source: None,
+                line: "envtest plugin: no card".to_owned(),
+            },
+            Error::PluginNoMatch {
+                name: "envtest".to_owned(),
+            },
+            Error::NoTerminal,
+            Error::BadRecipient(BadRecipient::Malformed(b"x".to_vec())),
+            Error::BadRecipient(BadRecipient::IdentityLine),
+            Error::IncompatibleRecipients,
+            Error::BundleVersion,
+            Error::BundleField,
+            Error::BundleTooLarge,
+            Error::BundleNoRecipient { listing: true },
+            Error::BundleNoRecipient { listing: false },
+            Error::PinCorrupt(None),
+            Error::PinCorrupt(Some(Box::new(Error::Crypt(Crypt::MalformedAge)))),
+            Error::Crypt(Crypt::Encrypt(envelope_age::EncryptError::NoRecipients)),
+            Error::Crypt(Crypt::WrongIdentity),
+            Error::Crypt(Crypt::MalformedAge),
+            Error::Crypt(Crypt::BlobTooLarge),
+            Error::Crypt(Crypt::Canceled),
+            Error::Joined(vec![
+                Error::Crypt(Crypt::WrongIdentity),
+                Error::Joined(vec![Error::NoTerminal]),
+            ]),
+            Error::Joined(Vec::new()),
+        ];
+        errors.extend(ios().into_iter().map(Error::Io));
+        errors.extend(ios().into_iter().map(|e| Error::Crypt(Crypt::Io(e))));
+        errors.extend(ios().into_iter().map(|e| Error::Crypt(Crypt::Close(e))));
+        for error in &errors {
+            let replay = error.replay();
+            assert_eq!(replay.render(), error.render(), "{error:?}");
+            assert_eq!(format!("{replay:?}"), format!("{error:?}"));
+            assert_eq!(
+                std::error::Error::source(&replay).map(ToString::to_string),
+                std::error::Error::source(error).map(ToString::to_string),
+                "{error:?}"
+            );
+            for crypt in [Crypt::WrongIdentity, Crypt::Canceled, Crypt::MalformedAge] {
+                let same = |e: &Crypt| std::mem::discriminant(e) == std::mem::discriminant(&crypt);
+                assert_eq!(replay.any_crypt(&same), error.any_crypt(&same), "{error:?}");
+            }
+        }
+        // The inner error keeps its type, so a later check finds it.
+        let replay_of = |error: io::Error| match Error::Io(error).replay() {
+            Error::Io(error) => error,
+            other => panic!("not an I/O error: {other:?}"),
+        };
+        assert!(Canceled::is(&replay_of(Canceled.into_io())));
+        let payload = io::Error::new(io::ErrorKind::InvalidData, PayloadError::Chunk);
+        assert_eq!(
+            PayloadError::of(&replay_of(payload)),
+            Some(PayloadError::Chunk)
+        );
+        let inner = replay_of(io::Error::other(path_error()));
+        assert!(inner.get_ref().is_some_and(|e| e.is::<OsError>()));
+        assert_eq!(replay_of(os(2)).raw_os_error(), Some(2));
+        // A constant message of the standard library keeps its kind and its
+        // text. Only the standard library can make such an error, so the
+        // Debug text is that of a message.
+        let constant = io::Read::read_exact(&mut &b""[..], &mut [0]).expect_err("an early end");
+        let text = constant.to_string();
+        let replay = replay_of(constant);
+        assert_eq!(replay.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(replay.to_string(), text);
     }
 
     #[test]

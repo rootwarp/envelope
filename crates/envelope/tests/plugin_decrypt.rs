@@ -13,13 +13,13 @@
 //! committed Go fixture `fixtures/v2-plugin-and-native` restores through
 //! the fake as `envfixture`.
 //!
-//! The diagnoses of both binaries are the same for each mode of the fake.
-//! The Go binary stops with no terminal before a plugin starts, so the Go
-//! runs of these tests get a pseudo-terminal from script(1). The Rust binary
-//! has no terminal check yet. Before a plugin starts, the Go binary prints
-//! `using <path>` and the budget line on stderr. The Rust binary does not
-//! print them yet, so the comparison removes these two lines from the Go
-//! stderr (known-differences.md).
+//! A set of plugin identities only needs a terminal. Each binary stops
+//! with no terminal before a plugin starts. Thus the runs of these tests
+//! that need a terminal get a pseudo-terminal from script(1), and the runs
+//! with no terminal run in a new session (module `new_session`). Before a
+//! plugin starts, each binary prints `using <path>` and the budget line on
+//! stderr. The diagnoses and these lines of both binaries are the same,
+//! byte for byte, for each mode of the fake.
 //!
 //! Run these tests with `cargo test -p envelope --features fakeplugin`.
 
@@ -27,6 +27,7 @@
 mod common;
 #[allow(dead_code, reason = "this file does not use each helper of the module")]
 mod fakeplugin;
+mod new_session;
 
 use std::ffi::OsStr;
 use std::fs;
@@ -85,27 +86,41 @@ fn run(plugins: &FakePlugins, binary: &Path, dir: &Path, args: &[&str]) -> Outpu
         .expect("run the binary")
 }
 
-/// The exit code and the stderr of a run under script(1).
+/// The exit code, the stdout and the stderr of a run under script(1).
 struct TerminalRun {
     code: i32,
+    stdout: String,
     stderr: String,
 }
 
 /// Runs `binary` with `args` in `dir` under script(1), which gives the run a
-/// pseudo-terminal, with the fake plugins on `PATH`. The stderr of the
-/// binary goes to a file, so it does not mix with the output of the
-/// terminal. stdin stays open until the end, so script(1) sees no early end
-/// of the input.
-#[expect(
-    clippy::disallowed_types,
-    reason = "a test runs the Go binary under script(1)"
-)]
+/// pseudo-terminal, with the fake plugins on `PATH`. The stdout and the
+/// stderr of the binary go to files, so they do not mix with the output of
+/// the terminal. stdin stays open until the end, so script(1) sees no early
+/// end of the input.
 fn run_on_a_terminal(
     plugins: &FakePlugins,
     binary: &Path,
     dir: &Path,
     args: &[&str],
 ) -> TerminalRun {
+    run_on_a_terminal_with_path(plugins, binary, dir, args, plugins.dir().as_os_str())
+}
+
+/// Runs `binary` as [`run_on_a_terminal`] does, with `path` as its full
+/// `PATH` in place of the plugin directory.
+#[expect(
+    clippy::disallowed_types,
+    reason = "a test runs the Go binary under script(1)"
+)]
+fn run_on_a_terminal_with_path(
+    plugins: &FakePlugins,
+    binary: &Path,
+    dir: &Path,
+    args: &[&str],
+    path: &OsStr,
+) -> TerminalRun {
+    let out = dir.join("terminal.out");
     let err = dir.join("terminal.err");
     let code = dir.join("terminal.code");
     let mut line = quote(binary.as_os_str().to_str().expect("a UTF-8 path"));
@@ -114,7 +129,8 @@ fn run_on_a_terminal(
         line.push_str(&quote(arg));
     }
     let body = format!(
-        "{line} 2>{}\necho $? >{}\n",
+        "{line} >{} 2>{}\necho $? >{}\n",
+        quote(out.to_str().expect("UTF-8")),
         quote(err.to_str().expect("UTF-8")),
         quote(code.to_str().expect("UTF-8"))
     );
@@ -135,6 +151,7 @@ fn run_on_a_terminal(
     }
     plugins
         .apply(&mut command)
+        .env("PATH", path)
         .env("SHELL", "/bin/sh")
         .env("TERM", "dumb")
         .current_dir(dir)
@@ -156,12 +173,49 @@ fn run_on_a_terminal(
         std::thread::sleep(Duration::from_millis(20));
     }
     drop(stdin);
-    let code = fs::read_to_string(&code).expect("the exit code of the binary");
-    let stderr = fs::read_to_string(&err).expect("the stderr of the binary");
+    let read = |path: &Path| {
+        let text = fs::read_to_string(path).expect("a result of the binary");
+        let _ = fs::remove_file(path);
+        text
+    };
+    let code = read(&code);
     TerminalRun {
         code: code.trim().parse().expect("an exit code"),
-        stderr,
+        stdout: read(&out),
+        stderr: read(&err),
     }
+}
+
+/// Runs the Rust binary with `args` in `dir` under script(1).
+fn rust_on_a_terminal(plugins: &FakePlugins, dir: &Path, args: &[&str]) -> TerminalRun {
+    run_on_a_terminal(plugins, Path::new(RUST), dir, args)
+}
+
+/// Asserts that `run` has the exit code 0, no stdout and the stderr
+/// `stderr`.
+#[track_caller]
+fn assert_terminal_run(run: &TerminalRun, stderr: &str, what: &str) {
+    assert_eq!(run.code, 0, "{what}: {}", run.stderr);
+    assert_eq!(run.stdout, "", "{what}");
+    assert_eq!(run.stderr, stderr, "{what}");
+}
+
+/// The stderr lines of a restore or a verify with the plugin `name` of
+/// `plugins` alone, one directory, one manifest copy and a pin: `using
+/// <path>` and the budget line.
+fn plugin_notices(plugins: &FakePlugins, name: &str) -> String {
+    format!(
+        "using {}\nthis run needs 3 plugin interactions, each of which may prompt\n",
+        plugins.path(name).display()
+    )
+}
+
+/// The Go text of `ErrNoPinTerminal`.
+const NO_PIN_TERMINAL: &str = "this identity needs a PIN and there is no terminal to ask on\n";
+
+#[test]
+fn new_session_helper() {
+    new_session::helper();
 }
 
 /// The path of script(1).
@@ -260,9 +314,9 @@ impl Demo {
         );
         assert_eq!(out.status.code(), Some(0), "bind: {}", stderr(&out));
         fs::write(root.join("secret.bin"), payload()).expect("write the input");
-        let out = run(
+        // The pin unwraps through the plugin, so the split needs a terminal.
+        let out = rust_on_a_terminal(
             plugins,
-            rust,
             root,
             &[
                 "split",
@@ -274,7 +328,7 @@ impl Demo {
                 "shards",
             ],
         );
-        assert_eq!(out.status.code(), Some(0), "split: {}", stderr(&out));
+        assert_eq!(out.code, 0, "split: {}", out.stderr);
         Demo { dir, stub }
     }
 
@@ -337,7 +391,8 @@ fn assert_no_plugin_left(plugins: &FakePlugins) {
 // stub. split unwraps the pin through the plugin, and restore and verify
 // open the set through the plugin. Each unwrap starts the plugin one time,
 // in identity-v1, through the process transport of the binary: the
-// manifest, the pin and the payload. No stream holds the identity line.
+// manifest, the pin and the payload. restore and verify print `using
+// <path>` and the budget line first. No stream holds the identity line.
 #[test]
 fn test_restore_and_verify_through_the_plugin() {
     let plugins = install_fake_plugin();
@@ -345,9 +400,8 @@ fn test_restore_and_verify_through_the_plugin() {
     let root = demo.root();
     assert_eq!(unwraps(&plugins), 1, "split unwraps the pin one time");
 
-    let out = run(
+    let out = rust_on_a_terminal(
         &plugins,
-        Path::new(RUST),
         root,
         &[
             "restore",
@@ -359,34 +413,40 @@ fn test_restore_and_verify_through_the_plugin() {
             "restored.bin",
         ],
     );
-    assert_eq!(out.status.code(), Some(0), "restore: {}", stderr(&out));
-    assert_eq!(stderr(&out), "restored 3000 bytes to restored.bin\n");
-    assert!(out.stdout.is_empty());
+    let notices = plugin_notices(&plugins, "envtest");
+    assert_terminal_run(
+        &out,
+        &format!("{notices}restored 3000 bytes to restored.bin\n"),
+        "restore",
+    );
     assert!(
         fs::read(root.join("restored.bin")).expect("read") == payload(),
         "the restored file differs"
     );
     assert_eq!(unwraps(&plugins), 4, "restore unwraps three times");
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert_no_identity_text(&[&stdout, &stderr(&out)], std::slice::from_ref(&demo.stub));
+    assert_no_identity_text(
+        &[&out.stdout, &out.stderr],
+        std::slice::from_ref(&demo.stub),
+    );
 
-    let out = run(
+    let out = rust_on_a_terminal(
         &plugins,
-        Path::new(RUST),
         root,
         &["verify", "-identity", "bundle.txt", "-in", "shards"],
     );
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "verify: {}{stdout}",
-        stderr(&out)
+    assert_eq!(out.code, 0, "verify: {}{}", out.stderr, out.stdout);
+    assert_eq!(out.stderr, notices);
+    assert!(
+        out.stdout.contains("payload ok: 3000 bytes"),
+        "{}",
+        out.stdout
     );
-    assert!(stdout.contains("payload ok: 3000 bytes"), "{stdout}");
-    assert!(stdout.ends_with("healthy\n"), "{stdout}");
+    assert!(out.stdout.ends_with("healthy\n"), "{}", out.stdout);
     assert_eq!(unwraps(&plugins), 7, "verify unwraps three times");
-    assert_no_identity_text(&[&stdout, &stderr(&out)], std::slice::from_ref(&demo.stub));
+    assert_no_identity_text(
+        &[&out.stdout, &out.stderr],
+        std::slice::from_ref(&demo.stub),
+    );
 
     let log = plugins.protocol_log();
     assert!(
@@ -406,7 +466,8 @@ fn test_restore_and_verify_through_the_plugin() {
     );
 
     // bind -add-recipient unwraps the pin through the plugin one time, and
-    // wraps the seed to the recorded plugin recipient one time.
+    // wraps the seed to the recorded plugin recipient one time. bind prints
+    // no plugin line.
     let out = run(
         &plugins,
         Path::new(RUST),
@@ -422,9 +483,8 @@ fn test_restore_and_verify_through_the_plugin() {
     );
     let new = String::from_utf8(out.stdout).expect("UTF-8");
     let wraps_before = plugins.protocol_log().len() - unwraps(&plugins);
-    let out = run(
+    let out = rust_on_a_terminal(
         &plugins,
-        Path::new(RUST),
         root,
         &[
             "bind",
@@ -434,7 +494,7 @@ fn test_restore_and_verify_through_the_plugin() {
             new.trim_end(),
         ],
     );
-    assert_eq!(out.status.code(), Some(0), "bind: {}", stderr(&out));
+    assert_terminal_run(&out, "", "bind");
     assert_eq!(unwraps(&plugins), 8, "bind unwraps the pin one time");
     let wraps = plugins.protocol_log().len() - unwraps(&plugins);
     assert_eq!(wraps - wraps_before, 1, "bind wraps the pin one time");
@@ -449,11 +509,10 @@ fn test_restore_and_verify_through_the_plugin() {
     assert_no_plugin_left(&plugins);
 }
 
-// The committed Go fixture restores and verifies through the Rust fake as
-// envfixture, with the bundle alone.
-#[test]
-fn test_go_fixture_restores_through_the_rust_fake() {
-    let plugins = install_fake_plugin();
+/// A copy of `fixtures/v2-plugin-and-native` in a new scratch directory:
+/// the bundle, the manifest and the shards. Gives the copy and the path of
+/// the fixture.
+fn copy_fixture() -> (ScratchDir, PathBuf) {
     let dir = ScratchDir::new("envelope-plugin-fixture");
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/v2-plugin-and-native");
     for name in [
@@ -467,43 +526,70 @@ fn test_go_fixture_restores_through_the_rust_fake() {
     ] {
         fs::copy(fixture.join(name), dir.root().join(name)).expect("copy the fixture");
     }
-    let out = run(
-        &plugins,
-        Path::new(RUST),
-        dir.root(),
-        &[
+    (dir, fixture)
+}
+
+// The exit of the milestone: the committed Go fixture restores through the
+// Rust fake as envfixture, with the bundle alone, on a terminal. The
+// restored file is the payload of the fixture, byte for byte, and the
+// stderr of the Rust binary is the stderr of the Go binary, byte for byte.
+// verify reports a healthy set.
+#[test]
+fn test_go_fixture_restores_through_the_rust_fake() {
+    let plugins = install_fake_plugin();
+    let (dir, fixture) = copy_fixture();
+    let args = [
+        "restore",
+        "-identity",
+        "bundle.txt",
+        "-in",
+        ".",
+        "-out",
+        "out.bin",
+    ];
+    let digest = fs::read_to_string(fixture.join("payload.sha256")).expect("the digest");
+    let want = digest.split_whitespace().next().expect("a digest");
+    let notices = plugin_notices(&plugins, "envfixture");
+    let mut stderrs = Vec::new();
+    for binary in [Path::new(RUST), go_binary()] {
+        let _ = fs::remove_file(dir.root().join("out.bin"));
+        let out = run_on_a_terminal(&plugins, binary, dir.root(), &args);
+        assert_terminal_run(
+            &out,
+            &format!("{notices}restored 3000 bytes to out.bin\n"),
             "restore",
-            "-identity",
-            "bundle.txt",
-            "-in",
-            ".",
-            "-out",
-            "out.bin",
-        ],
-    );
-    assert_eq!(out.status.code(), Some(0), "restore: {}", stderr(&out));
-    assert_eq!(stderr(&out), "restored 3000 bytes to out.bin\n");
-    let want = fs::read_to_string(fixture.join("payload.sha256")).expect("the digest");
-    let got = sha256_hex(&fs::read(dir.root().join("out.bin")).expect("read"));
-    assert_eq!(got, want.split_whitespace().next().expect("a digest"));
-    assert_eq!(unwraps(&plugins), 3);
+        );
+        let got = sha256_hex(&fs::read(dir.root().join("out.bin")).expect("read"));
+        assert_eq!(got, want, "{binary:?}");
+        stderrs.push(out.stderr);
+    }
+    assert_eq!(stderrs[0], stderrs[1], "the stderr of the two binaries");
+    // Each binary unwraps the manifest, the pin and the payload. The fake
+    // logs its argv[0]: the Rust binary gives the absolute path, and the Go
+    // binary gives the name of the binary.
+    assert_eq!(unwraps(&plugins), 6);
     let invocations = plugins.invocations();
     assert!(
-        invocations
+        invocations[..3]
             .iter()
             .all(|path| Path::new(path) == plugins.path("envfixture")),
         "{invocations:?}"
     );
+    assert!(
+        invocations[3..]
+            .iter()
+            .all(|path| path == "age-plugin-envfixture"),
+        "{invocations:?}"
+    );
 
-    let out = run(
+    let out = rust_on_a_terminal(
         &plugins,
-        Path::new(RUST),
         dir.root(),
         &["verify", "-identity", "bundle.txt", "-in", "."],
     );
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert_eq!(out.status.code(), Some(0), "verify: {}", stderr(&out));
-    assert!(stdout.ends_with("healthy\n"), "{stdout}");
+    assert_eq!(out.code, 0, "verify: {}", out.stderr);
+    assert_eq!(out.stderr, notices);
+    assert!(out.stdout.ends_with("healthy\n"), "{}", out.stdout);
     assert_no_plugin_left(&plugins);
 }
 
@@ -516,23 +602,16 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// The stderr of the Go binary with the lines that the Rust binary does not
-/// print yet: `using <path>` and the budget line.
-fn without_plugin_notices(text: &str) -> String {
-    text.split_inclusive('\n')
-        .filter(|line| !line.starts_with("using ") && !line.starts_with("this run needs "))
-        .collect()
-}
-
 // The acceptance criterion: each diagnosis text of the Rust binary is the
-// text of the Go binary, byte for byte, for each mode of the fake that
-// needs no user: a plugin that finds no stanza, a plugin that fails, a
-// plugin error with a debug footer, a plugin that does not speak the
-// protocol, a plugin that is not installed, and two identities in one
-// bundle. The exit code is the same, and no stream holds an identity line.
-// A file key of 17 bytes is the one known difference: the Go text is the
-// age text of the header MAC check, and the Rust text is the malformed age
-// file (known-differences.md).
+// text of the Go binary, byte for byte, with the `using <path>` line and
+// the budget line before it, for each mode of the fake that needs no user:
+// a plugin that finds no stanza, a plugin that fails, a plugin error with a
+// debug footer, a plugin that does not speak the protocol, a plugin that is
+// not installed, and two identities in one bundle. The exit code is the
+// same, and no stream holds an identity line. A file key of 17 bytes is the
+// one known difference: the Go text is the age text of the header MAC
+// check, and the Rust text is the malformed age file (known-differences.md).
+// All other lines of that case are the same.
 #[test]
 fn test_each_diagnosis_is_the_go_text() {
     let plugins = install_fake_plugin();
@@ -568,24 +647,374 @@ fn test_each_diagnosis_is_the_go_text() {
         let _ = fs::remove_file(root.join("out.bin"));
         let go = run_on_a_terminal(&plugins, go_binary(), root, &args);
         let _ = fs::remove_file(root.join("out.bin"));
-        let rust = run(&plugins, Path::new(RUST), root, &args);
+        let rust = rust_on_a_terminal(&plugins, root, &args);
         let _ = fs::remove_file(root.join("out.bin"));
-        let rust_stderr = stderr(&rust);
-        assert_eq!(rust.status.code(), Some(go.code), "{bundle}: {rust_stderr}");
+        assert_eq!(rust.code, go.code, "{bundle}: {}", rust.stderr);
         if bundle == "long-key.txt" {
             // The header MAC check fails for a key that is not 16 bytes.
             let manifest = "shards/manifest.age";
-            assert_eq!(rust_stderr, format!("malformed age file: {manifest}\n"));
+            let go_line = format!("bad header MAC: {manifest}\n");
+            let rust_line = format!("malformed age file: {manifest}\n");
+            assert!(go.stderr.ends_with(&go_line), "{bundle}: {}", go.stderr);
+            assert!(
+                rust.stderr.ends_with(&rust_line),
+                "{bundle}: {}",
+                rust.stderr
+            );
             assert_eq!(
-                without_plugin_notices(&go.stderr),
-                format!("bad header MAC: {manifest}\n")
+                rust.stderr.strip_suffix(&rust_line),
+                go.stderr.strip_suffix(&go_line),
+                "{bundle}"
             );
         } else {
-            assert_eq!(rust_stderr, without_plugin_notices(&go.stderr), "{bundle}");
+            assert_eq!(rust.stderr, go.stderr, "{bundle}");
         }
-        assert!(!rust_stderr.contains("using "), "{bundle}");
-        assert_no_identity_text(&[&rust_stderr, &go.stderr], &lines);
+        assert_eq!(rust.stdout, go.stdout, "{bundle}");
+        // The first plugin of the set names the binary of the line, if the
+        // plugin is installed.
+        let using = rust.stderr.contains("using ");
+        assert_eq!(using, modes[0].0 != "nosuch", "{bundle}: {}", rust.stderr);
+        assert!(rust.stderr.contains("plugin interactions"), "{bundle}");
+        assert_no_identity_text(&[&rust.stderr, &go.stderr], &lines);
         assert!(!root.join("out.bin.partial").exists(), "{bundle}");
     }
+    assert_no_plugin_left(&plugins);
+}
+
+// The acceptance criterion: with no terminal, a set of plugin identities
+// only stops with exit code 1 and the Go text, before any plugin starts.
+// Each run is in a new session, so it has no controlling terminal, also in
+// a terminal of the user. The fake plugins of each run are a new install,
+// so their PID log tells each start. restore, verify and bind
+// -add-recipient start no plugin. split encrypts the payload to the
+// recorded plugin recipient first, as in Go, and then stops before the
+// pin: no plugin starts in identity-v1, and -out stays empty. The Go binary
+// gives the same streams.
+#[test]
+fn test_no_terminal_stops_before_any_plugin() {
+    let made = install_fake_plugin();
+    let demo = Demo::new(&made);
+    let root = demo.root();
+    let out = run(
+        &made,
+        Path::new(RUST),
+        root,
+        &["keygen", "-out", "other.txt"],
+    );
+    assert_eq!(out.status.code(), Some(0), "keygen: {}", stderr(&out));
+    let out = run(
+        &made,
+        Path::new(RUST),
+        root,
+        &["recipient", "-identity", "other.txt"],
+    );
+    let other = String::from_utf8(out.stdout).expect("UTF-8");
+    let bundle = fs::read(root.join("bundle.txt")).expect("read the bundle");
+    let cases: [(&str, Vec<&str>); 4] = [
+        (
+            "restore",
+            vec![
+                "restore",
+                "-identity",
+                "bundle.txt",
+                "-in",
+                "shards",
+                "-out",
+                "out.bin",
+            ],
+        ),
+        (
+            "verify",
+            vec!["verify", "-identity", "bundle.txt", "-in", "shards"],
+        ),
+        (
+            "bind",
+            vec![
+                "bind",
+                "-bundle",
+                "bundle.txt",
+                "-add-recipient",
+                other.trim_end(),
+            ],
+        ),
+        (
+            "split",
+            vec![
+                "split",
+                "-identity",
+                "bundle.txt",
+                "-in",
+                "secret.bin",
+                "-out",
+                "new",
+            ],
+        ),
+    ];
+    for (what, args) in cases {
+        let mut stderrs = Vec::new();
+        for binary in [Path::new(RUST), go_binary()] {
+            let _ = fs::remove_dir(root.join("new"));
+            let plugins = install_fake_plugin();
+            let (code, out) = new_session::run_in_new_session(binary, &args, root, &plugins.env());
+            assert_eq!(code, Some(1), "{what} {binary:?}: {out:?}");
+            assert_eq!(stderr(&out), NO_PIN_TERMINAL, "{what} {binary:?}");
+            assert!(out.stdout.is_empty(), "{what} {binary:?}");
+            assert_eq!(unwraps(&plugins), 0, "{what} {binary:?}: an unwrap");
+            if what == "split" {
+                let entries = fs::read_dir(root.join("new"))
+                    .expect("-out is made")
+                    .count();
+                assert_eq!(entries, 0, "{what} {binary:?}: split wrote a file");
+                assert!(!plugins.pids().is_empty(), "{what}: no wrap");
+            } else {
+                assert!(plugins.pids().is_empty(), "{what} {binary:?}: a start");
+            }
+            assert_no_plugin_left(&plugins);
+            stderrs.push(out.stderr);
+        }
+        assert_eq!(stderrs[0], stderrs[1], "{what}: the two binaries");
+        assert!(!root.join("out.bin").exists(), "{what}");
+        assert!(!root.join("out.bin.partial").exists(), "{what}");
+        assert_eq!(
+            fs::read(root.join("bundle.txt")).expect("read"),
+            bundle,
+            "{what}"
+        );
+    }
+}
+
+// TestResolvedPluginPathOnStderr: a plugin identity alone on a v1 set. The
+// run fails with exit code 1 before any plugin starts, because a v1
+// manifest needs an X25519 scalar. stderr names the absolute path of the
+// plugin one time, in `using <path>`, as the Go binary does.
+#[test]
+fn test_resolved_plugin_path_on_stderr() {
+    let plugins = install_fake_plugin();
+    let dir = ScratchDir::new("envelope-plugin-path");
+    let root = dir.root();
+    let rust = Path::new(RUST);
+    let out = run(&plugins, rust, root, &["keygen", "-out", "paper.txt"]);
+    assert_eq!(out.status.code(), Some(0), "keygen: {}", stderr(&out));
+    fs::write(root.join("secret.bin"), payload()).expect("write the input");
+    let out = run(
+        &plugins,
+        rust,
+        root,
+        &[
+            "split",
+            "-identity",
+            "paper.txt",
+            "-in",
+            "secret.bin",
+            "-out",
+            "shards",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(0), "split: {}", stderr(&out));
+    fs::write(
+        root.join("plugin.txt"),
+        format!("{}\n", identity("envtest", Mode::Ok)),
+    )
+    .expect("write the stub");
+    let args = [
+        "restore",
+        "-identity",
+        "plugin.txt",
+        "-in",
+        "shards",
+        "-out",
+        "out.bin",
+    ];
+    let want = plugins.path("envtest");
+    assert!(want.is_absolute(), "{want:?}");
+    let mut stderrs = Vec::new();
+    for binary in [rust, go_binary()] {
+        let out = run_on_a_terminal(&plugins, binary, root, &args);
+        assert_eq!(out.code, 1, "{binary:?}: {}", out.stderr);
+        let path = want.to_string_lossy();
+        assert_eq!(out.stderr.matches(&*path).count(), 1, "{}", out.stderr);
+        assert!(
+            out.stderr.starts_with(&format!("using {path}\n")),
+            "{}",
+            out.stderr
+        );
+        assert!(!root.join("out.bin").exists());
+        assert!(!root.join("out.bin.partial").exists());
+        stderrs.push(out.stderr);
+    }
+    assert_eq!(stderrs[0], stderrs[1], "the stderr of the two binaries");
+    assert!(plugins.invocations().is_empty(), "a lookup is not a start");
+}
+
+// Go exec.LookPath cleans the path of a hit with filepath.Join. Thus an
+// entry of PATH with `//`, `.`, a `..` after a directory that does not
+// exist, and a slash at the end gives the clean path in `using <path>`. The
+// two binaries give the same stderr, byte for byte.
+#[test]
+fn test_using_line_has_the_clean_path_of_a_non_canonical_entry() {
+    let plugins = install_fake_plugin();
+    let dir = ScratchDir::new("envelope-plugin-clean-path");
+    let root = dir.root();
+    let rust = Path::new(RUST);
+    let out = run(&plugins, rust, root, &["keygen", "-out", "paper.txt"]);
+    assert_eq!(out.status.code(), Some(0), "keygen: {}", stderr(&out));
+    fs::write(root.join("secret.bin"), payload()).expect("write the input");
+    let split = [
+        "split",
+        "-identity",
+        "paper.txt",
+        "-in",
+        "secret.bin",
+        "-out",
+        "shards",
+    ];
+    let out = run(&plugins, rust, root, &split);
+    assert_eq!(out.status.code(), Some(0), "split: {}", stderr(&out));
+    fs::write(
+        root.join("plugin.txt"),
+        format!("{}\n", identity("envtest", Mode::Ok)),
+    )
+    .expect("write the stub");
+    let mut entry = plugins.dir().as_os_str().to_owned();
+    entry.push("//./missing/../");
+    let args = [
+        "restore",
+        "-identity",
+        "plugin.txt",
+        "-in",
+        "shards",
+        "-out",
+        "out.bin",
+    ];
+    let want = format!("using {}\n", plugins.path("envtest").display());
+    let mut stderrs = Vec::new();
+    for binary in [rust, go_binary()] {
+        let out = run_on_a_terminal_with_path(&plugins, binary, root, &args, &entry);
+        assert_eq!(out.code, 1, "{binary:?}: {}", out.stderr);
+        assert!(out.stderr.starts_with(&want), "{binary:?}: {}", out.stderr);
+        stderrs.push(out.stderr);
+    }
+    assert_eq!(stderrs[0], stderrs[1], "the stderr of the two binaries");
+}
+
+/// Writes the manifest at `path` again: the same plaintext in a new age file
+/// to the plugin recipient of the stub. The fields and the MAC do not
+/// change, so the two blobs are two copies of one manifest. The plugin gets
+/// the environment of this process, so it writes no log. Go `resealV2`.
+fn reseal(plugins: &FakePlugins, path: &Path) {
+    use std::io::{Read as _, Write as _};
+    use std::sync::Arc;
+
+    use envelope::plugin_process::ProcessTransport;
+    use envelope_age::plugin::{NoUi, PluginIdentity, PluginRecipient, Transport};
+
+    let transport: Arc<dyn Transport> = Arc::new(ProcessTransport::with_search_path(
+        plugins.dir().as_os_str(),
+    ));
+    let blob = fs::read(path).expect("read the manifest");
+    let stub = PluginIdentity::new(
+        &identity("envtest", Mode::Ok),
+        Arc::clone(&transport),
+        Arc::new(NoUi),
+    )
+    .expect("the stub");
+    let mut plain = Vec::new();
+    envelope_age::decrypt(&blob[..], &stub)
+        .expect("decrypt the manifest")
+        .read_to_end(&mut plain)
+        .expect("read the manifest");
+    let plugin =
+        PluginRecipient::new(&recipient("envtest", Mode::Ok), transport).expect("the recipient");
+    let header = envelope_age::seal_header(&[&plugin]).expect("seal the header");
+    let mut writer = header.into_writer(Vec::new()).expect("the writer");
+    writer.write_all(&plain).expect("encrypt");
+    let out = writer.finish().expect("finish");
+    assert_ne!(out, blob, "the reseal gave the same blob");
+    fs::write(path, out).expect("write the manifest");
+}
+
+// Go pinMACKey keeps a failed unwrap of the pin for the run
+// (key/set.go:466-474). The bundle gets the pin of another bundle, so the
+// stub finds no stanza in the pin, but each manifest copy still opens with
+// the stub. Two directories hold two different copies of the manifest, and
+// each copy needs the MAC key of the pin. Each binary starts the plugin
+// three times in identity-v1: one time for each copy and one time for the
+// pin. The exit code and the stderr of the two binaries are the same.
+#[test]
+fn test_a_pin_that_fails_is_unwrapped_one_time_as_in_go() {
+    let plugins = install_fake_plugin();
+    let demo = Demo::new(&plugins);
+    let root = demo.root();
+    let rust = Path::new(RUST);
+    let out = run(&plugins, rust, root, &["keygen", "-out", "foreign.txt"]);
+    assert_eq!(out.status.code(), Some(0), "keygen: {}", stderr(&out));
+    let out = run(
+        &plugins,
+        rust,
+        root,
+        &["recipient", "-identity", "foreign.txt"],
+    );
+    let foreign = String::from_utf8(out.stdout).expect("UTF-8");
+    let bind = [
+        "bind",
+        "-identity",
+        "foreign.txt",
+        "-recipient",
+        foreign.trim_end(),
+        "-out",
+        "foreign-bundle.txt",
+    ];
+    let out = run(&plugins, rust, root, &bind);
+    assert_eq!(out.status.code(), Some(0), "bind: {}", stderr(&out));
+    let pin_line = |name: &str| -> String {
+        fs::read_to_string(root.join(name))
+            .expect("read a bundle")
+            .lines()
+            .find(|line| line.starts_with("# envelope-pin: "))
+            .expect("a pin line")
+            .to_owned()
+    };
+    let (ours, theirs) = (pin_line("bundle.txt"), pin_line("foreign-bundle.txt"));
+    let text = fs::read_to_string(root.join("bundle.txt")).expect("read the bundle");
+    assert_eq!(text.matches(&ours).count(), 1, "{text}");
+    fs::write(root.join("foreign-pin.txt"), text.replace(&ours, &theirs))
+        .expect("write the bundle");
+    let copy = root.join("copy");
+    fs::create_dir(&copy).expect("create a directory");
+    for entry in fs::read_dir(root.join("shards")).expect("read the shards") {
+        let entry = entry.expect("an entry");
+        fs::copy(entry.path(), copy.join(entry.file_name())).expect("copy");
+    }
+    reseal(&plugins, &copy.join("manifest.age"));
+
+    let args = [
+        "verify",
+        "-identity",
+        "foreign-pin.txt",
+        "-in",
+        "shards",
+        "-in",
+        "copy",
+    ];
+    let mut runs = Vec::new();
+    for binary in [rust, go_binary()] {
+        let before = unwraps(&plugins);
+        let out = run_on_a_terminal(&plugins, binary, root, &args);
+        assert_ne!(out.code, 0, "{binary:?}: {}", out.stderr);
+        assert!(
+            out.stderr
+                .contains("envtest plugin: incorrect identity for recipient block"),
+            "{binary:?}: {}",
+            out.stderr
+        );
+        assert_eq!(
+            unwraps(&plugins) - before,
+            3,
+            "{binary:?}: two copies and one pin: {}",
+            out.stderr
+        );
+        runs.push((out.code, out.stdout, out.stderr));
+    }
+    assert_eq!(runs[0], runs[1], "the runs of the two binaries");
     assert_no_plugin_left(&plugins);
 }

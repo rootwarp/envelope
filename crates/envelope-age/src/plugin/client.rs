@@ -33,6 +33,11 @@
 //! of the architecture of the hardware identity). The client never sends
 //! `add-identity` in a wrap (FR-YK-05, I-10).
 //!
+//! Each read of the plugin has a timer thread, as Go `readStanza`. If the
+//! read gives no command for 5 seconds, the thread calls
+//! [`ClientUi::wait_timer`] one time. The UI of Envelope then writes
+//! `waiting on age-plugin-<name>...` on the terminal.
+//!
 //! Each error has the prefix `<name> plugin: `, as in Go. The client closes
 //! the connection after each exchange and ignores the result of the close,
 //! as the deferred `Close` of Go does. A read that blocks on the plugin does
@@ -49,6 +54,9 @@
 use core::fmt;
 use std::io::{BufRead, Write};
 use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
 
 use crate::Secret;
 use crate::decrypt::Identity;
@@ -70,6 +78,10 @@ const GREASE_ARGS_MAX: u64 = 3;
 const GREASE_ARG_LIMIT: u64 = 100;
 const GREASE_BODY_LIMIT: u64 = 100;
 
+/// The time that a read of the plugin waits before the client calls
+/// [`ClientUi::wait_timer`]. Go `readStanza` uses 5 seconds.
+pub(crate) const WAIT_NOTICE: Duration = Duration::from_secs(5);
+
 /// A recipient `age1<name>1…` that a plugin wraps to. Go `plugin.Recipient`.
 ///
 /// The recipient keeps its string as the operator gave it, after the trim.
@@ -79,6 +91,9 @@ pub struct PluginRecipient {
     name: String,
     encoding: String,
     transport: Arc<dyn Transport>,
+    /// The time of a read with no command before the wait notice: always
+    /// [`WAIT_NOTICE`], except in a test.
+    wait: Duration,
 }
 
 impl PluginRecipient {
@@ -96,7 +111,15 @@ impl PluginRecipient {
             name,
             encoding: s.to_owned(),
             transport,
+            wait: WAIT_NOTICE,
         })
+    }
+
+    /// The recipient with the wait `wait` before the wait notice, so that a
+    /// test of a slow plugin does not wait 5 seconds.
+    #[cfg(test)]
+    pub(crate) fn with_wait(self, wait: Duration) -> PluginRecipient {
+        PluginRecipient { wait, ..self }
     }
 
     /// Gives the plugin name: the binary is `age-plugin-<name>`.
@@ -123,6 +146,7 @@ impl PluginRecipient {
                 reader: StanzaReader::new(SecretBufReader::new(from_plugin)),
                 writer: StanzaWriter::new(to_plugin),
                 ui: &NoUi,
+                wait: self.wait,
             };
             exchange.recipient_v1(&self.encoding, file_key, grease)
         };
@@ -207,6 +231,7 @@ impl PluginIdentity {
                 reader: StanzaReader::new(SecretBufReader::new(from_plugin)),
                 writer: StanzaWriter::new(to_plugin),
                 ui: self.ui.as_ref(),
+                wait: WAIT_NOTICE,
             };
             exchange.identity_v1(self.encoding.expose(), stanzas, grease)
         };
@@ -293,6 +318,8 @@ struct Exchange<'a, R, W> {
     reader: StanzaReader<R>,
     writer: StanzaWriter<W>,
     ui: &'a dyn ClientUi,
+    /// The time of a read with no command before the wait notice.
+    wait: Duration,
 }
 
 impl<R: BufRead, W: Write> Exchange<'_, R, W> {
@@ -494,10 +521,30 @@ impl<R: BufRead, W: Write> Exchange<'_, R, W> {
             .map_err(|error| self.protocol(&error))
     }
 
-    /// Reads the next command of the plugin.
+    /// Reads the next command of the plugin. Go `readStanza`.
+    ///
+    /// A timer thread runs during the read. If the read gives no command
+    /// for [`Exchange::wait`], the thread calls [`ClientUi::wait_timer`]
+    /// one time. The end of the read stops the timer, and the function
+    /// returns when the thread is done. If the system cannot start the
+    /// thread, the read runs with no timer.
     fn read(&mut self) -> Result<Stanza, PluginError> {
-        self.reader
-            .read_stanza()
+        let (name, ui, wait) = (self.name, self.ui, self.wait);
+        let reader = &mut self.reader;
+        let result = thread::scope(|scope| {
+            let (stop, stopped) = mpsc::channel::<()>();
+            let timer = thread::Builder::new().spawn_scoped(scope, move || {
+                // A drop of `stop` ends the wait with Disconnected.
+                if stopped.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
+                    ui.wait_timer(name);
+                }
+            });
+            let result = reader.read_stanza();
+            drop(stop);
+            drop(timer);
+            result
+        });
+        result
             .map_err(|error| PluginError::new(PluginClass::Protocol, self.name, &error.to_string()))
     }
 

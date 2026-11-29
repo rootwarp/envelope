@@ -6,7 +6,9 @@
 
 use std::sync::Mutex;
 
-use envelope_age::plugin::{ClientUi, Phase, UiFailed};
+use envelope_age::plugin::{
+    ClientUi, Connection, Phase, Shutdown, StanzaWriter, Transport, UiFailed,
+};
 
 use super::*;
 use crate::Kind;
@@ -14,6 +16,12 @@ use crate::recipients::tests::fake::{
     DEBUG_FOOTER, DEBUG_TOKEN, FATAL, FakeTransport, INCORRECT, LONG_KEY, OK, PIN, PIN_MODE,
     WRONG_PIN, fake_identity, fake_recipient,
 };
+use crate::terminal::tests::{Recording, counting_source};
+
+/// A terminal source that gives a new recording terminal.
+fn terminal() -> TerminalSource {
+    test_terminal()
+}
 
 /// The plaintext of each test file. Go `uiPlain`.
 const PLAIN: &[u8] = b"set-decrypt-fixture";
@@ -93,7 +101,8 @@ fn plugin_set(
         .collect();
     let set = Set::load(&paths, no_cancel())
         .expect("load")
-        .with_transport(fake.arc());
+        .with_transport(fake.arc())
+        .with_terminal(terminal());
     (set, paths)
 }
 
@@ -228,7 +237,8 @@ fn test_pin_identity_after_a_success_is_not_tried() {
 }
 
 // The PIN identity gets its PIN through the UI, and the plugin gives the
-// file key. With no UI, the client answers fail and the plugin fails.
+// file key. The UI on the terminal answers fail to the request, and the
+// plugin fails.
 #[test]
 fn test_pin_identity_asks_the_ui() {
     let dir = TempDir::new();
@@ -241,8 +251,9 @@ fn test_pin_identity_asks_the_ui() {
     assert_eq!(plain.expose(), PLAIN);
     assert_eq!(ui.requests(), 1);
 
+    // The UI on the terminal answers fail to a request of a value.
     let (set, paths) = plugin_set(&dir, &fake, "envtest", &[PIN_MODE]);
-    let error = set.decrypt_bytes(&file).expect_err("no UI");
+    let error = set.decrypt_bytes(&file).expect_err("no value");
     assert_eq!(
         error.to_string(),
         format!(
@@ -615,7 +626,8 @@ fn test_plugin_gets_the_identity_line_of_the_file() {
     let path = dir.write("id.txt", format!("# comment\r\n{line}\r\n").as_bytes());
     let set = Set::load(&[path], no_cancel())
         .expect("load")
-        .with_transport(fake.arc());
+        .with_transport(fake.arc())
+        .with_terminal(terminal());
     set.decrypt_bytes(&encrypt_plugin("envtest"))
         .expect("decrypt");
     assert_eq!(fake.log().identities, [line]);
@@ -727,4 +739,133 @@ fn test_payload_failure_after_an_unwrap_is_not_a_plugin_failure() {
         "{error:?}"
     );
     assert_eq!(set.interactions(), 1);
+}
+
+/// A transport whose plugin sends `msg` with `MESSAGE` and then `done` in
+/// `identity-v1`. It counts its starts.
+#[derive(Default)]
+struct Messenger {
+    spawns: AtomicUsize,
+}
+
+/// The message of [`Messenger`].
+const MESSAGE: &str = "touch the key";
+
+/// The end of a plugin of [`Messenger`].
+struct Exit;
+
+impl Shutdown for Exit {
+    fn shutdown(self: Box<Self>) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Transport for Messenger {
+    fn spawn(&self, _name: &str, _phase: Phase) -> Result<Connection, envelope_age::PluginError> {
+        self.spawns.fetch_add(1, Ordering::SeqCst);
+        let mut writer = StanzaWriter::new(Vec::new());
+        writer
+            .write_command("msg", &[], MESSAGE.as_bytes())
+            .expect("write");
+        writer.write_command("done", &[], &[]).expect("write");
+        Ok(Connection::new(
+            Box::new(io::sink()),
+            Box::new(io::Cursor::new(writer.into_inner())),
+            Box::new(Exit),
+        ))
+    }
+}
+
+// The plugin UI of a run with a terminal writes the msg of the plugin on
+// the terminal. The set opens the terminal one time, at the first plugin
+// attempt, also for two attempts.
+#[test]
+fn test_plugin_message_goes_to_the_terminal() {
+    let dir = TempDir::new();
+    let paths = [
+        dir.write(
+            "a.txt",
+            format!("{}\n", fake_identity("envtest", OK)).as_bytes(),
+        ),
+        dir.write(
+            "b.txt",
+            format!("{}\n", fake_identity("envtest", INCORRECT)).as_bytes(),
+        ),
+    ];
+    let messenger = Arc::new(Messenger::default());
+    let recording = Arc::new(Recording::default());
+    let (source, opens) = counting_source(Some(Arc::clone(&recording)));
+    let set = Set::load(&paths, no_cancel())
+        .expect("load")
+        .with_transport(messenger.clone())
+        .with_terminal(source);
+    assert_eq!(
+        opens.load(Ordering::SeqCst),
+        0,
+        "the load opened the terminal"
+    );
+    set.decrypt_bytes(&encrypt_plugin("envtest"))
+        .expect_err("no file key");
+    assert_eq!(recording.lines(), [MESSAGE, MESSAGE]);
+    assert_eq!(messenger.spawns.load(Ordering::SeqCst), 2);
+    assert_eq!(opens.load(Ordering::SeqCst), 1);
+    assert_eq!(set.interactions(), 2);
+}
+
+// TestClientUINoTerminalStartsNoPlugin: with no terminal, the attempt of a
+// plugin identity gives ErrNoTerminal unchanged, after the source was
+// asked, and no plugin starts. The attempt counts no interaction. A set
+// with no terminal source fails closed in the same way.
+#[test]
+fn test_no_terminal_starts_no_plugin() {
+    let dir = TempDir::new();
+    let fake = FakeTransport::default();
+    let file = encrypt_plugin("envtest");
+    let path = dir.write(
+        "id.txt",
+        format!("{}\n", fake_identity("envtest", OK)).as_bytes(),
+    );
+    let (source, opens) = counting_source(None);
+    let with_source = Set::load(std::slice::from_ref(&path), no_cancel())
+        .expect("load")
+        .with_transport(fake.arc())
+        .with_terminal(source);
+    let with_none = Set::load(&[path], no_cancel())
+        .expect("load")
+        .with_transport(fake.arc());
+    for set in [with_source, with_none] {
+        let error = set.decrypt_bytes(&file).expect_err("no terminal");
+        assert!(
+            matches!(&error, Error::Joined(errors) if matches!(errors.as_slice(), [Error::NoTerminal])),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "this identity needs a terminal to prompt on"
+        );
+        assert_eq!(set.interactions(), 0);
+    }
+    assert_eq!(opens.load(Ordering::SeqCst), 1, "the source was not asked");
+    assert!(fake.log().spawns.is_empty(), "a plugin started");
+}
+
+// TestNativeWithPluginDoesNotOpenTerminal: the native identity opens the
+// file, so the set never opens the terminal.
+#[test]
+fn test_native_success_opens_no_terminal() {
+    let dir = TempDir::new();
+    let native = dir.write("native.txt", format!("{}\n", age_key_line("a")).as_bytes());
+    let plugin = dir.write(
+        "plugin.txt",
+        format!("{}\n", fake_identity("envtest", PIN_MODE)).as_bytes(),
+    );
+    let fake = FakeTransport::default();
+    let (source, opens) = counting_source(Some(Arc::new(Recording::default())));
+    let set = Set::load(&[plugin, native], no_cancel())
+        .expect("load")
+        .with_transport(fake.arc())
+        .with_terminal(source);
+    set.decrypt_bytes(&age_file("x25519-1")).expect("decrypt");
+    assert_eq!(opens.load(Ordering::SeqCst), 0, "the terminal was opened");
+    assert!(fake.log().spawns.is_empty(), "a plugin started");
 }

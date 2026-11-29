@@ -40,6 +40,11 @@ pub enum Error {
     /// split. Go `identity bundle pin: %w` of `pinErr`. The value is the
     /// error of the unwrap. No shard and no manifest was written.
     Pin(envelope_key::Error),
+    /// The set has a plugin identity and no native identity with a scalar,
+    /// and the run has no terminal: the open of `/dev/tty` failed. Go
+    /// `ErrNoPinTerminal`. The run stops before any plugin starts, and it
+    /// never reads stdin, which can be the payload.
+    NoPinTerminal,
     /// `recipient` of a file with a plugin identity and no bundle: the stub
     /// holds no public key. Go `ErrNoLocalRecipient` with the hint of
     /// `errNoLocalRecipient`.
@@ -182,6 +187,9 @@ impl Error {
         match self {
             Error::Key(error) => error.render(),
             Error::Pin(error) => [b"identity bundle pin: ".as_slice(), &error.render()].concat(),
+            Error::NoPinTerminal => {
+                b"this identity needs a PIN and there is no terminal to ask on".to_vec()
+            }
             Error::NoLocalRecipient => [
                 envelope_key::Error::NoLocalRecipient.render().as_slice(),
                 b": record it with envelope bind, or get it from the plugin's own listing",
@@ -290,6 +298,7 @@ impl std::error::Error for Error {
             Error::Encrypt(error) => Some(error),
             Error::Seal(error) => Some(error),
             Error::NoLocalRecipient
+            | Error::NoPinTerminal
             | Error::NoInDirectory
             | Error::PartialExists(_)
             | Error::InDirNotDirectory(_)

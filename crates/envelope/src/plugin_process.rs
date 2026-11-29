@@ -6,11 +6,12 @@
 //!
 //! - **Lookup.** The binary comes from an entry of `PATH`, as Go
 //!   `exec.LookPath` finds it. The first entry with an executable file of
-//!   that name wins. The kernel tells if the user can execute the file, as
-//!   in Go. If that entry is a relative path, the transport refuses
-//!   the hit, as Go `execabs` does, and the error has the class
-//!   [`PluginClass::Protocol`]: Go `exec.ErrDot` is not a
-//!   `plugin.NotFoundError`, so the Go diagnosis is a protocol error. An
+//!   that name wins. The path of the file is the entry and the name, cleaned
+//!   as Go `filepath.Join` cleans it. The kernel tells if the user can
+//!   execute the file at that path, as in Go. If that entry is a relative
+//!   path, the transport refuses the hit, as Go `execabs` does, and the
+//!   error has the class [`PluginClass::Protocol`]: Go `exec.ErrDot` is not
+//!   a `plugin.NotFoundError`, so the Go diagnosis is a protocol error. An
 //!   empty entry is the current directory, so it is a relative entry.
 //! - **Spawn.** The argument is `--age-plugin=<phase>`. The working directory
 //!   is [`std::env::temp_dir`], or `/tmp` if `TMPDIR` is empty, as Go
@@ -81,11 +82,7 @@ impl Transport for ProcessTransport {
             ));
         }
         let file = format!("age-plugin-{name}");
-        let search_path = match &self.search_path {
-            Some(path) => Some(path.clone()),
-            None => std::env::var_os("PATH"),
-        };
-        let path = find_plugin(&file, search_path.as_deref()).map_err(|reason| {
+        let path = find_plugin(&file, self.search_path().as_deref()).map_err(|reason| {
             // Go wraps exec.ErrNotFound in plugin.NotFoundError, which adds
             // the quoted name. exec.ErrDot has no such wrap, so the Go
             // diagnosis of it is a protocol error (diagnose.go:111-114).
@@ -99,6 +96,28 @@ impl Transport for ProcessTransport {
             start_error(class, name, &format!("{found}exec: \"{file}\": {reason}"))
         })?;
         start_plugin(name, &path, phase, &plugin_dir(std::env::temp_dir()))
+    }
+
+    /// Gives the path that [`ProcessTransport::spawn`] starts for `name`,
+    /// with the same lookup, and starts nothing. Go `key.ResolvePlugin`. A
+    /// hit in a relative entry of `PATH` gives `None`, as the error of Go
+    /// `exec.LookPath`.
+    fn resolve(&self, name: &str) -> Option<PathBuf> {
+        if !valid_plugin_name(name) {
+            return None;
+        }
+        find_plugin(&format!("age-plugin-{name}"), self.search_path().as_deref()).ok()
+    }
+}
+
+impl ProcessTransport {
+    /// The search path of the lookup: the path of the transport, or the
+    /// `PATH` of the process at this call, as Go reads it at each lookup.
+    fn search_path(&self) -> Option<OsString> {
+        match &self.search_path {
+            Some(path) => Some(path.clone()),
+            None => std::env::var_os("PATH"),
+        }
     }
 }
 
@@ -135,9 +154,12 @@ fn plugin_dir(temp_dir: PathBuf) -> PathBuf {
 }
 
 /// Starts the session of a command that can start a plugin: `bind`,
-/// `split`, `restore` and `verify`. The session gets the process transport.
+/// `split`, `restore` and `verify`. The session gets the process transport
+/// and the terminal `/dev/tty`, which the run opens only if it needs it.
 pub(crate) fn session(cancel: &Arc<AtomicBool>) -> Session {
-    Session::new(Cancel::new(Arc::clone(cancel))).with_transport(Arc::new(ProcessTransport::new()))
+    Session::new(Cancel::new(Arc::clone(cancel)))
+        .with_transport(Arc::new(ProcessTransport::new()))
+        .with_terminal(crate::terminal::source())
 }
 
 /// The error of a plugin that did not start. Go adds the same prefix.
@@ -167,9 +189,14 @@ impl fmt::Display for LookupError {
 /// Finds `file` on the search path `path`, as Go `exec.LookPath` does for a
 /// name with no slash. A hit in a relative entry is
 /// [`LookupError::Relative`], also if a later entry has a hit.
+///
+/// The path of each candidate is the entry and `file`, cleaned as Go
+/// `filepath.Join` cleans it. The check uses that path, and a hit gives it.
+/// Thus [`ProcessTransport::spawn`] and [`ProcessTransport::resolve`] give
+/// the Go path for an entry such as `/opt/p/.` or `/opt/p//`.
 fn find_plugin(file: &str, path: Option<&OsStr>) -> Result<PathBuf, LookupError> {
     for dir in search_entries(path.unwrap_or_default()) {
-        let candidate = dir.join(file);
+        let candidate = envelope_filetxn::join(&dir, file);
         if is_executable(&candidate) {
             if candidate.is_relative() {
                 return Err(LookupError::Relative);
@@ -416,10 +443,11 @@ mod tests {
         }
     }
 
-    /// The test child. It logs its PID, its arguments, its working directory
-    /// and the file of its stderr. It writes `ready` and logs the first line
-    /// of its stdin. Then it waits at most 5 s for SIGINT, and it does not read
-    /// its stdin in that wait. On SIGINT, it logs the state of its two pipes:
+    /// The test child. It logs its PID, its arguments, its working directory,
+    /// the path that started it and the file of its stderr. It writes
+    /// `ready` and logs the first line of its stdin. Then it waits at most
+    /// 5 s for SIGINT, and it does not read its stdin in that wait. On
+    /// SIGINT, it logs the state of its two pipes:
     ///
     /// - The stdout is closed if a write to it fails.
     /// - The stdin is closed if a read gives the end of the file in at most
@@ -445,6 +473,7 @@ mod tests {
         echo "pid=$$"
         echo "args=$*"
         echo "cwd=$(pwd -P)"
+        echo "argv0=$0"
         if [ /dev/fd/2 -ef /dev/null ]; then echo "stderr=null"; else echo "stderr=other"; fi
     } >>"$log"
     echo ready
@@ -954,6 +983,85 @@ mod tests {
         let flag = Arc::new(AtomicBool::new(true));
         let text = format!("{:?}", session(&flag));
         assert!(text.contains("cancel: Cancel { flag: true }"), "{text}");
-        assert!(text.ends_with("transport: true } }"), "{text}");
+        assert!(
+            text.ends_with("transport: true, terminal: true } }"),
+            "{text}"
+        );
+    }
+
+    // resolve gives the path that spawn starts, with the same lookup, and
+    // starts nothing. A missing plugin, a hit in a relative entry and an
+    // invalid name give no path.
+    #[test]
+    fn test_resolve_gives_the_path_that_spawn_starts() {
+        let dir = TestDir::new();
+        let want = dir.install("x");
+        let transport = ProcessTransport::with_search_path(dir.path().as_os_str());
+        assert_eq!(transport.resolve("x"), Some(want));
+        assert!(!dir.path().join("log").exists(), "the plugin started");
+        assert_eq!(transport.resolve("y"), None);
+        assert_eq!(transport.resolve("../x"), None);
+        let entry = relative_to_current_dir(dir.path());
+        let relative = ProcessTransport::with_search_path(entry.as_os_str());
+        assert_eq!(relative.resolve("x"), None);
+    }
+
+    // Go exec.LookPath joins each entry and the name with filepath.Join,
+    // which cleans the path, and checks that path. An entry with `.`, `//`,
+    // `..` or a slash at the end gives the clean path from resolve, and spawn
+    // starts that path. `..` is lexical, as in Go: after a symbolic link, the
+    // kernel goes to the parent of the target, but Go does not, and an entry
+    // with a directory that does not exist can still give a hit.
+    #[test]
+    fn test_resolve_and_spawn_give_the_clean_path_of_a_non_canonical_entry() {
+        let (dir, other) = (TestDir::new(), TestDir::new());
+        let want = dir.install("x");
+        fs::create_dir(dir.path().join("sub")).expect("create the directory");
+        fs::create_dir(other.path().join("inner")).expect("create the directory");
+        std::os::unix::fs::symlink(other.path().join("inner"), dir.path().join("link"))
+            .expect("create the link");
+        let base = dir.path().as_os_str().to_owned();
+        for suffix in [
+            "/.",
+            "//",
+            "/sub/..",
+            "/",
+            "/missing/..",
+            "/link/..",
+            "//./sub//../",
+        ] {
+            let mut entry = base.clone();
+            entry.push(suffix);
+            let transport = ProcessTransport::with_search_path(&entry);
+            // Path compares components, so the test compares the bytes.
+            assert_eq!(
+                transport.resolve("x").map(PathBuf::into_os_string),
+                Some(want.clone().into_os_string()),
+                "{entry:?}"
+            );
+            let _ = fs::remove_file(dir.path().join("log"));
+            let mut connection = spawn(Path::new(&entry), "x", Phase::Recipient)
+                .unwrap_or_else(|error| panic!("{entry:?}: {}", error.line()));
+            talk(&mut connection);
+            let pid = dir.child_pid();
+            connection.close().expect("close");
+            assert_gone(pid);
+            let started = format!("argv0={}", want.display());
+            assert!(dir.log().contains(&started), "{entry:?}: {:?}", dir.log());
+        }
+    }
+
+    // The clean path of a relative entry is still relative, so the hit is
+    // refused, as Go exec.ErrDot.
+    #[test]
+    fn test_find_plugin_refuses_a_hit_in_a_relative_entry_after_the_clean() {
+        let dir = TestDir::new();
+        dir.install("x");
+        let mut entry = relative_to_current_dir(dir.path()).into_os_string();
+        entry.push("/./");
+        assert_eq!(
+            find_plugin("age-plugin-x", Some(&entry)),
+            Err(LookupError::Relative)
+        );
     }
 }

@@ -165,7 +165,11 @@ fn add_recipient(
         std::slice::from_ref(&file),
         Arc::clone(session.cancel().flag()),
     )?
-    .with_transport(Arc::clone(&transport));
+    .with_transport(Arc::clone(&transport))
+    .with_terminal(session.terminal());
+    // A bundle of plugin identities only stops here with no terminal,
+    // before the pin unwrap and before any wrap.
+    crate::identity::refuse_without_terminal(&set, session)?;
     bundle
         .add_recipients(&set, &extra)
         .map_err(|e| canceled_or(session, e.into()))?;

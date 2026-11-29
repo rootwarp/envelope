@@ -531,6 +531,7 @@ fn test_a_failed_write_is_a_protocol_error() {
         reader: StanzaReader::new(&b""[..]),
         writer: StanzaWriter::new(Broken),
         ui: &NoUi,
+        wait: WAIT_NOTICE,
     };
     let error = exchange
         .recipient_v1(

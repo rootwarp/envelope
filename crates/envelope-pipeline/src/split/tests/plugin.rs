@@ -154,6 +154,7 @@ fn test_split_fryk05_wrap_ok_unwrap_fails() {
     let deps = Deps {
         at_ciphertext: Some(Box::new(move |_| seen.set(true))),
         transport: Some(Arc::new(fake.clone())),
+        terminal: Some(crate::tests::kit::tty_source(Some(Arc::default())).0),
         ..Deps::default()
     };
     let error = Session::with_deps(Cancel::default(), deps)

@@ -3,7 +3,9 @@
 //! client writes. The Go tests of the plugin path run the same exchanges
 //! against the fake plugin of `legacy/test/fakeplugin`.
 
+use std::io::BufReader;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::plugin::{UiFailed, encode_identity};
@@ -490,4 +492,180 @@ fn test_decrypt_opens_a_file_through_the_plugin() {
             crate::secret::tests::assert_hides(&text, identity_line().as_bytes());
         }
     }
+}
+
+/// A UI that records the plugin name of each wait notice. Each other call
+/// fails.
+#[derive(Default)]
+struct Waits(Mutex<Vec<String>>);
+
+impl Waits {
+    fn names(&self) -> Vec<String> {
+        self.0.lock().expect("the lock").clone()
+    }
+}
+
+impl ClientUi for Waits {
+    fn display_message(&self, _: &str, _: &str) -> Result<(), UiFailed> {
+        Err(UiFailed)
+    }
+
+    fn request_value(&self, _: &str, _: &str, _: bool) -> Result<Secret<String>, UiFailed> {
+        Err(UiFailed)
+    }
+
+    fn confirm(&self, _: &str, _: &str, _: &str, _: &str) -> Result<bool, UiFailed> {
+        Err(UiFailed)
+    }
+
+    fn wait_timer(&self, name: &str) {
+        self.0.lock().expect("the lock").push(name.to_owned());
+    }
+}
+
+/// The output of a plugin that waits `pause` before each part of `parts`.
+/// Each read gives at most one part.
+struct Slow {
+    parts: VecDeque<Vec<u8>>,
+    pause: Duration,
+}
+
+impl Slow {
+    fn new(stanzas: &[Stanza], pause: Duration) -> Slow {
+        Slow {
+            parts: stanzas
+                .iter()
+                .map(|s| script(std::slice::from_ref(s)))
+                .collect(),
+            pause,
+        }
+    }
+}
+
+impl Read for Slow {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let Some(mut part) = self.parts.pop_front() else {
+            return Ok(0);
+        };
+        std::thread::sleep(self.pause);
+        let n = buf.len().min(part.len());
+        buf[..n].copy_from_slice(&part[..n]);
+        if n < part.len() {
+            self.parts.push_front(part.split_off(n));
+        }
+        Ok(n)
+    }
+}
+
+/// Runs `identity-v1` against the output `from_plugin`, with the wait
+/// notice after `wait` and the UI `ui`.
+fn unwrap_from(
+    from_plugin: impl Read,
+    wait: Duration,
+    ui: &dyn ClientUi,
+) -> Result<Option<Secret<Vec<u8>>>, PluginError> {
+    let mut exchange = Exchange {
+        name: "envtest",
+        reader: StanzaReader::new(BufReader::new(from_plugin)),
+        writer: StanzaWriter::new(io::sink()),
+        ui,
+        wait,
+    };
+    exchange.identity_v1(&identity_line(), &header_stanzas(), &mut no_grease())
+}
+
+// Go readStanza: a read of the plugin that gives no stanza for the wait
+// time calls the wait notice of the UI one time, on another thread, with
+// the plugin name. The unwrap then continues. Each slow read gives its own
+// notice.
+#[test]
+fn test_a_slow_read_calls_the_wait_notice_once_for_each_read() {
+    let ui = Waits::default();
+    let slow = Slow::new(&file_key_answers(), Duration::from_millis(400));
+    let key = unwrap_from(slow, Duration::from_millis(50), &ui).expect("the unwrap");
+    assert_eq!(key.expect("a file key").expose(), &FILE_KEY);
+    assert_eq!(ui.names(), ["envtest", "envtest"]);
+}
+
+// A read that gives its stanza before the wait time calls no notice, and
+// the client does not wait for the timer: the read returns at once.
+#[test]
+fn test_a_prompt_read_calls_no_wait_notice_and_does_not_wait() {
+    let ui = Waits::default();
+    let start = Instant::now();
+    let bytes = script(&file_key_answers());
+    let key = unwrap_from(&bytes[..], Duration::from_secs(30), &ui).expect("the unwrap");
+    assert!(key.is_some());
+    assert!(ui.names().is_empty(), "{:?}", ui.names());
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+// The production wait is the 5 seconds of Go, for the unwrap and for the
+// wrap. NoUi has the default notice, which does nothing.
+#[test]
+fn test_the_wait_is_five_seconds_and_no_ui_shows_no_notice() {
+    assert_eq!(WAIT_NOTICE, Duration::from_secs(5));
+    let recipient =
+        PluginRecipient::new(&recipient_string(), Arc::new(Missing)).expect("a plugin recipient");
+    assert_eq!(recipient.wait, WAIT_NOTICE);
+    NoUi.wait_timer("envtest");
+}
+
+/// A transport that gives the answers `answers`, with the pause `pause`
+/// before each stanza. It drops each write of the client.
+struct SlowPlugin {
+    answers: Vec<Stanza>,
+    pause: Duration,
+}
+
+impl Transport for SlowPlugin {
+    fn spawn(&self, _name: &str, _phase: Phase) -> Result<Connection, PluginError> {
+        Ok(Connection::new(
+            Box::new(io::sink()),
+            Box::new(Slow::new(&self.answers, self.pause)),
+            Box::new(Process(Arc::default())),
+        ))
+    }
+}
+
+/// The UI of the run in [`test_a_slow_wrap_gives_no_wait_notice`]. No other
+/// test uses it.
+static RUN_UI: Waits = Waits(Mutex::new(Vec::new()));
+
+// A wrap gives no wait notice. The plugin answers each read of recipient-v1
+// later than the wait, so each read of the wrap passes the wait. The wrap
+// has the UI NoUi, so the UI of the run gets no notice. With the same pause
+// and the same wait, each slow read of an unwrap gives that UI one notice.
+// Thus the wait of the test is short enough for a notice.
+#[test]
+fn test_a_slow_wrap_gives_no_wait_notice() {
+    let (pause, wait) = (Duration::from_millis(100), Duration::from_millis(10));
+    let answers = super::ok_answers();
+    let transport: Arc<dyn Transport> = Arc::new(SlowPlugin {
+        answers: answers.clone(),
+        pause,
+    });
+    let recipient = PluginRecipient::new(&recipient_string(), transport)
+        .expect("a plugin recipient")
+        .with_wait(wait);
+    let start = Instant::now();
+    let (stanzas, labels) = recipient
+        .wrap_with(&FileKey::new(&FILE_KEY), &mut no_grease())
+        .expect("the wrap");
+    assert_eq!(stanzas.len(), 1, "{stanzas:?}");
+    assert!(labels.is_empty(), "{labels:?}");
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed >= pause * 2,
+        "each read passed the wait: {elapsed:?}"
+    );
+    assert!(RUN_UI.names().is_empty(), "{:?}", RUN_UI.names());
+
+    let slow = Slow::new(&file_key_answers(), pause);
+    unwrap_from(slow, wait, &RUN_UI).expect("the unwrap");
+    assert_eq!(RUN_UI.names(), ["envtest", "envtest"]);
 }

@@ -41,6 +41,7 @@ use envelope_manifest::Manifest;
 
 use crate::deps::Deps;
 use crate::error::{Error, manifest_text, with_path};
+use crate::identity;
 use crate::keys::{Bridge, identity_source, is_canceled, is_wrong_identity};
 use crate::{Cancel, Session};
 
@@ -149,9 +150,11 @@ pub(crate) struct ShardSet {
 ///    step: one directory gives the lines of one directory.
 /// 2. Read each `manifest.age`, before the identity files, so that the
 ///    manifest errors come before an identity error.
-/// 3. Load the identities and choose the manifest ([`choose_manifest`]).
-///    Two authentic manifests that do not agree stop the run before a
-///    shard is read.
+/// 3. Load the identities. A set of plugin identities only stops with no
+///    terminal. With a plugin identity, write `using <path>` and the budget
+///    line (module `identity`). Then choose the manifest
+///    ([`choose_manifest`]). Two authentic manifests that do not agree stop
+///    the run before a shard is read.
 /// 4. Select the shards ([`select_shards`]). `scan_all` is the only
 ///    difference between `verify` (true) and `restore` (false), as ADR 0011
 ///    gives.
@@ -188,9 +191,19 @@ pub(crate) fn open_shard_set(
     let (groups, order) = group_candidates(candidates);
 
     // Each plugin attempt of the set starts its plugin through the transport
-    // of the session.
+    // of the session, and writes on the terminal of the session.
     let set = crate::keys::load_set(identity_paths, session.cancel())?
-        .with_transport(session.transport());
+        .with_transport(session.transport())
+        .with_terminal(session.terminal());
+    // A set of plugin identities only stops here with no terminal, before
+    // any plugin starts. A native identity with a scalar never needs it.
+    identity::refuse_without_terminal(&set, session)?;
+    if !identity::has_native_scalar(&set) {
+        identity::note_first_plugin(&set, session, status);
+    }
+    // Each term of the budget is known here, and no plugin identity was
+    // tried yet.
+    identity::announce_budget(status, dirs.len(), groups.len(), &set);
     crate::keys::probe_v1_key(&set)?;
     let identity_path = identity_source(&set, identity_paths);
     let manifest = choose_manifest(

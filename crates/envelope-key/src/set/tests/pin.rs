@@ -15,7 +15,8 @@ use super::*;
 use crate::bundle::{Bundle, new_bundle};
 use crate::mac::{derive_pin_mac_key, derive_pin_mac_key_id};
 use crate::recipients::new_recipient_set;
-use crate::recipients::tests::{bech32, fake::FakeTransport};
+use crate::recipients::tests::bech32;
+use crate::recipients::tests::fake::{FATAL, FakeTransport, OK, fake_identity, fake_recipient};
 use crate::{Kind, MAC_KEY_ID_LEN};
 
 /// A new X25519 identity line, made at run time.
@@ -109,7 +110,9 @@ fn paper_line() -> String {
 }
 
 fn load(paths: &[PathBuf]) -> Set {
-    Set::load(paths, no_cancel()).expect("load")
+    Set::load(paths, no_cancel())
+        .expect("load")
+        .with_terminal(test_terminal())
 }
 
 fn is_not_installed(error: &Error) -> bool {
@@ -605,7 +608,9 @@ fn test_bundles_of_one_key_id_record_the_recipients_of_the_first() {
 }
 
 // TestTamperedSeedErrPinCorrupt: a seed of another key id, and a plaintext
-// that is not 32 bytes. No key is cached.
+// that is not 32 bytes. No key is cached. Go pinMACKey keeps the failure
+// for the set (set.go:466-474), so the second call gives the same error and
+// does not unwrap the pin again.
 #[test]
 fn test_tampered_seed_is_pin_corrupt_and_no_key_is_cached() {
     let dir = TempDir::new();
@@ -619,9 +624,56 @@ fn test_tampered_seed_is_pin_corrupt_and_no_key_is_cached() {
             assert_eq!(error.to_string(), "identity bundle pin is corrupt");
             assert_no_identity_prefix(&error);
         }
-        assert!(set.pin_mac_key.lock().expect("lock").is_none());
-        assert_eq!(set.entries(), 2, "a failure is not cached");
+        assert!(
+            matches!(
+                *set.pin_mac_key.lock().expect("lock"),
+                Some(Err(Error::PinCorrupt(None)))
+            ),
+            "no key is cached"
+        );
+        assert_eq!(set.entries(), 1, "the failure is kept for the set");
     }
+}
+
+// Go pinMACKey keeps the first result of the unwrap for the set, also a
+// failure, and gives that error to each later call (set.go:466-474). A pin
+// that the plugin identity of the bundle fails to unwrap starts the plugin
+// one time: the other calls, for example one for each manifest copy of a
+// run, give the same error and start no plugin. Thus the run stays inside
+// the announced bound.
+#[test]
+fn test_a_failed_pin_unwrap_of_a_plugin_is_kept_for_the_set() {
+    let dir = TempDir::new();
+    let fake = FakeTransport::default();
+    let recipients =
+        crate::parse_recipients(&[fake_recipient("envtest", OK)], &fake.arc()).expect("the set");
+    let line = fake_identity("envtest", FATAL);
+    let bundle = new_bundle(&[line.as_str()], &recipients).expect("the bundle");
+    let path = write_bundle(&dir, "bundle.txt", &bundle);
+    let set = Set::load(std::slice::from_ref(&path), no_cancel())
+        .expect("load")
+        .with_transport(fake.arc())
+        .with_terminal(test_terminal());
+    let first = set.key_for(2, 1).expect_err("the plugin fails");
+    assert!(
+        matches!(&first, Error::Joined(errors) if matches!(errors.as_slice(), [Error::PluginFailed { .. }])),
+        "{first:?}"
+    );
+    let want = format!(
+        "age plugin failed: age-plugin-envtest ({}): envtest plugin: ",
+        path.display()
+    );
+    assert!(first.to_string().starts_with(&want), "{first}");
+    for _ in 0..3 {
+        let keys = set.manifest_keys();
+        let again = keys.key_for(2, 1).expect_err("the kept failure");
+        assert_eq!(again.render(), first.render());
+        assert_eq!(format!("{again:?}"), format!("{first:?}"));
+        assert!(again.any(&|e| matches!(e, Error::PluginFailed { .. })));
+    }
+    assert_eq!(set.interactions(), 1, "one plugin attempt for the pin");
+    assert_eq!(fake.unwraps(), 1, "one start of the plugin for the pin");
+    assert_eq!(set.entries(), 1, "one unwrap of the pin");
 }
 
 // Go unwrapPinMACKey gives the error of the decrypt unchanged: a pin that no

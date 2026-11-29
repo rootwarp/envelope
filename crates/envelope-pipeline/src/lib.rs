@@ -7,6 +7,13 @@
 //! gives the session its [`plugin::Transport`] with
 //! [`Session::with_transport`], because this crate cannot start a process.
 //!
+//! The binary also gives the source of the terminal with
+//! [`Session::with_terminal`]. A run with a plugin identity and no native
+//! X25519 identity needs the terminal, and stops before any plugin starts
+//! if there is none. `restore` and `verify` with a plugin identity write
+//! `using <path>` and the interaction budget on the status writer before
+//! any plugin starts (module `identity`).
+//!
 //! - [`Session::keygen`] makes a new identity file. The Go source is
 //!   `internal/pipeline/keygen.go`.
 //! - [`Session::recipient`] gives the recipient of a file identity, or the
@@ -57,6 +64,7 @@ use envelope_key::{IdentityFile, Kind, Set};
 mod bind;
 mod deps;
 mod error;
+mod identity;
 mod inset;
 mod keys;
 mod restore;
@@ -65,6 +73,9 @@ mod verify;
 
 pub use bind::{BindMode, BindOptions, BindReport};
 pub use envelope_key::plugin;
+/// The terminal of the user, its source and the secret type of a read, for
+/// the binary (D2).
+pub use envelope_key::{Secret, Terminal, TerminalSource};
 pub use error::Error;
 pub use split::{SplitOptions, SplitReport, validate_kn};
 pub use verify::{
@@ -135,6 +146,18 @@ impl Session {
         self
     }
 
+    /// Gives the session the source of the terminal of the run. The binary
+    /// gives its `/dev/tty`. The check of [`Session::restore`],
+    /// [`Session::verify`], [`Session::split`] and [`Session::bind`] opens
+    /// the terminal before a plugin starts, and the identity set writes the
+    /// messages of each plugin and the wait notice on it. A session with no
+    /// terminal stops a run that needs one with [`Error::NoPinTerminal`].
+    #[must_use]
+    pub fn with_terminal(mut self, terminal: TerminalSource) -> Session {
+        self.deps.terminal = Some(terminal);
+        self
+    }
+
     /// Starts a session with the seams `deps`, for a test.
     #[cfg(test)]
     pub(crate) fn with_deps(cancel: Cancel, deps: Deps) -> Session {
@@ -153,6 +176,13 @@ impl Session {
             Some(transport) => Arc::clone(transport),
             None => Arc::new(plugin::NoTransport),
         }
+    }
+
+    /// The terminal source of the run. A session with no terminal gives a
+    /// source with no terminal. Each clone shares the terminal, so the run
+    /// opens it one time.
+    pub(crate) fn terminal(&self) -> TerminalSource {
+        self.deps.terminal.clone().unwrap_or_default()
     }
 
     /// The cancellation token of the run.

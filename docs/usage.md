@@ -225,15 +225,17 @@ this run needs 4 plugin interactions, up to 8 if every identity is tried — eac
 The first number is what the run costs if the key in your hand is the one it
 tries first; the second is what it costs if every listed key gets tried. The
 actual cost can fall below both, because a v1 manifest needs no pin. With one
-plugin identity the two numbers coincide and the "up to" clause drops:
+plugin identity the two numbers coincide and the "up to" clause drops. A
+single directory with one copy prints the second line only:
 
 ```
-1 shard directory holds 1 manifest copy; this run needs 3 plugin interactions, each of which may prompt
+this run needs 3 plugin interactions, each of which may prompt
 ```
 
-A single directory holding one copy prints only the second sentence. Listing
-your working key first is worth a prompt or two: Envelope does not remember
-which identity succeeded, so each decrypt site searches from the start.
+[Prompts and touches](#prompts-and-touches) gives each form of the line.
+Listing your working key first is worth a prompt or two: Envelope does not
+remember which identity succeeded, so each decrypt site searches from the
+start.
 
 The report is on stdout, always `n + 4` lines. A `(3,5)` set with one missing
 shard and one corrupt shard:
@@ -342,8 +344,8 @@ Either one alone restores it. Read [Hardware identities](#hardware-identities)
 for the full rules. Use test material only (see the v0 usage policy).
 
 The commands of this example call `envelope-legacy`, the Go binary. The Rust
-binary decrypts with a plugin identity, but it cannot yet ask for a PIN or
-a touch on the terminal.
+binary decrypts with a plugin identity, but it cannot yet ask for a PIN on
+the terminal.
 
 You need `age-plugin-yubikey` on `PATH` (see
 [Install the plugin](#install-the-plugin)). On Linux and BSD, `pcscd` must be
@@ -600,6 +602,60 @@ There is **no touch prompt for any key**, generated or imported. After five
 seconds Envelope prints a wait line (`waiting on age-plugin-<name>…`). Touch
 the key when you see it; that wait line is the only indication.
 
+### The wait notice
+
+The wait notice is the text `waiting on age-plugin-<name>...` on the
+terminal, with three full stops. Each binary writes it when an unwrap waits
+5 seconds for the next command of the plugin. The notice comes one time for
+each wait, and the run continues when the plugin answers. The unwraps are the
+manifest, the pin and the payload of `restore` and `verify`, the pin of a
+v2 `split`, and the pin of `bind -add-recipient`. A wrap to a plugin
+recipient gives no notice in the Rust binary.
+
+### The budget line
+
+Before any plugin starts, `restore` and `verify` write these lines on stderr
+if the identity set has a plugin identity:
+
+1. `using <path>`: the absolute path of the plugin binary of the first plugin
+   identity. The line comes only if the set has no native X25519 identity,
+   and only if the binary is in an absolute directory of `PATH`.
+2. The budget line: the number of plugin interactions of the run.
+
+The budget line counts one interaction for each different manifest copy that
+the run reads, one for the payload, and one for the pin if a bundle of the
+run has a pin. One plugin identity gives this line:
+
+```
+this run needs 3 plugin interactions, each of which may prompt
+```
+
+Each plugin identity can be tried at each of these sites. Thus with two or
+more plugin identities, the line also gives the upper bound: the number of
+plugin identities times the first number.
+
+```
+this run needs 3 plugin interactions, up to 6 if every identity is tried — each may prompt
+```
+
+With two or more `-in` directories after the dedup, or two or more different
+manifest copies, a preamble line comes first. It ends with a semicolon:
+
+```
+3 shard directories hold 1 manifest copy;
+this run needs 3 plugin interactions, each of which may prompt
+```
+
+```
+3 shard directories hold 2 different manifest copies;
+this run needs 4 plugin interactions, up to 8 if every identity is tried — each may prompt
+```
+
+One directory with one manifest copy gives no preamble. The run never uses
+more interactions than the upper bound. It can use fewer, for example none
+if a native identity opens the set: the budget line still comes. `split` and
+`bind` write no `using` line and no budget line.
+
 If the plugin cannot open the card it asks you to insert it. While another
 identity is still untried, Envelope offers skip and defaults to skipping so
 the next identity can run. On the last identity it presents the insert prompt
@@ -845,7 +901,7 @@ identities, the error has one line for each identity that the run tried,
 in the order of the attempts, and the last line ends with the path of the
 file.
 
-Interactive identities need a terminal; with none, the run is refused before any plugin starts, with `this identity needs a PIN and there is no terminal to ask on`. The Rust binary does not have this check yet.
+Interactive identities need a terminal; with none, the run is refused before any plugin starts, with `this identity needs a PIN and there is no terminal to ask on`.
 
 A failed restore never leaves a partial output file behind.
 
@@ -853,10 +909,10 @@ A failed restore never leaves a partial output file behind.
 
 The Rust binary encrypts to a plugin recipient `age1<name>1…`, for example
 the recipient of a YubiKey, and it decrypts with a plugin identity
-`AGE-PLUGIN-<NAME>-1…`. It does not yet ask for a PIN or a touch on the
-terminal. A plugin that asks for a value or a confirmation gets the answer
-`fail`, so a YubiKey with a PIN cannot unwrap with the Rust binary yet. For
-a restore with such a key, use the Go binary `envelope-legacy`.
+`AGE-PLUGIN-<NAME>-1…`. It does not yet ask for a PIN on the terminal. A
+plugin that asks for a value or a confirmation gets the answer `fail`, so a
+YubiKey with a PIN cannot unwrap with the Rust binary yet. For a restore
+with such a key, use the Go binary `envelope-legacy`.
 `make -C legacy build` writes it to `legacy/bin/envelope-legacy`.
 
 `bind`, `split`, `restore` and `verify` start the plugin `age-plugin-<name>`
@@ -914,9 +970,24 @@ envelope restore -identity bundle.txt -identity paper.txt -in shards/ -out secre
 > holds the paper identity, and that identity decrypts each shard set with
 > no card.
 
-The Rust binary does not check for a terminal before a plugin starts, and
-it does not print `using <path>` or the budget line yet
-(`known-differences.md`).
+A plugin identity needs the terminal `/dev/tty`, as in the Go binary. If
+the set has no native X25519 identity and there is no terminal, `restore`,
+`verify`, `split` and `bind -add-recipient` stop with exit code 1 before any
+plugin starts:
+
+```
+this identity needs a PIN and there is no terminal to ask on
+```
+
+`split` encrypts the payload before the pin, as in Go, so a plugin
+recipient starts its plugin before this error. A native identity with a
+scalar never needs the terminal, because the natives come first. The Rust
+binary never reads a value from stdin, because stdin can be the payload.
+
+With a terminal, the Rust binary writes each `msg` of the plugin and the
+wait notice of [Prompts and touches](#prompts-and-touches) on it.
+`restore` and `verify` write `using <path>` and the budget line on stderr
+before any plugin starts, with the texts of the Go binary.
 
 The Rust binary has the hybrid keys of the Go binary. It reads an
 `AGE-SECRET-KEY-PQ-1…` identity line, also in a bundle, as a native identity

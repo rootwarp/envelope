@@ -7,7 +7,9 @@
 //! The exit codes are 0 (success), 1 (failure) and 2 (usage).
 //!
 //! [`plugin_process`] is the process transport of the age plugins. It is the
-//! only module of the workspace that starts a process (AD-13).
+//! only module of the workspace that starts a process (AD-13). The module
+//! `terminal` gives each run that can start a plugin the terminal of the
+//! user, `/dev/tty`.
 
 // Only main names the process streams (I-14). A print macro writes to them.
 #![deny(clippy::print_stdout, clippy::print_stderr)]
@@ -35,6 +37,7 @@ mod split;
 mod sticky;
 mod strconv;
 mod suggest;
+mod terminal;
 mod usage;
 mod verify;
 mod version;

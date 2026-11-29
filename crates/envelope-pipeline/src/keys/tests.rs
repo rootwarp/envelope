@@ -244,7 +244,9 @@ fn open_v2(
     paths: &[PathBuf],
     set: &str,
 ) -> Result<envelope_manifest::Manifest, envelope_manifest::Error> {
-    let keys = Set::load(paths, std::sync::Arc::clone(no_cancel().flag())).expect("load");
+    let keys = Set::load(paths, std::sync::Arc::clone(no_cancel().flag()))
+        .expect("load")
+        .with_terminal(crate::tests::kit::tty_source(Some(std::sync::Arc::default())).0);
     let blob = fs::read(fixture(set).join("manifest.age")).expect("read");
     let view = keys.manifest_keys();
     let bridge = Bridge(&view);
@@ -272,8 +274,8 @@ fn test_bridge_opens_the_v2_fixture_manifests() {
     let manifest = open_v2(&[bundle.clone(), paper], "v2-plugin-and-native").expect("paper");
     assert_eq!(manifest.fields().version, 2);
 
-    // The plugin stub alone, with no plugin transport: the diagnosis of a
-    // plugin that is not installed, not the wrong identity.
+    // The plugin stub alone, with a terminal and no plugin transport: the
+    // diagnosis of a plugin that is not installed, not the wrong identity.
     let error = open_v2(&[bundle], "v2-plugin-and-native").expect_err("plugin only");
     assert_eq!(
         error.to_string(),

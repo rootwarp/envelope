@@ -11,6 +11,9 @@
 //! | `request-secret`, `request-public` | [`ClientUi::request_value`] | `ok` with the value as the body | `fail` |
 //! | `confirm` | [`ClientUi::confirm`] | `ok yes` or `ok no` | `fail` |
 //!
+//! The client also calls [`ClientUi::wait_timer`] from a timer thread if a
+//! read of the plugin gives no command for 5 seconds.
+//!
 //! The client decodes the choices of a `confirm` before the call. A
 //! `confirm` with a bad number of arguments or a choice that is not
 //! canonical base64 stops the exchange with an error, as in Go.
@@ -61,6 +64,17 @@ pub trait ClientUi: Send + Sync {
     ///
     /// [`UiFailed`] if there is no choice. The client answers `fail`.
     fn confirm(&self, name: &str, prompt: &str, yes: &str, no: &str) -> Result<bool, UiFailed>;
+
+    /// Tells the user that the client waits on the plugin `name`, for
+    /// example for a touch of a hardware key. Go `WaitTimer`.
+    ///
+    /// The client calls this function on a timer thread, while it waits for
+    /// the next command of the plugin. The call comes one time for each
+    /// read that gives no command for 5 seconds. The default does nothing,
+    /// as a Go `ClientUI` with no `WaitTimer`.
+    fn wait_timer(&self, name: &str) {
+        let _ = name;
+    }
 }
 
 /// A [`ClientUi`] with no user. Each call gives [`UiFailed`], so the client

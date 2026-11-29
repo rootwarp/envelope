@@ -262,15 +262,13 @@ fn test_split_to_two_recipients_restores_with_each_identity() {
     .expect("restore with the stub bundle and b");
     assert_eq!(got, payload);
 
+    // The stub alone needs the terminal, and the session has none: the run
+    // stops before any plugin starts.
     let out = set.dir.join("stub.bin");
     let error = restore(&[stub_bundle], &options.out_dir, &out).expect_err("only a stub");
     assert_eq!(
         error.to_string(),
-        format!(
-            "age plugin binary is not installed: age-plugin-envfixture is not installed; \
-             install it with Homebrew, Nix, your distro package, or cargo install: {}",
-            options.out_dir.join("manifest.age").display()
-        )
+        "this identity needs a PIN and there is no terminal to ask on"
     );
     assert!(!out.exists() && !set.dir.join("stub.bin.partial").exists());
 }

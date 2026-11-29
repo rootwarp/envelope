@@ -11,6 +11,11 @@
 //! error of the attempt with the Go texts. A plugin that is absent or that
 //! fails does not stop the loop: the next identity is tried.
 //!
+//! A plugin attempt needs the terminal of the run ([`Set::with_terminal`]).
+//! The set opens it at the first plugin attempt, so a run that a native
+//! identity opens never opens the terminal. With no terminal, the attempt
+//! gives [`Error::NoTerminal`], starts no plugin and counts no interaction.
+//!
 //! A bundle gives the set its pin: the public MAC key id, the recorded
 //! recipients and the age ciphertext of the seed (ADR-0013). The load
 //! unwraps nothing. [`Set::key_id_for`] reads the recorded id and decrypts
@@ -25,9 +30,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use envelope_age::Secret;
-use envelope_age::plugin::{ClientUi, NoUi, PluginIdentity, Transport};
+use envelope_age::plugin::{ClientUi, PluginIdentity, Transport};
 
 use crate::bundle::{Bundle, checked_seed, constant_time_eq};
+use crate::clientui::TerminalUi;
 use crate::diagnose::PluginAttempt;
 use crate::error::Error;
 use crate::identity::Identity;
@@ -37,6 +43,7 @@ use crate::mac::{
     derive_pin_mac_key,
 };
 use crate::plugin::NoTransport;
+use crate::terminal::TerminalSource;
 
 /// The ordered identities of one run, and the pin of its bundles.
 ///
@@ -62,17 +69,20 @@ pub struct Set {
     pin: Option<PinSource>,
     /// Tells if a later bundle records another key id than the first.
     pin_ambiguous: bool,
-    /// The MAC key of the pin, after the first unwrap that succeeded. A
-    /// failure is not kept.
-    pin_mac_key: Mutex<Option<MacKey>>,
+    /// The result of the first unwrap of the pin, also a failure, as Go
+    /// `macKey` and `macErr`. `None` before the first unwrap.
+    pin_mac_key: Mutex<Option<Result<MacKey, Error>>>,
     /// The cancel token of the run. The set reads it immediately before each
     /// attempt.
     cancel: Arc<AtomicBool>,
     /// Starts the plugin of each plugin attempt, and of each plugin
     /// recipient of [`Bundle::add_recipients`].
     transport: Arc<dyn Transport>,
-    /// Gets the commands of the user of each plugin attempt.
-    ui: Arc<dyn ClientUi>,
+    /// Opens the terminal of the run at the first plugin attempt. The UI of
+    /// each plugin attempt writes on it.
+    terminal: TerminalSource,
+    /// The UI of each plugin attempt in place of the terminal, for a test.
+    ui: Option<Arc<dyn ClientUi>>,
     /// The number of plugin attempts that reached the unwrap. Go
     /// `interactions`.
     interactions: AtomicUsize,
@@ -220,7 +230,8 @@ impl Set {
             pin_mac_key: Mutex::new(None),
             cancel,
             transport: Arc::new(NoTransport),
-            ui: Arc::new(NoUi),
+            terminal: TerminalSource::none(),
+            ui: None,
             interactions: AtomicUsize::new(0),
             #[cfg(test)]
             entries: Cell::new(0),
@@ -251,12 +262,38 @@ impl Set {
         self
     }
 
-    /// Gives the set the UI of the plugin attempts, for a test. The set of
-    /// a run has [`NoUi`].
+    /// Gives the set the terminal of the run. The first plugin attempt
+    /// opens it through `terminal`, and each plugin attempt writes the
+    /// messages of the plugin and the wait notice on it. A set with no
+    /// terminal, or whose source gives no terminal, starts no plugin: each
+    /// plugin attempt gives [`Error::NoTerminal`]. Go `LoadSet` with a
+    /// `TerminalSource`.
+    #[must_use]
+    pub fn with_terminal(mut self, terminal: TerminalSource) -> Set {
+        self.terminal = terminal;
+        self
+    }
+
+    /// Gives the set the UI of the plugin attempts in place of the
+    /// terminal, for a test.
     #[cfg(test)]
     pub(crate) fn with_ui(mut self, ui: Arc<dyn ClientUi>) -> Set {
-        self.ui = ui;
+        self.ui = Some(ui);
         self
+    }
+
+    /// The UI of a plugin attempt: the UI of a test, else a UI on the
+    /// terminal of the run. Go `beginAttempt` and `terminal`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoTerminal`] if the run has no terminal.
+    fn attempt_ui(&self) -> Result<Arc<dyn ClientUi>, Error> {
+        if let Some(ui) = &self.ui {
+            return Ok(Arc::clone(ui));
+        }
+        let terminal = self.terminal.terminal().ok_or(Error::NoTerminal)?;
+        Ok(Arc::new(TerminalUi::new(terminal)))
     }
 
     /// The transport of the set.
@@ -397,19 +434,22 @@ impl Set {
 
     /// Runs `attempt` with the plugin identity `identity`, and gives the
     /// diagnosis of a failure.
+    ///
+    /// The attempt needs the terminal of the run. With no terminal, the
+    /// attempt gives [`Error::NoTerminal`] before the plugin starts, and
+    /// counts no interaction, as Go `eachIdentity`.
     fn plugin_attempt<T>(
         &self,
         identity: &Identity,
         attempt: &mut impl FnMut(&dyn envelope_age::Identity) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        let ui = self.attempt_ui()?;
         // The load parsed the line, so the parse does not fail here. Go
         // gives the wrong identity sentinel for an identity with no age
         // identity.
         let plugin = identity
             .plugin_line()
-            .and_then(|line| {
-                PluginIdentity::new(line, Arc::clone(&self.transport), Arc::clone(&self.ui)).ok()
-            })
+            .and_then(|line| PluginIdentity::new(line, Arc::clone(&self.transport), ui).ok())
             .ok_or(Error::Crypt(envelope_crypt::Error::WrongIdentity))?;
         let plugin = PluginAttempt::new(identity, plugin, &self.interactions);
         attempt(&plugin).map_err(|error| plugin.diagnose(error))
@@ -452,8 +492,11 @@ impl Set {
     }
 
     /// Gives the MAC key of the pin. The first call unwraps the pin through
-    /// the set and keeps the key for the set. A failure is not kept, so a
-    /// later call unwraps again. Go `pinMACKey`.
+    /// the set and keeps the result for the set, also a failure. Each later
+    /// call gives the kept key, or the kept error again, and unwraps nothing.
+    /// Thus a pin that a plugin identity fails to unwrap starts the plugin
+    /// one time in a run, not one time for each manifest copy. Go
+    /// `pinMACKey`: the check of the pin choice comes first and is not kept.
     fn pin_mac_key(&self) -> Result<MacKey, Error> {
         let pin = self.pin_choice()?;
         // The lock is held during the unwrap, so two calls unwrap one time.
@@ -461,13 +504,11 @@ impl Set {
             .pin_mac_key
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(key) = cached.as_ref() {
-            return Ok(key.copy());
+        let kept = cached.get_or_insert_with(|| self.unwrap_pin_mac_key(pin));
+        match kept {
+            Ok(key) => Ok(key.copy()),
+            Err(error) => Err(error.replay()),
         }
-        let key = self.unwrap_pin_mac_key(pin)?;
-        let copy = key.copy();
-        *cached = Some(key);
-        Ok(copy)
     }
 
     /// Unwraps the pin with the identities of the set, derives the MAC key,
@@ -494,9 +535,9 @@ impl Set {
     /// is verified under: use [`Set::manifest_keys`] for that.
     ///
     /// For version 2 with the pin source, the key is HKDF-SHA256 of the seed
-    /// in the pin. The pin is unwrapped at the first call only, and the key
-    /// is kept for the set (I-11). The derived key id must be the recorded
-    /// id.
+    /// in the pin. The pin is unwrapped at the first call only, and the
+    /// result, also a failure, is kept for the set (I-11). The derived key
+    /// id must be the recorded id.
     ///
     /// # Errors
     ///

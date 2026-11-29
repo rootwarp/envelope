@@ -316,7 +316,7 @@ fn test_production_deps_have_no_seam() {
         format!("{deps:?}"),
         "Deps { wrap_dst: false, wrap_ciphertext: false, sync_partial: false, txn: false, at_reconstruct: false, \
          at_load_shard: false, inject_ciphertext: false, at_ciphertext: false, before_shard_write: false, \
-         fail_manifest_write: false, transport: false }"
+         fail_manifest_write: false, transport: false, terminal: false }"
     );
     let options = deps.txn_options();
     assert!(options.rename.is_none() && options.remove.is_none() && options.sync_dir.is_none());
@@ -326,7 +326,7 @@ fn test_production_deps_have_no_seam() {
          wrap_ciphertext: false, sync_partial: false, \
          txn: false, at_reconstruct: false, at_load_shard: false, inject_ciphertext: false, \
          at_ciphertext: false, before_shard_write: false, fail_manifest_write: false, \
-         transport: false } }"
+         transport: false, terminal: false } }"
     );
 }
 
@@ -352,12 +352,13 @@ impl plugin::Transport for CountingTransport {
 }
 
 // The binary gives the process transport to the session. The pipeline then
-// starts each plugin through the transport of its deps.
+// starts each plugin through the transport of its deps. The terminal is a
+// seam of the deps too.
 #[test]
 fn test_with_transport_puts_the_transport_in_the_deps() {
     let transport = Arc::new(CountingTransport::default());
     let session = session().with_transport(transport.clone());
-    assert!(format!("{:?}", session.deps()).ends_with("transport: true }"));
+    assert!(format!("{:?}", session.deps()).ends_with("transport: true, terminal: false }"));
     let error = session
         .deps()
         .transport
@@ -367,6 +368,18 @@ fn test_with_transport_puts_the_transport_in_the_deps() {
         .expect_err("the test transport starts no plugin");
     assert_eq!(error.class(), plugin::PluginClass::NotFound);
     assert_eq!(transport.spawns.load(Ordering::SeqCst), 1);
+    assert!(session.terminal().terminal().is_none());
+
+    let (source, opens) = kit::tty_source(Some(Arc::default()));
+    let session = session.with_terminal(source);
+    assert!(format!("{:?}", session.deps()).ends_with("terminal: true }"));
+    assert!(session.terminal().terminal().is_some());
+    assert!(session.terminal().terminal().is_some());
+    assert_eq!(
+        opens.load(Ordering::SeqCst),
+        1,
+        "the session opens one time"
+    );
 }
 
 /// The options of a restore into `dir`, with `in_dirs` shard directories.
@@ -651,6 +664,55 @@ pub(crate) mod kit {
     pub(crate) struct FakePlugin {
         seen: std::sync::Arc<std::sync::Mutex<Seen>>,
         signal: Option<(usize, crate::Cancel)>,
+        /// The directory of each plugin binary that `resolve` gives.
+        dir: Option<PathBuf>,
+    }
+
+    /// A terminal of the tests. It records each line, and each read fails.
+    #[derive(Debug, Default)]
+    pub(crate) struct Tty {
+        lines: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Tty {
+        /// The lines of each notify, in order.
+        pub(crate) fn lines(&self) -> Vec<String> {
+            self.lines.lock().expect("the lock").clone()
+        }
+    }
+
+    impl crate::Terminal for Tty {
+        fn notify(&self, line: &str) {
+            self.lines.lock().expect("the lock").push(line.to_owned());
+        }
+
+        fn read_line(
+            &self,
+            _prompt: &str,
+            _secret: bool,
+        ) -> std::io::Result<envelope_key::Secret<String>> {
+            Err(std::io::Error::other("no read in this test"))
+        }
+
+        fn close(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A terminal source that gives `terminal`, or no terminal for `None`,
+    /// and the counter of its opens.
+    pub(crate) fn tty_source(
+        terminal: Option<std::sync::Arc<Tty>>,
+    ) -> (crate::TerminalSource, std::sync::Arc<AtomicUsize>) {
+        let opens = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = std::sync::Arc::clone(&opens);
+        let source = crate::TerminalSource::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            terminal
+                .clone()
+                .map(|terminal| terminal as std::sync::Arc<dyn crate::Terminal>)
+        });
+        (source, opens)
     }
 
     /// What the fake saw.
@@ -683,15 +745,40 @@ pub(crate) mod kit {
             }
         }
 
-        /// A session with this fake as its transport, and the cancel token
-        /// of [`FakePlugin::signal_at`] if the fake has one.
+        /// A fake whose `resolve` gives `<dir>/age-plugin-<name>`.
+        pub(crate) fn resolving(dir: &Path) -> FakePlugin {
+            FakePlugin {
+                dir: Some(dir.to_path_buf()),
+                ..FakePlugin::default()
+            }
+        }
+
+        /// The number of starts in the phase `identity-v1`.
+        pub(crate) fn unwraps(&self) -> usize {
+            self.seen()
+                .spawns
+                .iter()
+                .filter(|(_, phase)| *phase == crate::plugin::Phase::Identity)
+                .count()
+        }
+
+        /// A session with this fake as its transport, a terminal of the
+        /// tests, and the cancel token of [`FakePlugin::signal_at`] if the
+        /// fake has one.
         pub(crate) fn session(&self) -> crate::Session {
+            self.session_with(tty_source(Some(std::sync::Arc::default())).0)
+        }
+
+        /// [`FakePlugin::session`] with the terminal source `terminal`.
+        pub(crate) fn session_with(&self, terminal: crate::TerminalSource) -> crate::Session {
             let cancel = self
                 .signal
                 .as_ref()
                 .map(|(_, cancel)| cancel.clone())
                 .unwrap_or_default();
-            crate::Session::new(cancel).with_transport(std::sync::Arc::new(self.clone()))
+            crate::Session::new(cancel)
+                .with_transport(std::sync::Arc::new(self.clone()))
+                .with_terminal(terminal)
         }
     }
 
@@ -724,6 +811,12 @@ pub(crate) mod kit {
     }
 
     impl crate::plugin::Transport for FakePlugin {
+        fn resolve(&self, name: &str) -> Option<PathBuf> {
+            self.dir
+                .as_ref()
+                .map(|dir| dir.join(format!("age-plugin-{name}")))
+        }
+
         fn spawn(
             &self,
             name: &str,

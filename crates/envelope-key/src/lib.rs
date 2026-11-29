@@ -51,6 +51,12 @@
 //!   [`Error::PluginNotInstalled`], [`Error::PluginProtocol`],
 //!   [`Error::PluginFailed`] or [`Error::PluginNoMatch`]. The set reads the
 //!   cancel token before each attempt.
+//! - A plugin attempt needs the terminal of the run
+//!   ([`Set::with_terminal`]). The set opens it through a
+//!   [`TerminalSource`] at the first plugin attempt. With no terminal, the
+//!   attempt gives [`Error::NoTerminal`] and starts no plugin. The plugin
+//!   UI writes each `msg` of the plugin and the wait notice
+//!   `waiting on age-plugin-<name>...` on the [`Terminal`].
 //! - [`ManifestKeys`] is the view of a set for one manifest. Its MAC key for
 //!   version 1 is the key of the identity that opened the manifest (I-10).
 //!   Its MAC key for version 2 is the key of the pin.
@@ -77,6 +83,7 @@
 #![forbid(unsafe_code)]
 
 mod bundle;
+mod clientui;
 mod diagnose;
 mod error;
 mod gostr;
@@ -86,6 +93,7 @@ mod isprint;
 mod mac;
 mod recipients;
 mod set;
+mod terminal;
 
 pub use bundle::{Bundle, new_bundle};
 /// The secret type of `envelope-age`, for the crates that do not depend on
@@ -97,6 +105,7 @@ pub use identity_file::{IDENTITY_FILE_MAX_BYTES, IdentityFile, is_bundle};
 pub use mac::{MAC_KEY_ID_LEN, MAC_KEY_LEN, MacKey};
 pub use recipients::{RecipientSet, new_recipient_set, parse_recipients};
 pub use set::{ManifestKeys, Set};
+pub use terminal::{Terminal, TerminalSource};
 
 /// The plugin transport of `envelope-age`, for the crates that do not depend
 /// on `envelope-age` (D2). The pipeline holds a [`plugin::Transport`], and

@@ -13,6 +13,8 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::sync::Arc;
 
+use envelope_key::TerminalSource;
+
 use crate::{Cancel, plugin};
 
 /// Wraps the plaintext destination: the file of `restore`, the counting sink
@@ -88,6 +90,11 @@ pub(crate) struct Deps {
     /// process (AD-13), so `None` is the default: the binary gives its
     /// process transport.
     pub(crate) transport: Option<Arc<dyn plugin::Transport>>,
+    /// Opens the terminal of the run. [`Session::with_terminal`](crate::Session::with_terminal)
+    /// sets it, and a test gives a fake. The pipeline crate has no
+    /// terminal code, so `None` is the default: the run has no terminal, and
+    /// the binary gives its `/dev/tty`.
+    pub(crate) terminal: Option<TerminalSource>,
     /// Makes the selection keep each usable copy, as the Go selection does.
     /// A test compares the two passes.
     #[cfg(test)]
@@ -136,6 +143,7 @@ impl fmt::Debug for Deps {
             .field("before_shard_write", &self.before_shard_write.is_some())
             .field("fail_manifest_write", &self.fail_manifest_write.is_some())
             .field("transport", &self.transport.is_some())
+            .field("terminal", &self.terminal.is_some())
             .finish()
     }
 }

@@ -10,6 +10,7 @@
 mod closed_stream;
 #[allow(dead_code, reason = "this file does not use each helper of the module")]
 mod common;
+mod new_session;
 
 use std::ffi::OsStr;
 use std::fs;
@@ -2993,9 +2994,10 @@ fn test_restore_the_go_v2_native_set() {
 // The Go-written set of fixtures/v2-plugin-and-native, split to a plugin
 // recipient and the paper recipient: the bundle and the paper identity
 // restore it, and verify reports a healthy set. The native paper identity
-// comes first and opens each blob, so no plugin starts, and stderr has the
-// status line only. The Go binary prints `using <path>` and the budget
-// line first (known-differences.md).
+// comes first and opens each blob, so no plugin starts and the run needs
+// no terminal. As in Go, the set has a plugin identity, so stderr starts
+// with the budget line, and it has no `using <path>` line, because the set
+// has a native X25519 identity.
 #[test]
 fn test_restore_the_plugin_and_native_set_with_the_paper_identity() {
     let dir = BundleDir::new();
@@ -3012,7 +3014,12 @@ fn test_restore_the_plugin_and_native_set_with_the_paper_identity() {
     let payload = Payload::of(&fixtures().join("v2-plugin-and-native"));
 
     let out = dir.restore(&["bundle.txt", "paper.txt"], "shards", "out.bin");
-    dir.assert_restored(&out, payload.len, "out.bin");
+    assert_success(
+        &out,
+        format!("{BUDGET_LINE}restored {} bytes to out.bin\n", payload.len).as_bytes(),
+        "restore",
+    );
+    assert_eq!(mode(&dir.path("out.bin")), 0o600, "the mode of out.bin");
     assert_eq!(Payload::of_file(&dir.path("out.bin")), payload);
 
     let out = dir.run(&[
@@ -3030,16 +3037,27 @@ fn test_restore_the_plugin_and_native_set_with_the_paper_identity() {
         &format!("payload ok: {} bytes", payload.len),
         "healthy",
     );
-    assert_streams(&out, 0, report.as_bytes(), b"", "verify");
+    assert_streams(&out, 0, report.as_bytes(), BUDGET_LINE.as_bytes(), "verify");
 }
 
-// A bundle whose only identity is a plugin stub, with no plugin on PATH.
-// restore tries the plugin one time, and fails with exit code 1 and the Go
-// diagnosis of a plugin that is not installed. It writes no file. split to
-// the recorded set, which holds a plugin recipient, starts the plugin. The
-// wrap fails with the Go text of the plugin client, exit code 1, and -out
-// stays empty. The Go binary with no terminal stops before the plugin
-// (known-differences.md).
+/// The Go budget line of a run with one plugin identity, one directory,
+/// one manifest copy and a pin.
+const BUDGET_LINE: &str = "this run needs 3 plugin interactions, each of which may prompt\n";
+
+/// The Go text of `ErrNoPinTerminal`.
+const NO_PIN_TERMINAL: &str = "this identity needs a PIN and there is no terminal to ask on\n";
+
+#[test]
+fn new_session_helper() {
+    new_session::helper();
+}
+
+// A bundle whose only identity is a plugin stub, with no plugin on PATH and
+// no terminal. restore stops before any plugin starts with the Go text of
+// ErrNoPinTerminal and exit code 1, and writes no file. split to the
+// recorded set, which holds a plugin recipient, starts the plugin before
+// the pin, as in Go. The wrap fails with the Go text of the plugin client,
+// exit code 1, and -out stays empty.
 #[test]
 fn test_bundle_with_only_a_plugin_stub() {
     let dir = BundleDir::new();
@@ -3050,9 +3068,8 @@ fn test_bundle_with_only_a_plugin_stub() {
     )
     .expect("copy the bundle");
 
-    let out = run_with_no_plugin(
+    let (code, out) = new_session::run_in_new_session(
         Path::new(env!("CARGO_BIN_EXE_envelope")),
-        dir.root(),
         &[
             "restore",
             "-identity",
@@ -3062,14 +3079,12 @@ fn test_bundle_with_only_a_plugin_stub() {
             "-out",
             "out.bin",
         ],
+        dir.root(),
+        &[("PATH", "/nonexistent/envelope-acceptance-no-plugin".into())],
     );
-    assert_streams(
-        &out,
-        1,
-        b"",
-        format!("{NOT_INSTALLED}: shards/manifest.age\n").as_bytes(),
-        "restore",
-    );
+    assert_eq!(code, Some(1), "restore: {out:?}");
+    assert!(out.stdout.is_empty(), "restore printed on stdout");
+    assert_stderr(&out, NO_PIN_TERMINAL.as_bytes(), "restore");
     assert!(!dir.path("out.bin").exists(), "restore wrote -out");
     assert!(!dir.path("out.bin.partial").exists(), "a .partial is left");
 
@@ -3091,12 +3106,6 @@ fn test_bundle_with_only_a_plugin_stub() {
     let entries = fs::read_dir(dir.path("new")).expect("-out is made").count();
     assert_eq!(entries, 0, "split wrote a file");
 }
-
-/// The Go diagnosis of the plugin identity of the fixture bundle with no
-/// plugin on `PATH` (`legacy/internal/key/diagnose.go:61`).
-const NOT_INSTALLED: &str = "age plugin binary is not installed: age-plugin-envfixture is not \
-                             installed; install it with Homebrew, Nix, your distro package, or \
-                             cargo install";
 
 /// The Go error of a wrap to `PLUGIN_RECIPIENT` at the position `index`,
 /// with no plugin on `PATH`.

@@ -183,6 +183,8 @@ fn test_transport_is_object_safe_and_gives_a_connection_or_an_error() {
         .expect_err("no such plugin");
     assert_eq!(error.class(), PluginClass::NotFound);
     assert_eq!(error.line(), "other plugin: not found");
+    // A transport that does not implement resolve tells no path.
+    assert_eq!(transport.resolve("envtest"), None);
 }
 
 #[test]

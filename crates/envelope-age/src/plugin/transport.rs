@@ -12,6 +12,7 @@
 
 use core::fmt;
 use std::io::{self, Read, Write};
+use std::path::PathBuf;
 
 use crate::PluginError;
 
@@ -46,6 +47,16 @@ pub trait Transport {
     /// [`PluginClass::NotFound`](crate::PluginClass::NotFound) if the
     /// transport cannot find the plugin binary.
     fn spawn(&self, name: &str, phase: Phase) -> Result<Connection, PluginError>;
+
+    /// Gives the absolute path of the binary that [`Transport::spawn`]
+    /// starts for the plugin `name`, and starts nothing. Go
+    /// `key.ResolvePlugin`. `None` tells that the transport finds no binary
+    /// with an absolute path, or that it cannot tell. The default is
+    /// `None`.
+    fn resolve(&self, name: &str) -> Option<PathBuf> {
+        let _ = name;
+        None
+    }
 }
 
 /// Ends a plugin after the client closes the two streams of the plugin.

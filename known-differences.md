@@ -190,16 +190,24 @@ puts it in the protocol class in each binary. One class is different:
 
 | Input | Go binary | Rust binary |
 |---|---|---|
-| A plugin that sends `msg`, `request-secret`, `request-public` or `confirm`, in a wrap of `bind` or `split`, or in an unwrap of `restore`, `verify`, `split` or `bind -add-recipient` | with a terminal: shows the `msg` text on the terminal and answers `ok`, asks on the terminal for the value of a `request-secret` or a `request-public` and gives it, and answers a `confirm` after it shows the prompt. After 5 seconds with no answer of the plugin, it writes `waiting on age-plugin-<name>...` on the terminal. With no terminal: the answer `fail` | the answer `fail` to each of these commands, also with a terminal. No `waiting on` line. The plugin then gives its own error, for example `age plugin failed: age-plugin-<name> (<path>): <name> plugin: <text of the plugin>` |
+| A plugin that sends `request-secret`, `request-public` or `confirm` in an unwrap of `restore`, `verify`, `split` or `bind -add-recipient`, or one of the four user commands in a wrap of `bind` or `split` | with a terminal: asks on the terminal for a value and gives it, answers a `confirm` after it shows the prompt, and shows the `msg` text of a wrap. With no terminal: the answer `fail` | the answer `fail` to each of these commands, also with a terminal. The plugin then gives its own error, for example `age plugin failed: age-plugin-<name> (<path>): <name> plugin: <text of the plugin>` |
+
+A `msg` in an unwrap shows on the terminal in each binary. Each binary
+writes the wait notice `waiting on age-plugin-<name>...` on the terminal in
+an unwrap. In `bind -add-recipient`, the Go binary can also write the wait
+notice in the wrap after the pin unwrap, because that wrap uses the UI of
+the set. The Rust binary writes no wait notice in a wrap.
 
 The reasons:
 
-- The Go binary gives the client a UI (`key.NewClientUI`). The Rust client
-  has a UI that answers `fail` to each command, the answer of the Go binary
-  with no terminal. A later phase of the port adds the terminal.
-  `age-plugin-yubikey` sends none of these commands in a wrap, so a wrap to
-  its recipient gives the same result in each binary. It asks for the PIN
-  and a touch in an unwrap.
+- The Go binary gives the client a UI (`key.NewClientUI`). The UI of the
+  Rust client in an unwrap writes on the terminal, and it does not read
+  from it yet: it answers `fail` to a request of a value and to a
+  confirmation. The UI of a wrap answers `fail` to each command, the answer
+  of the Go binary with no terminal. A later phase of the port reads the
+  PIN. `age-plugin-yubikey` sends none of these commands in a wrap, so a
+  wrap to its recipient gives the same result in each binary. It asks for
+  the PIN in an unwrap.
 
 ## Plugin identities and hardware recipients
 
@@ -216,28 +224,18 @@ failed attempt is the Go text in each binary:
 
 The test `test_each_diagnosis_is_the_go_text` of
 `crates/envelope/tests/plugin_decrypt.rs` compares the two binaries for each
-mode of the fake plugin that needs no user. The Go binary needs a terminal
-before it starts a plugin, and it prints two more lines. The Rust binary
-does not check for a terminal yet, and it does not print these lines yet.
-Thus these rows are different:
-
-| Input | Go binary | Rust binary |
-|---|---|---|
-| `restore`, `verify`, `split` or `bind -add-recipient` with a plugin identity, and the plugin on `PATH` | stderr `using <path of the plugin>`, then the budget line `this run needs <n> plugin interactions, each of which may prompt`, then the lines of the command | the lines of the command only. The exit code, stdout and the files are the same |
-| The same commands with no terminal, and no native X25519 identity in the set, for example `restore -identity fixtures/v2-plugin-and-native/bundle.txt` | `this identity needs a PIN and there is no terminal to ask on`, exit code 1, before any plugin starts | the plugin starts. With the plugin on `PATH`, the result of the plugin. With no plugin on `PATH`, `age plugin binary is not installed: age-plugin-<name> is not installed; install it with Homebrew, Nix, your distro package, or cargo install: <in>/manifest.age` for `restore` and `verify`, exit code 1, no report, no file changes |
-| `split` with no terminal, a bundle whose only identity is a plugin stub, and no plugin on `PATH`, with a native `-recipient` | `this identity needs a PIN and there is no terminal to ask on`, exit code 1, and an empty `-out` | `identity bundle pin: age plugin binary is not installed: age-plugin-<name> is not installed; …`, exit code 1, and an empty `-out` with mode 0700 |
-| `bind -bundle bundle.txt -add-recipient <native>` with no terminal, a bundle whose only identity is a plugin stub, and no plugin on `PATH` | `this identity needs a PIN and there is no terminal to ask on`, exit code 1 | `identity bundle pin is corrupt: age plugin binary is not installed: age-plugin-<name> is not installed; …`, exit code 1, no file changes |
-| `restore` or `verify` with a bundle that holds a plugin stub and a native identity that opens the set, for example `-identity bundle.txt -identity paper.txt` of `fixtures/v2-plugin-and-native` | stderr `this run needs <n> plugin interactions, each of which may prompt` before the other lines. Exit code 0 | the same exit code, files and stdout. stderr has no line about the plugin |
+mode of the fake plugin that needs no user, on a terminal. Each binary
+prints `using <path>` and the budget line before a plugin starts, and each
+binary stops with no terminal before a plugin starts. The test
+`test_no_terminal_stops_before_any_plugin` compares the two binaries with no
+terminal. The stderr, the exit code and the files are the same.
 
 With no plugin on `PATH`, `split` to a recorded plugin recipient gives the
 same stderr in both binaries: `failed to wrap key for recipient #0: ...`,
 exit code 1, and an empty `-out`.
 
-The reasons:
+These differences stay:
 
-- The terminal check, the `using <path>` line and the budget line are the
-  next step of the port. Until then, the Rust binary starts each plugin
-  that the run needs, and a plugin that needs the user fails.
 - The Go binary quotes the line of a malformed stanza in a plugin error.
   The Rust binary gives the same text with no quoted line, because a line
   of the plugin channel can hold a secret (I-17).
@@ -246,6 +244,10 @@ The reasons:
 - A plugin that gives a file key of another length than 16 bytes fails the
   header MAC check in each binary. The Go text is the age text of the MAC
   check. The Rust text is `malformed age file`.
+- The Rust binary starts a plugin with its absolute path as `argv[0]`. The
+  Go binary gives the name `age-plugin-<name>` as `argv[0]`. The fake plugin
+  logs this value. A plugin that does not read `argv[0]` sees no
+  difference.
 
 ## The text of a cancel
 
@@ -436,12 +438,6 @@ The section of each row gives the reason.
 | `completion/hidden-flag-root` | exit, stdout, stderr | 2, 0 | [Shell completion](#shell-completion) |
 | `completion/hidden-flag-keygen` | exit, stderr | 2, 0 | [Shell completion](#shell-completion) |
 | `hybrid/split-mixed` | files | 1, 1 | [Recipient strings](#recipient-strings) |
-| `plugin/restore` | stderr | 1, 1 | [Plugin identities and hardware recipients](#plugin-identities-and-hardware-recipients) |
-| `plugin/verify` | stderr | 1, 1 | [Plugin identities and hardware recipients](#plugin-identities-and-hardware-recipients) |
-| `plugin/restore-with-paper` | stderr | 0, 0 | [Plugin identities and hardware recipients](#plugin-identities-and-hardware-recipients) |
-| `plugin/verify-with-paper` | stderr | 0, 0 | [Plugin identities and hardware recipients](#plugin-identities-and-hardware-recipients) |
-| `plugin/split-native-recipient` | stderr | 1, 1 | [Plugin identities and hardware recipients](#plugin-identities-and-hardware-recipients) |
-| `plugin/add-recipient` | stderr | 1, 1 | [Plugin identities and hardware recipients](#plugin-identities-and-hardware-recipients) |
 | `env/agedebug-keygen` | stderr | 2, 2 | [AGEDEBUG=plugin](#agedebugplugin) |
 | `env/agedebug-restore` | stderr | 0, 0 | [AGEDEBUG=plugin](#agedebugplugin) |
 | `env/agedebug-recipient` | stderr | 0, 0 | [AGEDEBUG=plugin](#agedebugplugin) |
