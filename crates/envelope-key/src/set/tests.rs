@@ -28,7 +28,7 @@ impl Opener for Bridge<'_, '_> {
     fn decrypt_bytes(&self, blob: &[u8]) -> Result<Vec<u8>, envelope_manifest::Error> {
         self.0
             .decrypt_bytes(blob)
-            .map(|mut plain| std::mem::take(&mut *plain))
+            .map(|mut plain| std::mem::take(plain.expose_mut()))
             .map_err(envelope_manifest::Error::other)
     }
 }
@@ -214,8 +214,25 @@ fn test_decrypt_bytes_gives_the_identity_that_opened_the_blob() {
     let dir = TempDir::new();
     let set = load_lines(&dir, &[age_key_line("b"), age_key_line("a")]);
     let (plain, opener) = set.decrypt_bytes(&age_file("x25519-1")).expect("decrypt");
-    assert_eq!(plain.len(), 1000);
+    assert_eq!(plain.expose().len(), 1000);
     assert_eq!(opener.source(), Some(dir.join("id-1.txt").as_path()));
+}
+
+// The plaintext of a blob is a secret. The Debug output of each decrypt
+// result shows the fixed text of the secret type (I-17).
+#[test]
+fn test_debug_of_decrypted_bytes_shows_no_plaintext() {
+    let dir = TempDir::new();
+    let set = load_lines(&dir, &[age_key_line("a")]);
+    let (plain, _) = set.decrypt_bytes(&age_file("x25519-1")).expect("decrypt");
+    assert_eq!(format!("{plain:?}"), "Secret([REDACTED])");
+    assert_eq!(format!("{plain:#?}"), "Secret([REDACTED])");
+
+    let set = load_lines(&dir, &[set_line("v1-shardset")]);
+    let body = set
+        .manifest_keys()
+        .decrypt_bytes(&manifest_blob("v1-shardset"));
+    assert_eq!(format!("{body:?}"), "Ok(Secret([REDACTED]))");
 }
 
 // TestKeyForV1 with no open: the view has no recorded opener.

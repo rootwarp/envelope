@@ -18,8 +18,9 @@
 
 use std::io::{self, BufRead, ErrorKind, Write};
 
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
+use crate::Secret;
 use crate::error::ChannelError;
 use crate::format::{self, Line, LineSource, ReadFault, Stanza};
 
@@ -38,7 +39,7 @@ const LINE_CAPACITY: usize = 512;
 /// is not cleared on drop. A caller that reads a secret body clears it.
 pub struct StanzaReader<R> {
     src: R,
-    line: Zeroizing<Vec<u8>>,
+    line: Secret<Vec<u8>>,
     broken: bool,
 }
 
@@ -47,7 +48,7 @@ impl<R: BufRead> StanzaReader<R> {
     pub fn new(src: R) -> StanzaReader<R> {
         StanzaReader {
             src,
-            line: Zeroizing::new(Vec::with_capacity(LINE_CAPACITY)),
+            line: Secret::new(Vec::with_capacity(LINE_CAPACITY)),
             broken: false,
         }
     }
@@ -82,7 +83,7 @@ impl<R: BufRead> StanzaReader<R> {
         }
         let mut lines = BufLines {
             src: &mut self.src,
-            line: &mut self.line,
+            line: self.line.expose_mut(),
         };
         format::read_stanza(&mut lines).map_err(|fault| match fault {
             ReadFault::Read(error) => ChannelError::Read(error),
@@ -190,12 +191,14 @@ impl<W: Write> StanzaWriter<W> {
             return Err(ChannelError::InvalidStanza);
         }
         let len = format::marshaled_len(command, args, body.len());
-        let mut out = Zeroizing::new(Vec::with_capacity(len));
+        let mut out = Secret::new(Vec::with_capacity(len));
         format::marshal(command, args, body, &mut |bytes| {
-            out.extend_from_slice(bytes);
+            out.expose_mut().extend_from_slice(bytes);
         });
-        debug_assert_eq!(out.len(), len, "the capacity is the full length");
-        self.dst.write_all(&out).map_err(ChannelError::Write)?;
+        debug_assert_eq!(out.expose().len(), len, "the capacity is the full length");
+        self.dst
+            .write_all(out.expose())
+            .map_err(ChannelError::Write)?;
         self.dst.flush().map_err(ChannelError::Write)
     }
 

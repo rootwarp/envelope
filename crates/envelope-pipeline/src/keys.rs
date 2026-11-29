@@ -87,7 +87,7 @@ impl Opener for Bridge<'_, '_> {
     fn decrypt_bytes(&self, blob: &[u8]) -> Result<Vec<u8>, envelope_manifest::Error> {
         self.0
             .decrypt_bytes(blob)
-            .map(|mut plain| std::mem::take(&mut *plain))
+            .map(|mut plain| std::mem::take(plain.expose_mut()))
             .map_err(envelope_manifest::Error::other)
     }
 }

@@ -4,9 +4,10 @@
 
 use std::fmt;
 
+use envelope_age::Secret;
 use hkdf::Hkdf;
 use sha2::Sha256;
-use zeroize::{ZeroizeOnDrop, Zeroizing};
+use zeroize::ZeroizeOnDrop;
 
 /// The length of a manifest MAC key. Go `MACKeyLen`.
 pub const MAC_KEY_LEN: usize = 32;
@@ -58,13 +59,13 @@ const _: fn(&MacKey) = |key| {
 /// fn needs_clone<T: Clone>() {}
 /// needs_clone::<envelope_key::MacKey>();
 /// ```
-pub struct MacKey(Zeroizing<[u8; MAC_KEY_LEN]>);
+pub struct MacKey(Secret<[u8; MAC_KEY_LEN]>);
 
 impl MacKey {
     /// Gives the bytes of the key. A caller that copies them clears its
     /// copy.
     pub fn as_bytes(&self) -> &[u8; MAC_KEY_LEN] {
-        &self.0
+        self.0.expose()
     }
 }
 
@@ -73,7 +74,7 @@ impl MacKey {
     /// the run. The type has no `Clone`, so that each copy of a key is
     /// explicit.
     pub(crate) fn copy(&self) -> MacKey {
-        MacKey(Zeroizing::new(*self.0))
+        MacKey(Secret::new(*self.0.expose()))
     }
 }
 
@@ -91,9 +92,9 @@ impl fmt::Debug for MacKey {
 /// ten years. Never the raw scalar as the HMAC key: that is a domain
 /// collision with its X25519 use.
 pub(crate) fn derive_scalar_mac_key(scalar: &[u8; 32]) -> MacKey {
-    let mut key = Zeroizing::new([0u8; MAC_KEY_LEN]);
+    let mut key = Secret::new([0u8; MAC_KEY_LEN]);
     Hkdf::<Sha256>::new(Some(MAC_SALT), scalar)
-        .expand(MAC_INFO, key.as_mut_slice())
+        .expand(MAC_INFO, key.expose_mut())
         .expect("HKDF-SHA256 gives up to 8160 bytes, and this is 32");
     MacKey(key)
 }
@@ -102,9 +103,9 @@ pub(crate) fn derive_scalar_mac_key(scalar: &[u8; 32]) -> MacKey {
 /// the salt `envelope` and the info `envelope v2 manifest mac`. Go
 /// `derivePinMACKey`.
 pub(crate) fn derive_pin_mac_key(seed: &[u8; SEED_LEN]) -> MacKey {
-    let mut key = Zeroizing::new([0u8; MAC_KEY_LEN]);
+    let mut key = Secret::new([0u8; MAC_KEY_LEN]);
     Hkdf::<Sha256>::new(Some(MAC_SALT), seed)
-        .expand(PIN_MAC_INFO, key.as_mut_slice())
+        .expand(PIN_MAC_INFO, key.expose_mut())
         .expect("HKDF-SHA256 gives up to 8160 bytes, and this is 32");
     MacKey(key)
 }

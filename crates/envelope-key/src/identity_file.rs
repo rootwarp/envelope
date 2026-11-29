@@ -9,9 +9,8 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use envelope_age::{hybrid, x25519};
+use envelope_age::{Secret, hybrid, x25519};
 use envelope_filetxn::OsError;
-use zeroize::Zeroizing;
 
 use crate::error::Error;
 use crate::identity::{Identity, Kind};
@@ -60,7 +59,7 @@ pub(crate) enum LineKind {
 /// drop, and the `Debug` output shows only the path.
 pub struct IdentityFile {
     path: PathBuf,
-    data: Zeroizing<Vec<u8>>,
+    data: Secret<Vec<u8>>,
 }
 
 impl fmt::Debug for IdentityFile {
@@ -109,13 +108,13 @@ impl IdentityFile {
 
     /// The bytes of the file.
     pub(crate) fn data(&self) -> &[u8] {
-        &self.data
+        self.data.expose()
     }
 
     /// Tells if the bytes start with the header of an identity bundle. See
     /// [`is_bundle`].
     pub fn is_bundle(&self) -> bool {
-        is_bundle(&self.data)
+        is_bundle(self.data.expose())
     }
 
     /// Parses the bytes as exactly one X25519 identity, as Go `Single` does.
@@ -136,7 +135,7 @@ impl IdentityFile {
     pub fn single(&self) -> Result<Identity, Error> {
         let mut found: Option<Identity> = None;
         let mut count = 0usize;
-        for line in Lines::new(&self.data) {
+        for line in Lines::new(self.data.expose()) {
             let Some(line) = line else {
                 // The scan stopped. Go counts the identity lines before the
                 // long line: none gives NotSingleIdentity.
@@ -184,14 +183,14 @@ impl IdentityFile {
     /// - [`Error::InvalidIdentity`] for a line that is not an X25519 or a
     ///   hybrid identity. The error holds no part of the line.
     pub fn natives(&self) -> Result<Vec<Identity>, Error> {
-        if Lines::new(&self.data).any(|line| line.is_none()) {
+        if Lines::new(self.data.expose()).any(|line| line.is_none()) {
             return Err(Error::LineTooLong);
         }
         if self.is_bundle() {
             return Err(Error::InvalidIdentity);
         }
         let mut identities = Vec::new();
-        for line in Lines::new(&self.data).flatten() {
+        for line in Lines::new(self.data.expose()).flatten() {
             let line = trim_end_cr(line);
             if line.is_empty() || line[0] == b'#' {
                 continue;
@@ -217,14 +216,14 @@ impl IdentityFile {
     ///
     /// [`Error::LineTooLong`] for a line of 64 KiB or more, as the Go line
     /// scanner gives it.
-    pub fn lines(&self) -> Result<Vec<Zeroizing<Vec<u8>>>, Error> {
+    pub fn lines(&self) -> Result<Vec<Secret<Vec<u8>>>, Error> {
         let mut lines = Vec::new();
-        for line in Lines::new(&self.data) {
+        for line in Lines::new(self.data.expose()) {
             let line = trim_end_cr(line.ok_or(Error::LineTooLong)?);
             if line.is_empty() || line[0] == b'#' {
                 continue;
             }
-            lines.push(Zeroizing::new(line.to_vec()));
+            lines.push(Secret::new(line.to_vec()));
         }
         Ok(lines)
     }
@@ -279,10 +278,10 @@ impl IdentityFile {
     /// - [`Error::InvalidIdentity`] for a line that is not a plugin, an
     ///   X25519 or a hybrid identity. The error holds no part of the line.
     pub(crate) fn file_identities(&self) -> Result<FileIdentities, Error> {
-        if Lines::new(&self.data).any(|line| line.is_none()) {
+        if Lines::new(self.data.expose()).any(|line| line.is_none()) {
             return Err(Error::LineTooLong);
         }
-        FileIdentities::parse(Lines::new(&self.data).flatten(), &self.path)
+        FileIdentities::parse(Lines::new(self.data.expose()).flatten(), &self.path)
     }
 }
 
@@ -441,15 +440,15 @@ enum ReadError {
 /// Reads `size` bytes from `reader` into one buffer of that size, and then
 /// reads one more byte to find growth. A size over the limit returns before
 /// the first read. A read that is interrupted is done again, as in Go.
-fn read_bounded(reader: &mut impl Read, size: u64) -> Result<Zeroizing<Vec<u8>>, ReadError> {
+fn read_bounded(reader: &mut impl Read, size: u64) -> Result<Secret<Vec<u8>>, ReadError> {
     if size > IDENTITY_FILE_MAX_BYTES {
         return Err(ReadError::TooLarge);
     }
     let len = usize::try_from(size).map_err(|_| ReadError::TooLarge)?;
-    let mut buf = Zeroizing::new(vec![0u8; len]);
+    let mut buf = Secret::new(vec![0u8; len]);
     let mut got = 0;
-    while got < buf.len() {
-        match reader.read(&mut buf[got..]) {
+    while got < buf.expose().len() {
+        match reader.read(&mut buf.expose_mut()[got..]) {
             Ok(0) => break,
             Ok(n) => got += n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -457,16 +456,16 @@ fn read_bounded(reader: &mut impl Read, size: u64) -> Result<Zeroizing<Vec<u8>>,
         }
     }
     // The extra byte is not in the buffer, so it is cleared on drop here.
-    let mut extra = Zeroizing::new([0u8; 1]);
+    let mut extra = Secret::new([0u8; 1]);
     loop {
-        match reader.read(extra.as_mut_slice()) {
+        match reader.read(extra.expose_mut()) {
             Ok(0) => break,
             Ok(_) => return Err(ReadError::TooLarge),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(ReadError::Io(e)),
         }
     }
-    buf.truncate(got);
+    buf.expose_mut().truncate(got);
     Ok(buf)
 }
 
@@ -601,14 +600,14 @@ mod tests {
     fn test_read_bounded_reads_in_chunks_and_retries_an_interrupt() {
         let mut reader = Chunks::new(b"0123456789");
         let data = read_bounded(&mut reader, 10).expect("read");
-        assert_eq!(data.as_slice(), b"0123456789");
-        assert_eq!(data.capacity(), 10, "one buffer of the stat size");
+        assert_eq!(data.expose().as_slice(), b"0123456789");
+        assert_eq!(data.expose().capacity(), 10, "one buffer of the stat size");
     }
 
     #[test]
     fn test_read_bounded_gives_a_short_file() {
         let data = read_bounded(&mut Chunks::new(b"0123"), 10).expect("read");
-        assert_eq!(data.as_slice(), b"0123");
+        assert_eq!(data.expose().as_slice(), b"0123");
     }
 
     // TestReadIdentityFileOverReadReturnsEmptySlice: growth after the stat.
@@ -651,7 +650,7 @@ mod tests {
     fn file(data: &[u8]) -> IdentityFile {
         IdentityFile {
             path: PathBuf::from("id.txt"),
-            data: Zeroizing::new(data.to_vec()),
+            data: Secret::new(data.to_vec()),
         }
     }
 
@@ -778,7 +777,7 @@ mod tests {
             .lines()
             .expect("lines")
             .iter()
-            .map(|line| line.to_vec())
+            .map(|line| line.expose().to_vec())
             .collect();
         assert_eq!(got, [b"b".to_vec(), b"a".to_vec(), b"c".to_vec()]);
         assert!(file(b"# only\n\n").lines().expect("lines").is_empty());
@@ -789,14 +788,24 @@ mod tests {
         // A line that is not UTF-8 is kept, as a Go string keeps it.
         let got = file(b"a\n\xffb\n").lines().expect("lines");
         assert_eq!(got.len(), 2);
-        assert_eq!(got[1].as_slice(), b"\xffb");
+        assert_eq!(got[1].expose().as_slice(), b"\xffb");
+    }
+
+    // Each line is a secret. The Debug output of the lines is the fixed
+    // text of the secret type (I-17).
+    #[test]
+    fn test_debug_of_the_lines_shows_no_line() {
+        let lines = file(b"MARKER-1\nMARKER-2\n").lines();
+        let debug = format!("{lines:?}");
+        assert_eq!(debug, "Ok([Secret([REDACTED]), Secret([REDACTED])])");
+        assert!(!format!("{lines:#?}").contains("MARKER"));
     }
 
     #[test]
     fn test_identity_file_debug_shows_no_content() {
         let file = IdentityFile {
             path: PathBuf::from("id.txt"),
-            data: Zeroizing::new(b"MARKER".to_vec()),
+            data: Secret::new(b"MARKER".to_vec()),
         };
         let debug = format!("{file:?}");
         assert_eq!(debug, r#"IdentityFile { path: "id.txt", .. }"#);

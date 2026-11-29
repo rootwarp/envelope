@@ -34,9 +34,9 @@ use base64::Engine as _;
 use base64::alphabet;
 use base64::engine::general_purpose::STANDARD;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-use envelope_age::KeyError;
+use envelope_age::{KeyError, Secret};
 use envelope_filetxn::{self as filetxn, OsError};
-use zeroize::{ZeroizeOnDrop, Zeroizing};
+use zeroize::ZeroizeOnDrop;
 
 use crate::error::Error;
 use crate::identity::{self, IDENTITY_MODE, Seams};
@@ -80,7 +80,7 @@ const PIN_READER: GeneralPurpose = GeneralPurpose::new(
 /// `Debug` output shows no byte, and its bytes are cleared on drop. It is in
 /// a box from its construction, so a move copies only the pointer. It is
 /// never in a `String`.
-pub(crate) struct Seed(Box<Zeroizing<[u8; SEED_LEN]>>);
+pub(crate) struct Seed(Box<Secret<[u8; SEED_LEN]>>);
 
 // The seed clears its bytes on drop only if the type in its box does. With a
 // type that does not clear on drop, this item does not compile.
@@ -97,14 +97,14 @@ impl fmt::Debug for Seed {
 
 impl Seed {
     fn zeroed() -> Seed {
-        Seed(Box::new(Zeroizing::new([0; SEED_LEN])))
+        Seed(Box::new(Secret::new([0; SEED_LEN])))
     }
 
     /// Makes a new seed from the random source of the system (AD-15). Only
     /// [`new_bundle`] calls this function.
     fn generate() -> Result<Seed, Error> {
         let mut seed = Seed::zeroed();
-        getrandom::fill(seed.0.as_mut_slice()).map_err(|e| Error::Random(KeyError::Random(e)))?;
+        getrandom::fill(seed.0.expose_mut()).map_err(|e| Error::Random(KeyError::Random(e)))?;
         Ok(seed)
     }
 
@@ -113,13 +113,13 @@ impl Seed {
     fn from_plaintext(plaintext: &[u8]) -> Option<Seed> {
         let bytes: &[u8; SEED_LEN] = plaintext.try_into().ok()?;
         let mut seed = Seed::zeroed();
-        seed.0.copy_from_slice(bytes);
+        seed.0.expose_mut().copy_from_slice(bytes);
         Some(seed)
     }
 
     /// The bytes of the seed. A caller that copies them clears its copy.
     pub(crate) fn as_bytes(&self) -> &[u8; SEED_LEN] {
-        &self.0
+        self.0.expose()
     }
 }
 
@@ -144,7 +144,7 @@ pub struct Bundle {
     /// The age ciphertext of the seed, wrapped to the recorded recipients.
     pin: Vec<u8>,
     /// The identity lines, in file order.
-    identities: Vec<Zeroizing<String>>,
+    identities: Vec<Secret<String>>,
 }
 
 impl fmt::Debug for Bundle {
@@ -292,7 +292,7 @@ impl Bundle {
                 continue;
             }
             validate_identity_line(line)?;
-            identities.push(Zeroizing::new(line.to_owned()));
+            identities.push(Secret::new(line.to_owned()));
         }
         if !saw_header {
             return Err(Error::BundleVersion);
@@ -339,7 +339,7 @@ impl Bundle {
     /// The identity lines, in file order. Each line is a secret: do not
     /// show it or copy it into a `String` that is not cleared.
     pub fn identity_lines(&self) -> impl ExactSizeIterator<Item = &str> {
-        self.identities.iter().map(|line| line.as_str())
+        self.identities.iter().map(|line| line.expose().as_str())
     }
 
     /// Encodes the bundle in the write order: the header, the key id, the
@@ -348,7 +348,7 @@ impl Bundle {
     ///
     /// The bytes hold the identity lines, so they are cleared on drop. They
     /// are in one buffer of the exact size.
-    pub fn marshal(&self) -> Zeroizing<Vec<u8>> {
+    pub fn marshal(&self) -> Secret<Vec<u8>> {
         let mac_key_id = lower_hex(&self.mac_key_id);
         let pin = STANDARD.encode(&self.pin);
         let len = BUNDLE_HEADER.len()
@@ -360,18 +360,23 @@ impl Bundle {
                 .map(|r| field_len(RECIPIENT_FIELD, r))
                 .sum::<usize>()
             + field_len(PIN_FIELD, &pin)
-            + self.identities.iter().map(|l| l.len() + 1).sum::<usize>();
-        let mut out = Zeroizing::new(Vec::with_capacity(len));
-        out.extend_from_slice(BUNDLE_HEADER.as_bytes());
-        out.push(b'\n');
-        push_field(&mut out, MAC_KEY_ID_FIELD, &mac_key_id);
+            + self
+                .identities
+                .iter()
+                .map(|l| l.expose().len() + 1)
+                .sum::<usize>();
+        let mut out = Secret::new(Vec::with_capacity(len));
+        let buf = out.expose_mut();
+        buf.extend_from_slice(BUNDLE_HEADER.as_bytes());
+        buf.push(b'\n');
+        push_field(buf, MAC_KEY_ID_FIELD, &mac_key_id);
         for recipient in &self.recipients {
-            push_field(&mut out, RECIPIENT_FIELD, recipient);
+            push_field(buf, RECIPIENT_FIELD, recipient);
         }
-        push_field(&mut out, PIN_FIELD, &pin);
+        push_field(buf, PIN_FIELD, &pin);
         for line in &self.identities {
-            out.extend_from_slice(line.as_bytes());
-            out.push(b'\n');
+            buf.extend_from_slice(line.expose().as_bytes());
+            buf.push(b'\n');
         }
         out
     }
@@ -444,7 +449,7 @@ impl Bundle {
 
     fn write_new_with(&mut self, path: &Path, seams: Seams) -> Result<(), Error> {
         let data = self.checked_marshal()?;
-        identity::write_new_0600(path, &data, seams)?;
+        identity::write_new_0600(path, data.expose(), seams)?;
         self.path = Some(path.to_path_buf());
         Ok(())
     }
@@ -507,9 +512,14 @@ impl Bundle {
             }
             Err(e) => return Err(e.into()),
         };
-        if let Err(error) =
-            identity::write_opened(&txn, file, &tmp, &data, fail_write.as_deref(), sync_file)
-        {
+        if let Err(error) = identity::write_opened(
+            &txn,
+            file,
+            &tmp,
+            data.expose(),
+            fail_write.as_deref(),
+            sync_file,
+        ) {
             // The error of the write is the error of the command.
             let _ = txn.abort();
             return Err(error);
@@ -527,12 +537,12 @@ impl Bundle {
     /// Gives the bytes of [`Bundle::marshal`] after a check that
     /// [`Bundle::parse`] reads them. Thus a write never makes a bundle that a
     /// read refuses. The bundle does not change.
-    fn checked_marshal(&self) -> Result<Zeroizing<Vec<u8>>, Error> {
+    fn checked_marshal(&self) -> Result<Secret<Vec<u8>>, Error> {
         let data = self.marshal();
-        if data.len() > BUNDLE_MAX_BYTES {
+        if data.expose().len() > BUNDLE_MAX_BYTES {
             return Err(Error::BundleTooLarge);
         }
-        Bundle::parse(&data)?;
+        Bundle::parse(data.expose())?;
         Ok(data)
     }
 }
@@ -586,7 +596,7 @@ pub(crate) fn unwrap_pin(
     let (plaintext, _) = set
         .decrypt_bytes(pin)
         .map_err(|e| Error::PinCorrupt(Some(Box::new(e))))?;
-    checked_seed(&plaintext, want_id)
+    checked_seed(plaintext.expose(), want_id)
 }
 
 /// Copies the plaintext of a pin into a seed and checks that the seed
@@ -667,7 +677,7 @@ fn decode_pin(value: &str) -> Result<Vec<u8>, Error> {
 /// Checks each identity line of a new bundle and copies it into a value that
 /// is cleared on drop. A trailing carriage return is removed. Go
 /// `normalizeIdentityLines`.
-fn normalize_identity_lines<S: AsRef<str>>(lines: &[S]) -> Result<Vec<Zeroizing<String>>, Error> {
+fn normalize_identity_lines<S: AsRef<str>>(lines: &[S]) -> Result<Vec<Secret<String>>, Error> {
     let mut out = Vec::with_capacity(lines.len());
     for line in lines {
         let line = line.as_ref().trim_end_matches('\r');
@@ -675,7 +685,7 @@ fn normalize_identity_lines<S: AsRef<str>>(lines: &[S]) -> Result<Vec<Zeroizing<
             return Err(Error::InvalidIdentity);
         }
         validate_identity_line(line)?;
-        out.push(Zeroizing::new(line.to_owned()));
+        out.push(Secret::new(line.to_owned()));
     }
     if out.is_empty() {
         return Err(Error::InvalidIdentity);

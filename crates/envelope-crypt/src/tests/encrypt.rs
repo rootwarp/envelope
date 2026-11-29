@@ -209,7 +209,19 @@ fn test_encrypt_bytes_decrypt_bytes_round_trip() {
     let plain = random_bytes(64);
     let ct = encrypt_bytes(&plain, &[&id.to_recipient()]).expect("encrypt");
     let got = decrypt_bytes(&ct, &id).expect("decrypt");
-    assert_same_bytes(&got, &plain, "round trip");
+    assert_same_bytes(got.expose(), &plain, "round trip");
+}
+
+// The plaintext is a secret: its Debug output is the fixed text of the
+// secret type, also in a failed `expect` or `assert_eq!` (I-17).
+#[test]
+fn test_debug_of_decrypted_bytes_shows_no_plaintext() {
+    let id = identity();
+    let plain = random_bytes(64);
+    let ct = encrypt_bytes(&plain, &[&id.to_recipient()]).expect("encrypt");
+    let got = decrypt_bytes(&ct, &id);
+    assert_eq!(format!("{got:?}"), "Ok(Secret([REDACTED]))");
+    assert_eq!(format!("{got:#?}"), "Ok(\n    Secret([REDACTED]),\n)");
 }
 
 #[test]

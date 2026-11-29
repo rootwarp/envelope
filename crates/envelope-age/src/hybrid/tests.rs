@@ -3,6 +3,7 @@
 //! prove.
 
 use super::*;
+use crate::Secret;
 use crate::bech::tests::groups;
 use crate::encrypt::Recipient as _;
 use crate::{DecryptError, Identity as _, seal_header, x25519};
@@ -36,7 +37,7 @@ fn recipient_string(public: &[u8]) -> String {
 }
 
 /// Gives the identity string of the bytes `seed`, of each length.
-fn identity_string(seed: &[u8]) -> Zeroizing<String> {
+fn identity_string(seed: &[u8]) -> Secret<String> {
     bech::to_upper_secret(IDENTITY_HRP, seed)
 }
 
@@ -67,13 +68,16 @@ fn test_generate_round_trips_through_the_identity_string() {
     let recipient = identity.to_recipient();
 
     let line = identity.to_identity_string();
-    let parsed = parse_identity(&line).expect("parse identity");
+    let parsed = parse_identity(line.expose()).expect("parse identity");
     // The messages print no key, so that no test log holds a secret.
     assert!(
-        *parsed.to_identity_string() == *line,
+        *parsed.to_identity_string().expose() == *line.expose(),
         "the identity string differs"
     );
-    assert!(*parsed.seed == *identity.seed, "the seed differs");
+    assert!(
+        *parsed.seed.expose() == *identity.seed.expose(),
+        "the seed differs"
+    );
     assert_eq!(parsed.to_recipient(), recipient);
 
     let r1 = parse_recipient(&recipient.to_string()).expect("parse recipient");
@@ -88,7 +92,7 @@ fn test_generate_uses_the_random_bytes() {
         Ok(())
     })
     .expect("generate");
-    assert!(*identity.seed == test_seed(), "the seed differs");
+    assert!(*identity.seed.expose() == test_seed(), "the seed differs");
     assert_eq!(identity.to_recipient(), test_identity().to_recipient());
 }
 
@@ -103,7 +107,10 @@ fn test_generate_random_failure_gives_random_error() {
 fn test_generate_gives_new_seeds() {
     let a = Identity::generate().expect("generate");
     let b = Identity::generate().expect("generate");
-    assert!(*a.seed != *b.seed, "two identities are equal");
+    assert!(
+        *a.seed.expose() != *b.seed.expose(),
+        "two identities are equal"
+    );
     assert_ne!(a.to_recipient(), b.to_recipient());
 }
 
@@ -118,9 +125,12 @@ fn test_to_recipient_is_the_public_key_of_the_seed() {
 #[test]
 fn test_identity_string_is_uppercase_with_prefix() {
     let line = test_identity().to_identity_string();
-    assert!(line.starts_with("AGE-SECRET-KEY-PQ-1"), "wrong prefix");
-    assert_eq!(*line, line.to_ascii_uppercase());
-    assert_eq!(line.len(), IDENTITY_HRP.len() + 1 + 52 + 6);
+    assert!(
+        line.expose().starts_with("AGE-SECRET-KEY-PQ-1"),
+        "wrong prefix"
+    );
+    assert_eq!(*line.expose(), line.expose().to_ascii_uppercase());
+    assert_eq!(line.expose().len(), IDENTITY_HRP.len() + 1 + 52 + 6);
 }
 
 #[test]
@@ -140,7 +150,10 @@ fn test_parse_recipient_of_the_fixture_gives_the_same_string() {
 
 #[test]
 fn test_parse_identity_lowercase_is_unknown_type() {
-    let line = test_identity().to_identity_string().to_ascii_lowercase();
+    let line = test_identity()
+        .to_identity_string()
+        .expose()
+        .to_ascii_lowercase();
     assert_eq!(
         parse_identity(&line).map(|_| ()),
         Err(KeyError::MalformedSecretKey(Malformed::Type))
@@ -163,7 +176,7 @@ fn test_parse_recipient_uppercase_is_invalid_type() {
 fn test_parse_x25519_strings_are_unknown_type() {
     let x25519 = x25519::Identity::generate().expect("generate");
     assert_eq!(
-        parse_identity(&x25519.to_identity_string()).map(|_| ()),
+        parse_identity(x25519.to_identity_string().expose()).map(|_| ()),
         Err(KeyError::MalformedSecretKey(Malformed::Type))
     );
     assert_eq!(
@@ -177,14 +190,14 @@ fn test_parse_x25519_strings_are_unknown_type() {
         Err(KeyError::MalformedSecretKey(Malformed::Type))
     );
     assert_eq!(
-        parse_recipient(&identity.to_identity_string()).map(|_| ()),
+        parse_recipient(identity.to_identity_string().expose()).map(|_| ()),
         Err(KeyError::MalformedRecipient(Malformed::Type))
     );
 }
 
 #[test]
 fn test_parse_wrong_checksum_is_refused() {
-    let mut line = test_identity().to_identity_string().to_string();
+    let mut line = test_identity().to_identity_string().expose().to_string();
     let last = line.pop().expect("not empty");
     line.push(if last == 'Q' { 'P' } else { 'Q' });
     assert_eq!(
@@ -204,7 +217,7 @@ fn test_parse_wrong_checksum_is_refused() {
 fn test_parse_identity_wrong_length_is_invalid_hybrid_key() {
     for len in [0, 31, 33, 64] {
         assert_eq!(
-            parse_identity(&identity_string(&vec![7; len])).map(|_| ()),
+            parse_identity(identity_string(&vec![7; len]).expose()).map(|_| ()),
             Err(KeyError::MalformedSecretKey(Malformed::HybridKey)),
             "{len}"
         );
@@ -589,5 +602,18 @@ fn test_seal_header_hybrid_and_x25519_gives_the_label_error() {
             "incompatible recipients: can't mix post-quantum and classic recipients, \
              or the file would be vulnerable to quantum computers"
         );
+    }
+}
+
+#[test]
+fn test_debug_of_the_identity_string_shows_no_part_of_it() {
+    let identity = test_identity();
+    let line = identity.to_identity_string();
+    // The human-readable part and the separator are public.
+    let data = &line.expose()[IDENTITY_HRP.as_str().len() + 1..];
+    for text in [format!("{line:?}"), format!("{line:#?}")] {
+        assert!(text.contains("REDACTED"), "no redacted text");
+        crate::secret::tests::assert_hides(&text, data.as_bytes());
+        crate::secret::tests::assert_hides(&text, identity.seed.expose());
     }
 }

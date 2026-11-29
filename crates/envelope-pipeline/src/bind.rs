@@ -16,11 +16,10 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use envelope_key::{Bundle, IdentityFile, Set, new_bundle, parse_recipients};
+use envelope_key::{Bundle, IdentityFile, Secret, Set, new_bundle, parse_recipients};
 
 use crate::Session;
 use crate::error::Error;
@@ -235,15 +234,15 @@ fn report(path: &Path, bundle: &Bundle) -> BindReport {
 }
 
 /// Reads the identity lines of each file of `paths`, in path order. Go
-/// `readIdentityLines`. Each line is cleared on drop. The crate graph does
-/// not let this crate name the type of `envelope-key` that clears it (D2).
+/// `readIdentityLines`. Each line is a [`Secret`], so it is cleared on drop
+/// and its `Debug` output shows no part of it.
 ///
 /// # Errors
 ///
 /// - [`envelope_key::Error::InvalidIdentity`] for no path, and for a file
 ///   with no identity line.
 /// - The errors of [`IdentityFile::read`] and [`IdentityFile::lines`].
-fn identity_lines(paths: &[PathBuf]) -> Result<Vec<impl Deref<Target = Vec<u8>>>, Error> {
+fn identity_lines(paths: &[PathBuf]) -> Result<Vec<Secret<Vec<u8>>>, Error> {
     if paths.is_empty() {
         return Err(envelope_key::Error::InvalidIdentity.into());
     }
@@ -266,11 +265,12 @@ fn identity_lines(paths: &[PathBuf]) -> Result<Vec<impl Deref<Target = Vec<u8>>>
 ///
 /// [`envelope_key::Error::InvalidIdentity`] for a line that is not UTF-8.
 /// The error holds no part of the line.
-fn as_strs(lines: &[impl Deref<Target = Vec<u8>>]) -> Result<Vec<&str>, Error> {
+fn as_strs(lines: &[Secret<Vec<u8>>]) -> Result<Vec<&str>, Error> {
     lines
         .iter()
         .map(|line| {
-            std::str::from_utf8(line).map_err(|_| envelope_key::Error::InvalidIdentity.into())
+            std::str::from_utf8(line.expose())
+                .map_err(|_| envelope_key::Error::InvalidIdentity.into())
         })
         .collect()
 }

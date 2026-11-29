@@ -57,9 +57,18 @@ fn test_valid_plugin_name_gives_the_go_result() {
 #[test]
 fn test_encode_identity_gives_an_uppercase_string() {
     let s = encode_identity("EnvTest", &[1]).expect("valid name");
-    assert!(s.starts_with("AGE-PLUGIN-ENVTEST-1"), "{}", s.as_str());
-    assert_eq!(s.to_ascii_uppercase(), *s);
-    assert_eq!(*encode_identity("envtest", &[1]).expect("valid name"), *s);
+    assert!(
+        s.expose().starts_with("AGE-PLUGIN-ENVTEST-1"),
+        "{}",
+        s.expose().as_str()
+    );
+    assert_eq!(s.expose().to_ascii_uppercase(), *s.expose());
+    assert_eq!(
+        *encode_identity("envtest", &[1])
+            .expect("valid name")
+            .expose(),
+        *s.expose()
+    );
 }
 
 #[test]
@@ -91,9 +100,9 @@ fn test_encode_long_name_gives_none() {
 fn test_parse_identity_gives_the_lowercase_name_and_the_data() {
     for data in [&[][..], &[0], &[1, 2, 3], &[0xff; 100]] {
         let s = encode_identity("Env.Test_1", data).expect("valid name");
-        let (name, got) = parse_identity(&s).expect("parse");
+        let (name, got) = parse_identity(s.expose()).expect("parse");
         assert_eq!(name, "env.test_1");
-        assert_eq!(got.as_slice(), data);
+        assert_eq!(got.expose().as_slice(), data);
     }
 }
 
@@ -113,14 +122,14 @@ fn test_parse_identity_refuses_each_class() {
     let s = encode_identity("envtest", &[1, 2, 3]).expect("valid name");
     let recipient = encode_recipient("envtest", &[1, 2, 3]).expect("valid name");
     let cases = [
-        (s.to_ascii_lowercase(), PluginKeyError::NotIdentity),
+        (s.expose().to_ascii_lowercase(), PluginKeyError::NotIdentity),
         (recipient, PluginKeyError::NotIdentity),
         (
-            s[..s.len() - 1].to_owned(),
+            s.expose()[..s.expose().len() - 1].to_owned(),
             PluginKeyError::IdentityEncoding(Malformed::Checksum),
         ),
         (
-            format!("{}q", &s[..s.len() - 1]),
+            format!("{}q", &s.expose()[..s.expose().len() - 1]),
             PluginKeyError::IdentityEncoding(Malformed::MixedCase),
         ),
         (
@@ -139,7 +148,7 @@ fn test_parse_recipient_refuses_each_class() {
     let identity = encode_identity("envtest", &[1, 2, 3]).expect("valid name");
     let cases = [
         (s.to_ascii_uppercase(), PluginKeyError::NotRecipient),
-        (identity.to_string(), PluginKeyError::NotRecipient),
+        (identity.expose().to_string(), PluginKeyError::NotRecipient),
         (
             s[..s.len() - 1].to_owned(),
             PluginKeyError::RecipientEncoding(Malformed::Checksum),
@@ -200,8 +209,8 @@ fn test_parse_error_holds_no_input() {
     let identity = encode_identity(marker, &[1]).expect("valid name");
     let recipient = encode_recipient(marker, &[1]).expect("valid name");
     let inputs = [
-        identity.to_ascii_lowercase(),
-        identity[..identity.len() - 1].to_owned(),
+        identity.expose().to_ascii_lowercase(),
+        identity.expose()[..identity.expose().len() - 1].to_owned(),
         recipient.to_ascii_uppercase(),
         recipient[..recipient.len() - 1].to_owned(),
     ];
@@ -215,5 +224,31 @@ fn test_parse_error_holds_no_input() {
                 assert!(!text.to_ascii_uppercase().contains(marker), "{text}");
             }
         }
+    }
+}
+
+#[test]
+fn test_debug_of_an_encoded_identity_shows_no_part_of_it() {
+    let data: Vec<u8> = (0x40..0x60).collect();
+    let identity = encode_identity("envtest", &data);
+    let line = encode_identity("envtest", &data).expect("valid name");
+    for text in [format!("{identity:?}"), format!("{identity:#?}")] {
+        assert!(text.contains("REDACTED"), "no redacted text");
+        // The human-readable part is public. The data part is the secret.
+        let secret = &line.expose().as_bytes()["AGE-PLUGIN-ENVTEST-1".len()..];
+        crate::secret::tests::assert_hides(&text, secret);
+        crate::secret::tests::assert_hides(&text, &data);
+    }
+}
+
+#[test]
+fn test_debug_of_parsed_identity_data_shows_no_part_of_it() {
+    let data: Vec<u8> = (0x40..0x60).collect();
+    let line = encode_identity("envtest", &data).expect("valid name");
+    let parsed = parse_identity(line.expose());
+    for text in [format!("{parsed:?}"), format!("{parsed:#?}")] {
+        assert!(text.contains("envtest"), "the name is public: {text}");
+        assert!(text.contains("REDACTED"), "no redacted text");
+        crate::secret::tests::assert_hides(&text, &data);
     }
 }

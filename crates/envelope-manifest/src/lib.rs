@@ -68,6 +68,7 @@
 #![forbid(unsafe_code)]
 
 mod b64;
+mod clear;
 mod error;
 mod json;
 mod manifest;

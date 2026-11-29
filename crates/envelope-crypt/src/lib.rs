@@ -49,8 +49,9 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
-use envelope_age::{DecryptError, EncryptError, Identity, Recipient, SealedHeader, StreamReader};
-use zeroize::Zeroizing;
+use envelope_age::{
+    DecryptError, EncryptError, Identity, Recipient, SealedHeader, Secret, StreamReader,
+};
 
 /// The cap of [`decrypt_bytes`]: 1 MiB, for the blob and for the plaintext.
 /// A payload decrypt streams to a file and has no cap. Go `MaxBytes`.
@@ -310,16 +311,16 @@ pub fn decrypt<R: Read, W: Write + ?Sized>(
 ///
 /// The first error of a read or a write that is not an interrupt.
 pub fn copy<R: Read + ?Sized, W: Write + ?Sized>(src: &mut R, dst: &mut W) -> io::Result<u64> {
-    let mut buf = Zeroizing::new(vec![0u8; COPY_BUFFER]);
+    let mut buf = Secret::new(vec![0u8; COPY_BUFFER]);
     let mut total = 0u64;
     loop {
-        let n = match src.read(&mut buf) {
+        let n = match src.read(buf.expose_mut()) {
             Ok(0) => return Ok(total),
             Ok(n) => n,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         };
-        dst.write_all(&buf[..n])?;
+        dst.write_all(&buf.expose()[..n])?;
         total += n as u64;
     }
 }
@@ -329,8 +330,8 @@ pub fn copy<R: Read + ?Sized, W: Write + ?Sized>(src: &mut R, dst: &mut W) -> io
 /// The cap applies before the header parser runs, so a hostile blob cannot
 /// make a large header buffer. The plaintext comes back only after the full
 /// read succeeds: the reader checks each 64 KiB chunk when it reads it, so
-/// an earlier return would give unauthenticated bytes. The plaintext is
-/// cleared on drop.
+/// an earlier return would give unauthenticated bytes. The plaintext is a
+/// [`Secret`]: it is cleared on drop, and its `Debug` output shows no byte.
 ///
 /// # Errors
 ///
@@ -338,7 +339,7 @@ pub fn copy<R: Read + ?Sized, W: Write + ?Sized>(src: &mut R, dst: &mut W) -> io
 ///   [`MAX_BYTES`]. A blob over the cap does not reach the identity.
 /// - The errors of [`open`].
 /// - [`Error::Io`] for a payload failure.
-pub fn decrypt_bytes(blob: &[u8], identity: &dyn Identity) -> Result<Zeroizing<Vec<u8>>, Error> {
+pub fn decrypt_bytes(blob: &[u8], identity: &dyn Identity) -> Result<Secret<Vec<u8>>, Error> {
     if blob.len() > MAX_BYTES {
         return Err(Error::BlobTooLarge);
     }
@@ -350,13 +351,13 @@ pub fn decrypt_bytes(blob: &[u8], identity: &dyn Identity) -> Result<Zeroizing<V
 /// Reads `reader` to its end with a cap of [`MAX_BYTES`]. The function reads
 /// at most one byte more than the cap. `capacity` is the first size of the
 /// buffer.
-fn read_capped(reader: impl Read, capacity: usize) -> Result<Zeroizing<Vec<u8>>, Error> {
-    let mut plain = Zeroizing::new(Vec::with_capacity(capacity.min(MAX_BYTES + 1)));
+fn read_capped(reader: impl Read, capacity: usize) -> Result<Secret<Vec<u8>>, Error> {
+    let mut plain = Secret::new(Vec::with_capacity(capacity.min(MAX_BYTES + 1)));
     reader
         .take(MAX_BYTES as u64 + 1)
-        .read_to_end(&mut plain)
+        .read_to_end(plain.expose_mut())
         .map_err(Error::Io)?;
-    if plain.len() > MAX_BYTES {
+    if plain.expose().len() > MAX_BYTES {
         return Err(Error::BlobTooLarge);
     }
     Ok(plain)

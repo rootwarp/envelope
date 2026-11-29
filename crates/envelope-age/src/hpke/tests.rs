@@ -152,11 +152,14 @@ fn test_vector_key_schedule_gives_key_and_base_nonce() {
         &field(&vector, "shared_secret"),
         &field(&vector, "info"),
     );
-    assert_eq!(context.key.as_slice(), field(&vector, "key"));
-    assert_eq!(context.base_nonce.as_slice(), field(&vector, "base_nonce"));
+    assert_eq!(context.key.expose().as_slice(), field(&vector, "key"));
+    assert_eq!(
+        context.base_nonce.expose().as_slice(),
+        field(&vector, "base_nonce")
+    );
     let (_, _, nonce, _) = first_encryption(&vector);
     assert_eq!(
-        context.base_nonce.as_slice(),
+        context.base_nonce.expose().as_slice(),
         nonce,
         "the first nonce is the base nonce"
     );
@@ -218,7 +221,7 @@ fn dhkem_x25519_shared_secret(vector: &Value) -> [u8; 32] {
     let mut shared = [0u8; 32];
     labeled_expand(
         &suite_id,
-        prk.as_slice(),
+        prk.expose().as_slice(),
         b"shared_secret",
         &kem_context,
         &mut shared,
@@ -266,7 +269,7 @@ fn test_rfc9180_key_schedule_gives_the_accumulated_encryptions() {
     for seq in 0..1000 {
         let aad = draw(&mut source);
         let plaintext = draw(&mut source);
-        let nonce = nonce(&context.base_nonce, seq);
+        let nonce = nonce(context.base_nonce.expose(), seq);
         let ciphertext = context.seal_with_nonce(&nonce, &aad, &plaintext);
         if seq == 0 {
             assert_eq!(

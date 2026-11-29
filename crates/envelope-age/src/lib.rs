@@ -225,7 +225,10 @@
 //! # Secrets
 //!
 //! A type that holds a secret has no `Clone`, and its `Debug` output shows
-//! no content. Its memory is cleared when it is dropped (AD-6). This applies
+//! no content. Its memory is cleared when it is dropped (AD-6). Each secret
+//! value that a function of the workspace gives is a [`Secret`]. Its
+//! `Debug` output is the fixed text `Secret([REDACTED])`, it has no
+//! `Display`, and only [`Secret::expose`] gives the value (I-17). This applies
 //! to [`FileKey`], to the identities, to the key and the plaintext buffer
 //! of the [`StreamReader`], and to the payload key of the [`SealedHeader`]
 //! and the [`StreamWriter`]. It also applies to a plugin identity string and
@@ -259,6 +262,7 @@ mod hpke;
 pub mod hybrid;
 pub mod plugin;
 mod primitives;
+mod secret;
 mod stream;
 #[cfg(test)]
 mod testkit;
@@ -273,4 +277,5 @@ pub use error::{
 };
 pub use format::Stanza;
 pub use primitives::FileKey;
+pub use secret::Secret;
 pub use stream::{StreamReader, StreamWriter, VecDestination};

@@ -74,7 +74,7 @@ pub(crate) fn seal_file(file_key: &[u8; 16], stanzas: Vec<Stanza>, plaintext: &[
     let nonce = [0x42; PAYLOAD_NONCE_SIZE];
     out.extend_from_slice(&nonce);
     let key = primitives::payload_key(&FileKey::new(file_key), &nonce);
-    out.extend_from_slice(&seal_payload(&key, plaintext));
+    out.extend_from_slice(&seal_payload(key.expose(), plaintext));
     out
 }
 
@@ -92,7 +92,7 @@ pub(crate) fn header_bytes(header: &Header) -> Vec<u8> {
 fn header_mac(file_key: &[u8; 16], header: &Header) -> [u8; 32] {
     use hmac::{KeyInit, Mac};
     let key = primitives::hkdf_sha256(None, file_key, b"header");
-    let mut mac = <hmac::Hmac<sha2::Sha256> as KeyInit>::new_from_slice(key.as_slice())
+    let mut mac = <hmac::Hmac<sha2::Sha256> as KeyInit>::new_from_slice(key.expose().as_slice())
         .expect("key of each length");
     header.marshal_without_mac(|b| mac.update(b));
     mac.finalize().into_bytes().into()
@@ -109,7 +109,7 @@ pub(crate) fn wrap_x25519(file_key: &[u8; 16], public: &[u8; 32], ephemeral: [u8
     Stanza {
         tag: "X25519".to_owned(),
         args: vec![format::encode(&share)],
-        body: seal(&key, &[0; 12], file_key),
+        body: seal(key.expose(), &[0; 12], file_key),
     }
 }
 

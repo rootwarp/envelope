@@ -29,6 +29,7 @@ fn new_hybrid_line() -> String {
     hybrid::Identity::generate()
         .expect("generate")
         .to_identity_string()
+        .expose()
         .to_string()
 }
 
@@ -169,7 +170,7 @@ fn test_set_of_two_hybrid_identities_decrypts_with_each() {
             .encrypt_bytes(b"hybrid")
             .expect("encrypt");
         let (plain, opener) = set.decrypt_bytes(&blob).expect("decrypt");
-        assert_eq!(plain.as_slice(), b"hybrid");
+        assert_eq!(plain.expose().as_slice(), b"hybrid");
         assert!(std::ptr::eq(opener, identity), "another identity opened");
     }
 }

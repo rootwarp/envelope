@@ -21,8 +21,9 @@ use core::fmt;
 use core::str::FromStr;
 
 use bech32::Hrp;
-use zeroize::{ZeroizeOnDrop, Zeroizing};
+use zeroize::ZeroizeOnDrop;
 
+use crate::Secret;
 use crate::bech;
 use crate::error::{
     EncryptError, InvalidStanza, KeyError, Malformed, POSTQUANTUM_LABEL, UnwrapError,
@@ -174,7 +175,7 @@ impl fmt::Display for Recipient {
 /// needs_clone::<envelope_age::hybrid::Identity>();
 /// ```
 pub struct Identity {
-    seed: Zeroizing<[u8; SEED_SIZE]>,
+    seed: Secret<[u8; SEED_SIZE]>,
     key: hpke::PrivateKey,
 }
 
@@ -194,14 +195,14 @@ impl Identity {
     fn generate_with(
         fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
     ) -> Result<Identity, KeyError> {
-        let mut seed = Zeroizing::new([0u8; SEED_SIZE]);
-        fill(seed.as_mut_slice()).map_err(KeyError::Random)?;
-        Ok(Identity::from_seed(&seed))
+        let mut seed = Secret::new([0u8; SEED_SIZE]);
+        fill(seed.expose_mut()).map_err(KeyError::Random)?;
+        Ok(Identity::from_seed(seed.expose()))
     }
 
     fn from_seed(seed: &[u8; SEED_SIZE]) -> Identity {
         Identity {
-            seed: Zeroizing::new(*seed),
+            seed: Secret::new(*seed),
             key: hpke::PrivateKey::from_seed(seed),
         }
     }
@@ -215,9 +216,10 @@ impl Identity {
 
     /// Gives the identity string. This is `String` of the Go library.
     ///
-    /// The string is a secret. Its memory is cleared when it is dropped.
-    pub fn to_identity_string(&self) -> Zeroizing<String> {
-        bech::to_upper_secret(IDENTITY_HRP, self.seed.as_slice())
+    /// The string is a [`Secret`]. Its memory is cleared when it is dropped,
+    /// and its `Debug` output shows no part of it.
+    pub fn to_identity_string(&self) -> Secret<String> {
+        bech::to_upper_secret(IDENTITY_HRP, self.seed.expose())
     }
 
     /// Unwraps the file key from one stanza, as `HybridIdentity.unwrap` of
@@ -287,10 +289,10 @@ impl FromStr for Identity {
     /// `AGE-SECRET-KEY-PQ-`, and with [`Malformed::HybridKey`] for a seed
     /// that is not 32 bytes. The error holds no part of the string.
     fn from_str(s: &str) -> Result<Identity, KeyError> {
-        let mut seed = Zeroizing::new([0u8; SEED_SIZE]);
-        bech::decode_key(s, IDENTITY_HRP, seed.as_mut_slice())
+        let mut seed = Secret::new([0u8; SEED_SIZE]);
+        bech::decode_key(s, IDENTITY_HRP, seed.expose_mut())
             .map_err(|reason| KeyError::MalformedSecretKey(hybrid_reason(reason)))?;
-        Ok(Identity::from_seed(&seed))
+        Ok(Identity::from_seed(seed.expose()))
     }
 }
 

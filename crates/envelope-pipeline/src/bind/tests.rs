@@ -70,7 +70,7 @@ fn seed(identity: &Path, bundle: &Path) -> Vec<u8> {
     let (plain, _) = set
         .decrypt_bytes(read_bundle(bundle).pin())
         .expect("unwrap the pin");
-    plain.to_vec()
+    plain.expose().to_vec()
 }
 
 /// The identity lines of the file `path`, as the bundle records them.

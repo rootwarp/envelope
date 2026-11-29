@@ -6,8 +6,9 @@ use std::fmt;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
-use zeroize::{ZeroizeOnDrop, Zeroizing};
+use zeroize::ZeroizeOnDrop;
 
+use crate::clear::ClearOnDrop;
 use crate::error::Error;
 use crate::json;
 
@@ -218,34 +219,41 @@ impl Manifest {
 
 // The MAC key clears its bytes on drop only if the type of its field does
 // (AD-6). With a field type that does not clear on drop, this item does not
-// compile.
+// compile. The test of the drop of `ClearOnDrop` checks the clear itself.
 const _: fn(&MacKey) = |key| {
     fn clears_on_drop<T: ZeroizeOnDrop>(_: &T) {}
     clears_on_drop(&key.0);
 };
 
+// A MAC key with no drop glue cannot clear its bytes.
+const _: () = assert!(core::mem::needs_drop::<MacKey>());
+
 /// The HMAC-SHA256 key of a manifest.
 ///
 /// The key is a secret (AD-6). It has no `Clone`. Its `Debug` output shows
-/// no byte. Its bytes are cleared when it is dropped.
+/// no byte. Its bytes are cleared when it is dropped. The crate depends on
+/// no workspace crate (D4), so the key does not use the secret type of
+/// `envelope-age`.
 ///
 /// ```compile_fail
 /// fn needs_clone<T: Clone>() {}
 /// needs_clone::<envelope_manifest::MacKey>();
 /// ```
-pub struct MacKey(Zeroizing<[u8; MAC_LEN]>);
+pub struct MacKey(ClearOnDrop<[u8; MAC_LEN]>);
 
 impl MacKey {
     /// Makes a MAC key from its bytes. The caller clears its own copy.
     pub fn new(bytes: &[u8; MAC_LEN]) -> MacKey {
-        MacKey(Zeroizing::new(*bytes))
+        MacKey(ClearOnDrop::new(*bytes))
     }
 
     /// Gives the bytes of the key.
     pub(crate) fn as_bytes(&self) -> &[u8; MAC_LEN] {
-        &self.0
+        self.0.get()
     }
 }
+
+impl ZeroizeOnDrop for MacKey {}
 
 impl fmt::Debug for MacKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

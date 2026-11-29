@@ -21,8 +21,9 @@ use core::str::FromStr;
 
 use bech32::Hrp;
 use x25519_dalek::{PublicKey, StaticSecret};
-use zeroize::{ZeroizeOnDrop, Zeroizing};
+use zeroize::ZeroizeOnDrop;
 
+use crate::Secret;
 use crate::bech;
 use crate::error::{EncryptError, InvalidStanza, KeyError, UnwrapError};
 use crate::format::{self, Stanza};
@@ -106,9 +107,9 @@ impl Recipient {
         file_key: &FileKey,
         fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
     ) -> Result<Stanza, EncryptError> {
-        let mut scalar = Zeroizing::new([0u8; KEY_LEN]);
-        fill(scalar.as_mut_slice()).map_err(EncryptError::Random)?;
-        let ephemeral = StaticSecret::from(*scalar);
+        let mut scalar = Secret::new([0u8; KEY_LEN]);
+        fill(scalar.expose_mut()).map_err(EncryptError::Random)?;
+        let ephemeral = StaticSecret::from(*scalar.expose());
         let share = PublicKey::from(&ephemeral);
         let shared = ephemeral.diffie_hellman(&self.public);
         // A low-order point gives the all-zero shared secret. Go refuses it
@@ -123,7 +124,7 @@ impl Recipient {
         Ok(Stanza {
             tag: STANZA_TAG.to_owned(),
             args: vec![format::encode(share.as_bytes())],
-            body: primitives::seal_file_key(&key, file_key),
+            body: primitives::seal_file_key(key.expose(), file_key),
         })
     }
 }
@@ -184,9 +185,9 @@ impl Identity {
     fn generate_with(
         fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
     ) -> Result<Identity, KeyError> {
-        let mut scalar = Zeroizing::new([0u8; KEY_LEN]);
-        fill(scalar.as_mut_slice()).map_err(KeyError::Random)?;
-        Ok(Identity::from_scalar(&scalar))
+        let mut scalar = Secret::new([0u8; KEY_LEN]);
+        fill(scalar.expose_mut()).map_err(KeyError::Random)?;
+        Ok(Identity::from_scalar(scalar.expose()))
     }
 
     fn from_scalar(scalar: &[u8; KEY_LEN]) -> Identity {
@@ -205,8 +206,9 @@ impl Identity {
     /// Gives the identity string, the line that `keygen` writes. This is
     /// `String` of the Go library.
     ///
-    /// The string is a secret. Its memory is cleared when it is dropped.
-    pub fn to_identity_string(&self) -> Zeroizing<String> {
+    /// The string is a [`Secret`]. Its memory is cleared when it is dropped,
+    /// and its `Debug` output shows no part of it.
+    pub fn to_identity_string(&self) -> Secret<String> {
         bech::to_upper_secret(IDENTITY_HRP, self.secret.as_bytes())
     }
 
@@ -244,7 +246,7 @@ impl Identity {
         salt[..KEY_LEN].copy_from_slice(&share);
         salt[KEY_LEN..].copy_from_slice(self.public.as_bytes());
         let key = primitives::hkdf_sha256(Some(&salt), shared.as_bytes(), WRAP_INFO);
-        primitives::open_file_key(&key, &stanza.body)
+        primitives::open_file_key(key.expose(), &stanza.body)
     }
 }
 
@@ -282,10 +284,10 @@ impl FromStr for Identity {
     /// uppercase bech32 string of 32 bytes with the human-readable part
     /// `AGE-SECRET-KEY-`. The error holds no part of the string.
     fn from_str(s: &str) -> Result<Identity, KeyError> {
-        let mut scalar = Zeroizing::new([0u8; KEY_LEN]);
-        bech::decode_key(s, IDENTITY_HRP, scalar.as_mut_slice())
+        let mut scalar = Secret::new([0u8; KEY_LEN]);
+        bech::decode_key(s, IDENTITY_HRP, scalar.expose_mut())
             .map_err(KeyError::MalformedSecretKey)?;
-        Ok(Identity::from_scalar(&scalar))
+        Ok(Identity::from_scalar(scalar.expose()))
     }
 }
 
@@ -336,10 +338,10 @@ mod tests {
         let r1 = parse_recipient(&recipient.to_string()).expect("parse recipient");
         assert_eq!(r1.to_string(), recipient.to_string());
         let line = identity.to_identity_string();
-        let i1 = parse_identity(&line).expect("parse identity");
+        let i1 = parse_identity(line.expose()).expect("parse identity");
         // The messages print no key, so that no test log holds a secret.
         assert!(
-            *i1.to_identity_string() == *line,
+            *i1.to_identity_string().expose() == *line.expose(),
             "the identity string differs"
         );
         assert!(i1.scalar() == identity.scalar(), "the scalar differs");
@@ -396,9 +398,12 @@ mod tests {
     #[test]
     fn test_identity_string_is_uppercase_with_prefix() {
         let line = test_identity().to_identity_string();
-        assert!(line.starts_with(&identity_line("")), "wrong prefix");
-        assert_eq!(*line, line.to_ascii_uppercase());
-        assert_eq!(line.len(), IDENTITY_HRP.len() + 1 + 52 + 6);
+        assert!(
+            line.expose().starts_with(&identity_line("")),
+            "wrong prefix"
+        );
+        assert_eq!(*line.expose(), line.expose().to_ascii_uppercase());
+        assert_eq!(line.expose().len(), IDENTITY_HRP.len() + 1 + 52 + 6);
     }
 
     #[test]
@@ -411,7 +416,10 @@ mod tests {
 
     #[test]
     fn test_parse_identity_lowercase_is_unknown_type() {
-        let line = test_identity().to_identity_string().to_ascii_lowercase();
+        let line = test_identity()
+            .to_identity_string()
+            .expose()
+            .to_ascii_lowercase();
         assert_eq!(
             parse_identity(&line).map(|_| ()),
             Err(KeyError::MalformedSecretKey(Malformed::Type))
@@ -432,7 +440,7 @@ mod tests {
 
     #[test]
     fn test_parse_identity_wrong_checksum_is_refused() {
-        let mut line = test_identity().to_identity_string().to_string();
+        let mut line = test_identity().to_identity_string().expose().to_string();
         let last = line.pop().expect("not empty");
         line.push(if last == 'Q' { 'P' } else { 'Q' });
         assert_eq!(
@@ -503,7 +511,7 @@ mod tests {
             Err(KeyError::MalformedSecretKey(Malformed::Type))
         );
         assert_eq!(
-            parse_recipient(&identity.to_identity_string()).map(|_| ()),
+            parse_recipient(identity.to_identity_string().expose()).map(|_| ()),
             Err(KeyError::MalformedRecipient(Malformed::Type))
         );
     }
@@ -527,9 +535,22 @@ mod tests {
     }
 
     #[test]
+    fn test_debug_of_the_identity_string_shows_no_part_of_it() {
+        let identity = test_identity();
+        let line = identity.to_identity_string();
+        // The human-readable part and the separator are public.
+        let data = &line.expose()[IDENTITY_HRP.as_str().len() + 1..];
+        for text in [format!("{line:?}"), format!("{line:#?}")] {
+            assert!(text.contains("REDACTED"), "no redacted text");
+            crate::secret::tests::assert_hides(&text, data.as_bytes());
+            crate::secret::tests::assert_hides(&text, identity.scalar());
+        }
+    }
+
+    #[test]
     fn test_parse_mixed_case_is_refused() {
         let line = test_identity().to_identity_string();
-        let mixed = format!("a{}", &line[1..]);
+        let mixed = format!("a{}", &line.expose()[1..]);
         assert_eq!(
             parse_identity(&mixed).map(|_| ()),
             Err(KeyError::MalformedSecretKey(Malformed::MixedCase))
@@ -931,7 +952,7 @@ mod tests {
         let stanza = Stanza {
             tag: STANZA_TAG.to_owned(),
             args: vec![format::encode(&share)],
-            body: crate::testkit::seal(&key, &[0; 12], &FILE_KEY),
+            body: crate::testkit::seal(key.expose(), &[0; 12], &FILE_KEY),
         };
         assert_eq!(unwrap(&identity, &[stanza]), Err(UnwrapError::NoMatch));
     }

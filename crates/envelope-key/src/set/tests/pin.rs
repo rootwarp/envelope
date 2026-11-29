@@ -22,6 +22,7 @@ fn new_line() -> String {
     envelope_age::x25519::Identity::generate()
         .expect("generate")
         .to_identity_string()
+        .expose()
         .to_string()
 }
 
@@ -38,12 +39,12 @@ fn native_bundle() -> (Bundle, String) {
 
 /// Writes `bundle` as the file `name` in `dir`.
 fn write_bundle(dir: &TempDir, name: &str, bundle: &Bundle) -> PathBuf {
-    dir.write(name, &bundle.marshal())
+    dir.write(name, bundle.marshal().expose())
 }
 
 /// The bytes of `bundle` with the pin `pin`. The key id does not change.
 fn with_pin(bundle: &Bundle, pin: &[u8]) -> Vec<u8> {
-    let text = String::from_utf8(bundle.marshal().to_vec()).expect("UTF-8");
+    let text = String::from_utf8(bundle.marshal().expose().to_vec()).expect("UTF-8");
     let mut out = String::new();
     for line in text.lines() {
         if line.starts_with("# envelope-pin: ") {
@@ -70,7 +71,7 @@ fn pin_key(bundle: &Bundle, line: &str) -> [u8; 32] {
     let id = identity(line);
     let plain = envelope_crypt::decrypt_bytes(bundle.pin(), id.age().expect("native"))
         .expect("the pin opens");
-    let seed: &[u8; 32] = plain.as_slice().try_into().expect("32 bytes");
+    let seed: &[u8; 32] = plain.expose().as_slice().try_into().expect("32 bytes");
     *derive_pin_mac_key(seed).as_bytes()
 }
 
@@ -537,7 +538,7 @@ fn test_bundles_of_one_key_id_use_the_first_pin() {
 fn test_bundles_of_one_key_id_record_the_recipients_of_the_first() {
     let dir = TempDir::new();
     let (bundle, line) = native_bundle();
-    let mut larger = Bundle::parse(&bundle.marshal()).expect("parse");
+    let mut larger = Bundle::parse(bundle.marshal().expose()).expect("parse");
     let extra = new_recipient_set(&identity(&new_line())).expect("the set");
     larger
         .add_recipients(&Set::of(vec![identity(&line)], no_cancel()), &extra)
@@ -651,6 +652,6 @@ fn test_v2_native_pin_derives_the_recorded_key_id() {
     let id = identity(&v2_native_line("b"));
     let plain = envelope_crypt::decrypt_bytes(bundle.pin(), id.age().expect("native"))
         .expect("the pin opens");
-    let seed: &[u8; 32] = plain.as_slice().try_into().expect("32 bytes");
+    let seed: &[u8; 32] = plain.expose().as_slice().try_into().expect("32 bytes");
     assert_eq!(&derive_pin_mac_key_id(seed), bundle.mac_key_id());
 }

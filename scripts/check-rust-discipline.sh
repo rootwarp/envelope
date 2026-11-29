@@ -16,6 +16,9 @@
 #     clippy.toml has the type-aware form of R3 and R5.
 # R6: no test run turns on the feature signaltest, except --test signal.
 #     No release build turns on the feature fakeplugin.
+# R7: no Rust file under crates/ names Zeroizing, the wrapper type of the
+#     zeroize crate. Its Debug output prints the secret. A secret is an
+#     envelope_age::Secret (I-17). clippy.toml has the type-aware form of R7.
 # A search error stops the script with a failure, so a broken search cannot
 # pass a gate.
 set -euo pipefail
@@ -245,4 +248,12 @@ if tracked_lines 'fakeplugin' Cargo.toml 'crates/*/Cargo.toml'; then
 fi
 if [ -n "$bad" ]; then
 	fail "R6: a release build or a manifest entry that turns on the feature fakeplugin" "$bad"
+fi
+
+# R7: no Rust file names the wrapper type of the zeroize crate. The type
+# prints its value in its Debug output, so a {:?} of a secret in a log, a
+# panic or a failed assert shows the secret. The search finds the name
+# in each form: a path, an import, an alias and a comment.
+if find_matches -rnI --include='*.rs' 'Zeroizing' crates; then
+	fail "R7: Zeroizing under crates/: hold a secret in envelope_age::Secret (I-17)" "$matches"
 fi

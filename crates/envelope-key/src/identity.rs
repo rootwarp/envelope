@@ -9,9 +9,8 @@ use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use envelope_age::{KeyError, hybrid, x25519};
+use envelope_age::{KeyError, Secret, hybrid, x25519};
 use envelope_filetxn::{self as filetxn, OsError, Txn};
-use zeroize::Zeroizing;
 
 use crate::error::Error;
 use crate::identity_file::IdentityFile;
@@ -250,11 +249,12 @@ fn generate_x25519() -> Result<Box<x25519::Identity>, Error> {
 
 /// Gives the content of a new identity file: the identity line and a
 /// newline. The value is cleared on drop.
-fn file_content(x25519: &x25519::Identity) -> Zeroizing<Vec<u8>> {
+fn file_content(x25519: &x25519::Identity) -> Secret<Vec<u8>> {
     let line = x25519.to_identity_string();
-    let mut data = Zeroizing::new(Vec::with_capacity(line.len() + 1));
-    data.extend_from_slice(line.as_bytes());
-    data.push(b'\n');
+    let mut data = Secret::new(Vec::with_capacity(line.expose().len() + 1));
+    data.expose_mut()
+        .extend_from_slice(line.expose().as_bytes());
+    data.expose_mut().push(b'\n');
     data
 }
 
@@ -307,7 +307,7 @@ impl Default for Seams {
 
 fn create_with(path: &Path, seams: Seams) -> Result<Identity, Error> {
     let x25519 = generate_x25519()?;
-    write_new_0600(path, &file_content(&x25519), seams)?;
+    write_new_0600(path, file_content(&x25519).expose(), seams)?;
     Ok(Identity::from_x25519(x25519))
 }
 

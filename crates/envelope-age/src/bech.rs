@@ -22,8 +22,8 @@ use bech32::primitives::decode::{
     CharError, CheckedHrpstring, CheckedHrpstringError, PaddingError, UncheckedHrpstringError,
 };
 use bech32::{Bech32, ByteIterExt, Checksum, Fe32IterExt, Hrp};
-use zeroize::Zeroizing;
 
+use crate::Secret;
 use crate::error::Malformed;
 
 /// The bech32 checksum with no length limit, as `filippo.io/age` uses it. A
@@ -82,11 +82,12 @@ pub(crate) fn decode_with<R>(
     // A Kelvin sign is now in the data part only. It counts as uppercase, so
     // the string has no lowercase letter, and `K` keeps one case for the crate.
     let mapped = s.contains(KELVIN_SIGN).then(|| {
-        let mut copy = Zeroizing::new(String::with_capacity(s.len()));
-        copy.extend(s.chars().map(|c| if c == KELVIN_SIGN { 'K' } else { c }));
+        let mut copy = Secret::new(String::with_capacity(s.len()));
+        copy.expose_mut()
+            .extend(s.chars().map(|c| if c == KELVIN_SIGN { 'K' } else { c }));
         copy
     });
-    let text = mapped.as_deref().map_or(s, String::as_str);
+    let text = mapped.as_ref().map_or(s, |copy| copy.expose().as_str());
     let checked = CheckedHrpstring::new::<AgeBech32>(text).map_err(reason)?;
     checked.validate_segwit_padding().map_err(|e| match e {
         PaddingError::TooMuch => Malformed::ExcessPadding,
@@ -181,18 +182,19 @@ pub(crate) fn write_lower(w: &mut impl fmt::Write, hrp: Hrp, data: &[u8]) -> fmt
 /// encoders of the crate copy the string into a stack buffer that nothing
 /// clears, so this function does not use them. The iterators of the crate
 /// hold some bits of `data` on the stack while they run.
-pub(crate) fn to_upper_secret(hrp: Hrp, data: &[u8]) -> Zeroizing<String> {
+pub(crate) fn to_upper_secret(hrp: Hrp, data: &[u8]) -> Secret<String> {
     let len = bech32::encoded_length::<AgeBech32>(hrp, data)
         .expect("the checksum of age has no length limit");
-    let mut out = Zeroizing::new(String::with_capacity(len));
+    let mut out = Secret::new(String::with_capacity(len));
     let chars = data
         .iter()
         .copied()
         .bytes_to_fes()
         .with_checksum::<AgeBech32>(&hrp)
         .chars();
-    out.extend(chars.map(|c| c.to_ascii_uppercase()));
-    debug_assert_eq!(out.len(), len, "the capacity is the full length");
+    out.expose_mut()
+        .extend(chars.map(|c| c.to_ascii_uppercase()));
+    debug_assert_eq!(out.expose().len(), len, "the capacity is the full length");
     out
 }
 
@@ -211,7 +213,7 @@ pub(crate) mod tests {
     /// an uppercase string.
     fn encode(hrp: Hrp, data: &[u8]) -> String {
         if hrp.as_str().bytes().any(|b| b.is_ascii_uppercase()) {
-            to_upper_secret(hrp, data).to_string()
+            to_upper_secret(hrp, data).expose().to_string()
         } else {
             let mut out = String::new();
             write_lower(&mut out, hrp, data).expect("write to a String");
@@ -509,7 +511,7 @@ pub(crate) mod tests {
         let data: Vec<u8> = (0..32).map(|i| i * 7).collect();
         let mut want = String::new();
         bech32::encode_upper_to_fmt::<AgeBech32, _>(&mut want, hrp, &data).expect("encode");
-        assert_eq!(*to_upper_secret(hrp, &data), want);
+        assert_eq!(*to_upper_secret(hrp, &data).expose(), want);
     }
 
     #[test]

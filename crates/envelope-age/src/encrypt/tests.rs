@@ -597,7 +597,7 @@ fn test_seal_header_draws_a_new_file_key_and_nonce_each_time() {
     let b = seal(&dyns(&rs)).expect("seal");
     assert_ne!(a.nonce, b.nonce);
     assert!(
-        *a.payload_key != *b.payload_key,
+        *a.payload_key.expose() != *b.payload_key.expose(),
         "the payload keys are equal"
     );
     assert_ne!(a.header, b.header);

@@ -62,8 +62,9 @@ use sha3::digest::Output;
 use sha3::{Digest, Sha3_256};
 use shake::{ExtendableOutput, Shake256, Update, XofReader};
 use x25519_dalek::StaticSecret;
-use zeroize::{ZeroizeOnDrop, Zeroizing};
+use zeroize::ZeroizeOnDrop;
 
+use crate::Secret;
 use crate::primitives::{self, KEY_SIZE, TAG_SIZE};
 
 /// The HPKE id of the MLKEM768-X25519 KEM.
@@ -133,7 +134,7 @@ const _: fn(&PrivateKey) = |key| {
     clears_on_drop(&key.t);
 };
 
-// The other secret types clear on drop through `Zeroizing`.
+// The other secret types clear on drop through `Secret`.
 const _: fn(&SharedSecret, &Context, &Plaintext) = |shared, context, plaintext| {
     fn clears_on_drop<T: ZeroizeOnDrop>(_: &T) {}
     clears_on_drop(&shared.0);
@@ -249,15 +250,15 @@ impl PrivateKey {
     /// Expands a 32-byte seed into the key, as `NewPrivateKey` of Go does.
     /// Each seed gives a key.
     pub(crate) fn from_seed(seed: &[u8; SEED_SIZE]) -> PrivateKey {
-        let mut expanded = Zeroizing::new([0u8; MLKEM_SEED_SIZE + X25519_SIZE]);
+        let mut expanded = Secret::new([0u8; MLKEM_SEED_SIZE + X25519_SIZE]);
         let mut shake = Shake256::default();
         shake.update(seed);
-        shake.finalize_xof().read(expanded.as_mut_slice());
-        let (pq, t) = expanded.split_at(MLKEM_SEED_SIZE);
-        let pq = Zeroizing::new(Seed::try_from(pq).expect("the length is fixed"));
+        shake.finalize_xof().read(expanded.expose_mut());
+        let (pq, t) = expanded.expose().split_at(MLKEM_SEED_SIZE);
+        let pq = Secret::new(Seed::try_from(pq).expect("the length is fixed"));
         let t = StaticSecret::from(<[u8; X25519_SIZE]>::try_from(t).expect("the length is fixed"));
         PrivateKey {
-            pq: DecapsulationKey768::from_seed(*pq),
+            pq: DecapsulationKey768::from_seed(*pq.expose()),
             t_public: x25519_dalek::PublicKey::from(&t),
             t,
         }
@@ -279,11 +280,11 @@ impl fmt::Debug for PrivateKey {
 }
 
 /// The 32-byte shared secret of the KEM. It is a secret (I-5).
-struct SharedSecret(Zeroizing<[u8; SECRET_SIZE]>);
+struct SharedSecret(Secret<[u8; SECRET_SIZE]>);
 
 impl SharedSecret {
     fn as_bytes(&self) -> &[u8; SECRET_SIZE] {
-        &self.0
+        self.0.expose()
     }
 }
 
@@ -296,12 +297,12 @@ impl fmt::Debug for SharedSecret {
 /// The plaintext that [`open`] gives. For age it is the file key, so it is a
 /// secret (I-5). It has no `Clone`. Its `Debug` output shows no byte. Its
 /// bytes are cleared when it is dropped.
-pub(crate) struct Plaintext(Zeroizing<Vec<u8>>);
+pub(crate) struct Plaintext(Secret<Vec<u8>>);
 
 impl Plaintext {
     /// Gives the bytes of the plaintext.
     pub(crate) fn expose(&self) -> &[u8] {
-        &self.0
+        self.0.expose()
     }
 }
 
@@ -364,9 +365,9 @@ fn encap(
     public: &PublicKey,
     fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
 ) -> Result<(SharedSecret, Vec<u8>), Error> {
-    let mut randomness = Zeroizing::new([0u8; RANDOMNESS_SIZE]);
-    fill(randomness.as_mut_slice()).map_err(Error::Random)?;
-    let (m, scalar) = randomness.split_at(MLKEM_MESSAGE_SIZE);
+    let mut randomness = Secret::new([0u8; RANDOMNESS_SIZE]);
+    fill(randomness.expose_mut()).map_err(Error::Random)?;
+    let (m, scalar) = randomness.expose().split_at(MLKEM_MESSAGE_SIZE);
     let ephemeral =
         StaticSecret::from(<[u8; X25519_SIZE]>::try_from(scalar).expect("the length is fixed"));
     let share = x25519_dalek::PublicKey::from(&ephemeral);
@@ -376,11 +377,11 @@ fn encap(
     if !ss_t.was_contributory() {
         return Err(Error::LowOrderPoint);
     }
-    let m = Zeroizing::new(B32::try_from(m).expect("the length is fixed"));
-    let (ct_pq, ss_pq) = public.pq.encapsulate_deterministic(&m);
-    let ss_pq = Zeroizing::new(ss_pq);
+    let m = Secret::new(B32::try_from(m).expect("the length is fixed"));
+    let (ct_pq, ss_pq) = public.pq.encapsulate_deterministic(m.expose());
+    let ss_pq = Secret::new(ss_pq);
     let shared = combine(
-        &ss_pq,
+        ss_pq.expose(),
         ss_t.as_bytes(),
         share.as_bytes(),
         public.t.as_bytes(),
@@ -412,7 +413,7 @@ fn decap(private: &PrivateKey, enc: &[u8]) -> Result<SharedSecret, Error> {
     }
     let (ct_pq, share) = enc.split_at(MLKEM_CIPHERTEXT_SIZE);
     let ct_pq = Ciphertext::try_from(ct_pq).expect("the length is checked");
-    let ss_pq = Zeroizing::new(private.pq.decapsulate(&ct_pq));
+    let ss_pq = Secret::new(private.pq.decapsulate(&ct_pq));
     let share: [u8; X25519_SIZE] = share.try_into().expect("the length is checked");
     let ss_t = private
         .t
@@ -421,7 +422,7 @@ fn decap(private: &PrivateKey, enc: &[u8]) -> Result<SharedSecret, Error> {
         return Err(Error::LowOrderPoint);
     }
     Ok(combine(
-        &ss_pq,
+        ss_pq.expose(),
         ss_t.as_bytes(),
         &share,
         private.t_public.as_bytes(),
@@ -444,8 +445,8 @@ fn combine(
     Digest::update(&mut hash, share);
     Digest::update(&mut hash, public_t);
     Digest::update(&mut hash, COMBINER_LABEL);
-    let mut shared = Zeroizing::new([0u8; SECRET_SIZE]);
-    let out: &mut Output<Sha3_256> = (&mut *shared).into();
+    let mut shared = Secret::new([0u8; SECRET_SIZE]);
+    let out: &mut Output<Sha3_256> = shared.expose_mut().into();
     Digest::finalize_into(hash, out);
     SharedSecret(shared)
 }
@@ -466,16 +467,16 @@ fn labeled_extract(
     salt: &[u8],
     label: &[u8],
     ikm: &[u8],
-) -> Zeroizing<[u8; SECRET_SIZE]> {
+) -> Secret<[u8; SECRET_SIZE]> {
     let mut extract = HkdfExtract::<Sha256>::new(Some(salt));
     extract.input_ikm(HPKE_VERSION);
     extract.input_ikm(suite_id);
     extract.input_ikm(label);
     extract.input_ikm(ikm);
     let (prk, _) = extract.finalize();
-    let prk = Zeroizing::new(prk);
-    let mut out = Zeroizing::new([0u8; SECRET_SIZE]);
-    out.copy_from_slice(prk.as_slice());
+    let prk = Secret::new(prk);
+    let mut out = Secret::new([0u8; SECRET_SIZE]);
+    out.expose_mut().copy_from_slice(prk.expose());
     out
 }
 
@@ -498,25 +499,25 @@ fn key_schedule(suite_id: &[u8], shared_secret: &[u8], info: &[u8]) -> Context {
     let info_hash = labeled_extract(suite_id, &[], b"info_hash", info);
     let mut context = [0u8; 1 + 2 * SECRET_SIZE];
     context[0] = MODE_BASE;
-    context[1..=SECRET_SIZE].copy_from_slice(psk_id_hash.as_slice());
-    context[1 + SECRET_SIZE..].copy_from_slice(info_hash.as_slice());
+    context[1..=SECRET_SIZE].copy_from_slice(psk_id_hash.expose());
+    context[1 + SECRET_SIZE..].copy_from_slice(info_hash.expose());
 
     let secret = labeled_extract(suite_id, shared_secret, b"secret", &[]);
-    let mut key = Zeroizing::new([0u8; KEY_SIZE]);
+    let mut key = Secret::new([0u8; KEY_SIZE]);
     labeled_expand(
         suite_id,
-        secret.as_slice(),
+        secret.expose(),
         b"key",
         &context,
-        key.as_mut_slice(),
+        key.expose_mut(),
     );
-    let mut base_nonce = Zeroizing::new([0u8; NONCE_SIZE]);
+    let mut base_nonce = Secret::new([0u8; NONCE_SIZE]);
     labeled_expand(
         suite_id,
-        secret.as_slice(),
+        secret.expose(),
         b"base_nonce",
         &context,
-        base_nonce.as_mut_slice(),
+        base_nonce.expose_mut(),
     );
     Context { key, base_nonce }
 }
@@ -524,22 +525,22 @@ fn key_schedule(suite_id: &[u8], shared_secret: &[u8], info: &[u8]) -> Context {
 /// The AEAD key and the base nonce of one context. They are secrets (I-5).
 /// The context seals or opens one message, with sequence number zero.
 struct Context {
-    key: Zeroizing<[u8; KEY_SIZE]>,
-    base_nonce: Zeroizing<[u8; NONCE_SIZE]>,
+    key: Secret<[u8; KEY_SIZE]>,
+    base_nonce: Secret<[u8; NONCE_SIZE]>,
 }
 
 impl Context {
     /// Encrypts `plaintext` with the associated data `aad` and the base
     /// nonce. Gives the ciphertext and its tag.
     fn seal(&self, aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
-        self.seal_with_nonce(&self.base_nonce, aad, plaintext)
+        self.seal_with_nonce(self.base_nonce.expose(), aad, plaintext)
     }
 
     /// Encrypts `plaintext` with the associated data `aad` and `nonce`.
     fn seal_with_nonce(&self, nonce: &[u8; NONCE_SIZE], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(plaintext.len() + TAG_SIZE);
         out.extend_from_slice(plaintext);
-        let tag = primitives::aead(&self.key)
+        let tag = primitives::aead(self.key.expose())
             .encrypt_inout_detached(&Nonce::from(*nonce), aad, out.as_mut_slice().into())
             .expect("ChaCha20-Poly1305 seals each buffer of less than 256 GiB");
         out.extend_from_slice(&tag);
@@ -552,10 +553,11 @@ impl Context {
         let split = sealed.len().checked_sub(TAG_SIZE).ok_or(Error::Open)?;
         let (ciphertext, tag) = sealed.split_at(split);
         let tag = <&Tag>::try_from(tag).map_err(|_| Error::Open)?;
-        let mut out = Zeroizing::new(vec![0u8; split]);
-        let buffer = InOutBuf::new(ciphertext, out.as_mut_slice()).map_err(|_| Error::Open)?;
-        primitives::aead(&self.key)
-            .decrypt_inout_detached(&Nonce::from(*self.base_nonce), aad, buffer, tag)
+        let mut out = Secret::new(vec![0u8; split]);
+        let buffer =
+            InOutBuf::new(ciphertext, out.expose_mut().as_mut_slice()).map_err(|_| Error::Open)?;
+        primitives::aead(self.key.expose())
+            .decrypt_inout_detached(&Nonce::from(*self.base_nonce.expose()), aad, buffer, tag)
             .map_err(|_| Error::Open)?;
         Ok(Plaintext(out))
     }

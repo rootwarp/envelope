@@ -536,7 +536,7 @@ impl<R: BufRead, W: Write> Plugin<'_, R, W> {
                 return self.key_error("identity", i, &unsupported_name(&name));
             }
             self.log.record("add-identity");
-            identity_modes.push(Mode::of(&data));
+            identity_modes.push(Mode::of(data.expose()));
         }
 
         // Go keeps the labels of the first wrap, and each later wrap must
@@ -630,7 +630,7 @@ impl<R: BufRead, W: Write> Plugin<'_, R, W> {
                 return self.key_error("identity", i, &unsupported_name(&name));
             }
             self.log.record("add-identity");
-            modes.push(Mode::of(&data));
+            modes.push(Mode::of(data.expose()));
         }
 
         for (i, file) in files.iter().enumerate() {

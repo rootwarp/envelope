@@ -59,6 +59,7 @@ fn recipient(name: &str, mode: u8) -> String {
 fn identity(name: &str, mode: u8) -> String {
     encode_identity(name, &[mode])
         .expect("a valid name")
+        .expose()
         .to_string()
 }
 

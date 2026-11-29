@@ -21,8 +21,8 @@ use std::iter;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
-use zeroize::Zeroizing;
 
+use crate::Secret;
 use crate::error::{DecryptError, HeaderError, MalformedStanza};
 
 /// The version line.
@@ -119,8 +119,8 @@ pub(crate) fn marshal<A: AsRef<str>>(
         put(arg.as_bytes());
     }
     put(b"\n");
-    let body = Zeroizing::new(encode(body));
-    for line in body.as_bytes().chunks(COLUMNS_PER_LINE) {
+    let body = Secret::new(encode(body));
+    for line in body.expose().as_bytes().chunks(COLUMNS_PER_LINE) {
         put(line);
         if line.len() == COLUMNS_PER_LINE {
             put(b"\n");
@@ -269,7 +269,7 @@ pub(crate) fn read_stanza(lines: &mut impl LineSource) -> Result<Stanza, ReadFau
     let args = args.collect::<Result<Vec<String>, MalformedStanza>>()?;
 
     let mut body = Vec::new();
-    let mut bytes = Zeroizing::new([0u8; BYTES_PER_LINE]);
+    let mut bytes = Secret::new([0u8; BYTES_PER_LINE]);
     loop {
         let line = match lines.line(BODY_LINE_LIMIT).map_err(ReadFault::Read)? {
             Line::Complete(line) => strip_line_feed(line),
@@ -277,13 +277,13 @@ pub(crate) fn read_stanza(lines: &mut impl LineSource) -> Result<Stanza, ReadFau
             Line::End => return Err(MalformedStanza::Truncated.into()),
         };
         // A body line has at most 64 columns, thus at most 48 bytes.
-        let Ok(n) = STANDARD_NO_PAD.decode_slice(line, bytes.as_mut_slice()) else {
+        let Ok(n) = STANDARD_NO_PAD.decode_slice(line, bytes.expose_mut()) else {
             if line.starts_with(FOOTER_PREFIX) || line.starts_with(STANZA_PREFIX) {
                 return Err(MalformedStanza::NoShortLine.into());
             }
             return Err(MalformedStanza::BodyLine.into());
         };
-        body.extend_from_slice(&bytes[..n]);
+        body.extend_from_slice(&bytes.expose()[..n]);
         // The body ends with the first line that is shorter.
         if n < BYTES_PER_LINE {
             return Ok(Stanza { tag, args, body });

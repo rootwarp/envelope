@@ -12,8 +12,9 @@ use chacha20poly1305::{AeadInOut, ChaCha20Poly1305, KeyInit, Nonce, Tag};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
-use zeroize::{ZeroizeOnDrop, Zeroizing};
+use zeroize::ZeroizeOnDrop;
 
+use crate::Secret;
 use crate::error::{DecryptError, InvalidStanza, UnwrapError};
 use crate::format::{Header, MAC_SIZE};
 
@@ -61,19 +62,19 @@ const _: fn(&FileKey) = |key| {
 /// let key = envelope_age::FileKey::new(&[0; 16]);
 /// let _ = key.as_bytes();
 /// ```
-pub struct FileKey(Zeroizing<[u8; FILE_KEY_SIZE]>);
+pub struct FileKey(Secret<[u8; FILE_KEY_SIZE]>);
 
 impl FileKey {
     /// Makes a file key from its bytes. An [`Identity`](crate::Identity)
     /// that unwraps a stanza in its own code gives the key with this
     /// function.
     pub fn new(bytes: &[u8; FILE_KEY_SIZE]) -> FileKey {
-        FileKey(Zeroizing::new(*bytes))
+        FileKey(Secret::new(*bytes))
     }
 
     /// Gives the bytes of the key.
     pub(crate) fn as_bytes(&self) -> &[u8; FILE_KEY_SIZE] {
-        &self.0
+        self.0.expose()
     }
 }
 
@@ -90,10 +91,10 @@ impl fmt::Debug for FileKey {
 /// derived key (the wrap key, the header MAC key and the payload key) and
 /// of its pseudorandom key can stay in released memory. AD-2 requires this
 /// crate, and its safe API has no other way.
-pub(crate) fn hkdf_sha256(salt: Option<&[u8]>, ikm: &[u8], info: &[u8]) -> Zeroizing<[u8; 32]> {
-    let mut okm = Zeroizing::new([0u8; KEY_SIZE]);
+pub(crate) fn hkdf_sha256(salt: Option<&[u8]>, ikm: &[u8], info: &[u8]) -> Secret<[u8; 32]> {
+    let mut okm = Secret::new([0u8; KEY_SIZE]);
     Hkdf::<Sha256>::new(salt, ikm)
-        .expand(info, okm.as_mut_slice())
+        .expand(info, okm.expose_mut())
         .expect("HKDF-SHA256 gives up to 8160 bytes, and this is 32");
     okm
 }
@@ -102,7 +103,7 @@ pub(crate) fn hkdf_sha256(salt: Option<&[u8]>, ikm: &[u8], info: &[u8]) -> Zeroi
 /// under the MAC key of `file_key`. The MAC clears its key on drop.
 fn header_hmac(file_key: &FileKey, header: &Header) -> Hmac<Sha256> {
     let key = hkdf_sha256(None, file_key.as_bytes(), HEADER_INFO);
-    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key.as_slice())
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key.expose())
         .expect("HMAC takes a key of each length");
     header.marshal_without_mac(|bytes| mac.update(bytes));
     mac
@@ -130,7 +131,7 @@ pub(crate) fn verify_header_mac(file_key: &FileKey, header: &Header) -> Result<(
 pub(crate) fn payload_key(
     file_key: &FileKey,
     nonce: &[u8; PAYLOAD_NONCE_SIZE],
-) -> Zeroizing<[u8; KEY_SIZE]> {
+) -> Secret<[u8; KEY_SIZE]> {
     hkdf_sha256(Some(nonce), file_key.as_bytes(), PAYLOAD_INFO)
 }
 
@@ -198,8 +199,8 @@ pub(crate) fn open_file_key(key: &[u8; KEY_SIZE], body: &[u8]) -> Result<FileKey
     if body.len() != FILE_KEY_SIZE + TAG_SIZE {
         return Err(UnwrapError::Invalid(InvalidStanza::BodyLength));
     }
-    let mut file_key = Zeroizing::new([0u8; FILE_KEY_SIZE]);
-    open(&aead(key), &[0; 12], body, file_key.as_mut_slice()).map_err(|()| UnwrapError::NoMatch)?;
+    let mut file_key = Secret::new([0u8; FILE_KEY_SIZE]);
+    open(&aead(key), &[0; 12], body, file_key.expose_mut()).map_err(|()| UnwrapError::NoMatch)?;
     Ok(FileKey(file_key))
 }
 
@@ -215,7 +216,7 @@ mod tests {
         let info: Vec<u8> = (0xf0..=0xf9).collect();
         let okm = hkdf_sha256(Some(&salt), &ikm, &info);
         assert_eq!(
-            okm.as_slice(),
+            okm.expose().as_slice(),
             hex("3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf")
         );
     }
@@ -223,7 +224,7 @@ mod tests {
     #[test]
     fn test_hkdf_sha256_no_salt_is_zero_salt() {
         let zero = hkdf_sha256(Some(&[0; 32]), b"ikm", b"info");
-        assert!(*hkdf_sha256(None, b"ikm", b"info") == *zero);
+        assert!(*hkdf_sha256(None, b"ikm", b"info").expose() == *zero.expose());
     }
 
     #[test]
@@ -231,7 +232,7 @@ mod tests {
         let file_key = FileKey::new(&[7; FILE_KEY_SIZE]);
         let nonce = [9; PAYLOAD_NONCE_SIZE];
         let want = hkdf_sha256(Some(&nonce), &[7; FILE_KEY_SIZE], b"payload");
-        assert!(*payload_key(&file_key, &nonce) == *want);
+        assert!(*payload_key(&file_key, &nonce).expose() == *want.expose());
     }
 
     #[test]

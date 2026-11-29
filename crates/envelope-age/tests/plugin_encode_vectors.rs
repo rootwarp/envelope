@@ -88,7 +88,7 @@ fn test_encoders_give_the_go_bytes() {
         );
         let data = hex(data);
         let got = match kind {
-            "identity" => encode_identity(name, &data).map(|s| s.to_string()),
+            "identity" => encode_identity(name, &data).map(|s| s.expose().to_string()),
             "recipient" => encode_recipient(name, &data),
             other => panic!("unknown kind {other}"),
         };
@@ -112,7 +112,7 @@ fn test_parsers_give_the_go_result() {
     for v in cases {
         let (kind, input, want_error) = (text(v, "kind"), text(v, "input"), text(v, "error"));
         let got = match kind {
-            "identity" => parse_identity(input).map(|(name, data)| (name, data.to_vec())),
+            "identity" => parse_identity(input).map(|(name, data)| (name, data.expose().to_vec())),
             "recipient" => parse_recipient(input),
             other => panic!("unknown kind {other}"),
         };

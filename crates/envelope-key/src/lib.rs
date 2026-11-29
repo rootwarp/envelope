@@ -83,6 +83,9 @@ mod recipients;
 mod set;
 
 pub use bundle::{Bundle, new_bundle};
+/// The secret type of `envelope-age`, for the crates that do not depend on
+/// `envelope-age` (D2). Its `Debug` output shows no part of the value.
+pub use envelope_age::Secret;
 pub use error::{BadRecipient, Error};
 pub use identity::{Identity, Kind, create, load};
 pub use identity_file::{IDENTITY_FILE_MAX_BYTES, IdentityFile, is_bundle};

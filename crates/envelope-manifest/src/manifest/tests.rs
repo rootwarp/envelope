@@ -196,8 +196,8 @@ fn test_hmac_sha256_equals_the_reference_hmac() {
 #[test]
 fn test_mac_key_debug_shows_no_byte() {
     let key = MacKey::new(&[0xab; MAC_LEN]);
-    let text = format!("{key:?}");
-    assert_eq!(text, "MacKey { .. }");
+    assert_eq!(format!("{key:?}"), "MacKey { .. }");
+    assert_eq!(format!("{key:#?}"), "MacKey { .. }");
 }
 
 #[test]

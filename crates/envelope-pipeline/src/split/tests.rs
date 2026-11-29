@@ -965,7 +965,7 @@ fn test_split_capture_frozen() {
     let blob = fs::read(options.out_dir.join("manifest.age")).expect("read");
     let (body, _) = set.decrypt_bytes(&blob).expect("decrypt");
     let want = fs::read(fixture("seal-plaintext/split-manifest.json")).expect("read");
-    assert!(*body == want, "the manifest body differs");
+    assert!(*body.expose() == want, "the manifest body differs");
     let digests: String = (0..5)
         .map(|i| {
             let shard = fs::read(options.out_dir.join(format!("shard-{i:02}"))).expect("read");

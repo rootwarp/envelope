@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use zeroize::Zeroizing;
+use envelope_age::Secret;
 
 use crate::bundle::{Bundle, checked_seed, constant_time_eq};
 use crate::error::Error;
@@ -261,14 +261,14 @@ impl Set {
     /// - [`Error::Joined`] with the error of each attempt, in decrypt order.
     ///   If the cancel token is set before an attempt, the last member is
     ///   [`envelope_crypt::Error::Canceled`] and no other identity is tried.
-    pub fn decrypt_bytes(&self, blob: &[u8]) -> Result<(Zeroizing<Vec<u8>>, &Identity), Error> {
+    pub fn decrypt_bytes(&self, blob: &[u8]) -> Result<(Secret<Vec<u8>>, &Identity), Error> {
         let (plain, at) = self.decrypt_bytes_at(blob)?;
         Ok((plain, &self.identities[at]))
     }
 
     /// [`Set::decrypt_bytes`], with the index of the identity that opened
     /// the blob.
-    fn decrypt_bytes_at(&self, blob: &[u8]) -> Result<(Zeroizing<Vec<u8>>, usize), Error> {
+    fn decrypt_bytes_at(&self, blob: &[u8]) -> Result<(Secret<Vec<u8>>, usize), Error> {
         if blob.len() > envelope_crypt::MAX_BYTES {
             return Err(envelope_crypt::Error::BlobTooLarge.into());
         }
@@ -405,7 +405,7 @@ impl Set {
     ///   of another key id.
     fn unwrap_pin_mac_key(&self, pin: &PinSource) -> Result<MacKey, Error> {
         let (plaintext, _) = self.decrypt_bytes_at(&pin.pin)?;
-        let seed = checked_seed(&plaintext, &pin.mac_key_id)?;
+        let seed = checked_seed(plaintext.expose(), &pin.mac_key_id)?;
         Ok(derive_pin_mac_key(seed.as_bytes()))
     }
 
@@ -499,7 +499,7 @@ impl ManifestKeys<'_> {
     /// # Errors
     ///
     /// The errors of [`Set::decrypt_bytes`].
-    pub fn decrypt_bytes(&self, blob: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
+    pub fn decrypt_bytes(&self, blob: &[u8]) -> Result<Secret<Vec<u8>>, Error> {
         let result = self.set.decrypt_bytes_at(blob);
         self.opener.set(result.as_ref().ok().map(|(_, at)| *at));
         result.map(|(plain, _)| plain)

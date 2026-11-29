@@ -226,6 +226,7 @@ fn test_new_refuses_a_string_that_is_not_a_plugin_recipient() {
 fn encode_identity_string() -> String {
     crate::plugin::encode_identity("envtest", &[1])
         .expect("a valid name")
+        .expose()
         .to_string()
 }
 

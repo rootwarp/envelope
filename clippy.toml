@@ -1,11 +1,18 @@
-# These rules are the type-aware form of two gates of
-# scripts/check-rust-discipline.sh. A test that must run a process puts
-# `#[expect(clippy::disallowed_types, reason = "...")]` on the function.
+# These rules are the type-aware form of three gates of
+# scripts/check-rust-discipline.sh: R3, R5 and R7. A test that must run a
+# process puts `#[expect(clippy::disallowed_types, reason = "...")]` on the
+# function.
 # Outside the tests, only crates/envelope/src/plugin_process.rs, the process
 # transport of the age plugins, has this expect. Rule R5 of the script fails
 # for each other source file that names Command.
+#
+# The wrapper type of the zeroize crate prints its value in its Debug
+# output. Each crate holds a secret in envelope_age::Secret, or in a type of
+# its own with a Drop that clears it. Rule R7 of the script fails for each
+# source file that names the type. No source file has an expect for it.
 disallowed-types = [
   { path = "std::process::Command", reason = "no workspace crate starts a process (AD-13)" },
+  { path = "zeroize::Zeroizing", reason = "its Debug prints the secret: use envelope_age::Secret (I-17)" },
 ]
 disallowed-methods = [
   { path = "std::io::stdout", reason = "only main names the process streams (I-14)" },

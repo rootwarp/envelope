@@ -55,6 +55,7 @@ pub enum Mode {
 pub fn identity(name: &str, mode: Mode) -> String {
     encode_identity(name, &[mode as u8])
         .expect("a valid plugin name")
+        .expose()
         .to_string()
 }
 

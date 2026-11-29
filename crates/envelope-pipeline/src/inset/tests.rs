@@ -525,7 +525,7 @@ mod multi {
             .manifest_keys()
             .decrypt_bytes(&read(src))
             .expect("decrypt the manifest");
-        let mut body = body.to_vec();
+        let mut body = body.expose().to_vec();
         let at = body
             .windows(7)
             .position(|w| w == b"\"mac\":\"")

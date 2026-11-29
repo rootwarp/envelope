@@ -10,8 +10,7 @@
 use core::fmt;
 use std::io::{self, Write};
 
-use zeroize::Zeroizing;
-
+use crate::Secret;
 use crate::error::EncryptError;
 use crate::format::{Header, MAC_SIZE, SCRYPT_TAG, Stanza};
 use crate::primitives::{self, FILE_KEY_SIZE, FileKey, KEY_SIZE, PAYLOAD_NONCE_SIZE, TAG_SIZE};
@@ -50,7 +49,7 @@ pub struct SealedHeader {
     /// The payload nonce, the first 16 bytes of the payload.
     nonce: [u8; PAYLOAD_NONCE_SIZE],
     /// The payload key, from the file key and the payload nonce.
-    payload_key: Zeroizing<[u8; KEY_SIZE]>,
+    payload_key: Secret<[u8; KEY_SIZE]>,
 }
 
 // The payload key clears its bytes on drop only if the type of its field
@@ -96,9 +95,9 @@ fn seal_header_with(
     if recipients.is_empty() {
         return Err(EncryptError::NoRecipients);
     }
-    let mut bytes = Zeroizing::new([0u8; FILE_KEY_SIZE]);
-    fill(bytes.as_mut_slice()).map_err(EncryptError::Random)?;
-    let file_key = FileKey::new(&bytes);
+    let mut bytes = Secret::new([0u8; FILE_KEY_SIZE]);
+    fill(bytes.expose_mut()).map_err(EncryptError::Random)?;
+    let file_key = FileKey::new(bytes.expose());
     let mut header = Header {
         stanzas: Vec::new(),
         mac: [0; MAC_SIZE],
@@ -187,7 +186,7 @@ impl SealedHeader {
             .map_err(|error| WriteError::wrap("failed to write header", error))?;
         dst.write_all(&self.nonce)
             .map_err(|error| WriteError::wrap("failed to write nonce", error))?;
-        Ok(StreamWriter::new(&self.payload_key, dst))
+        Ok(StreamWriter::new(self.payload_key.expose(), dst))
     }
 }
 

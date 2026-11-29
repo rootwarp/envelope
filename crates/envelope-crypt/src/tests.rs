@@ -120,7 +120,7 @@ fn test_decrypt_gives_the_plaintext_of_each_go_file() {
         assert_plaintext(&out, name);
 
         let plain = decrypt_bytes(&age_file(name), &key("a")).expect(name);
-        assert_plaintext(&plain, name);
+        assert_plaintext(plain.expose(), name);
 
         let file = age_file(name);
         let mut reader = open(file.as_slice(), &key("a")).expect(name);
@@ -135,7 +135,7 @@ fn test_decrypt_gives_the_plaintext_of_each_go_file() {
 fn test_each_recipient_of_three_decrypts_and_a_stranger_does_not() {
     for name in ["a", "b", "c"] {
         let plain = decrypt_bytes(&age_file("x25519-3"), &key(name)).expect(name);
-        assert_plaintext(&plain, "x25519-3");
+        assert_plaintext(plain.expose(), "x25519-3");
     }
     let mut out = Vec::new();
     let error =
@@ -227,7 +227,7 @@ fn test_read_capped_gives_at_most_the_cap() {
         given: 0,
     };
     let plain = read_capped(&mut at, 0).expect("at the cap");
-    assert_eq!(plain.len(), MAX_BYTES);
+    assert_eq!(plain.expose().len(), MAX_BYTES);
 
     let mut over = Zeros {
         left: MAX_BYTES + 1,

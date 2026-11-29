@@ -78,7 +78,7 @@ impl SplitIdentity {
             self.name
         );
         assert!(
-            identity.to_identity_string().as_str() == self.line,
+            identity.to_identity_string().expose().as_str() == self.line,
             "{}: the identity string differs from the Go line",
             self.name
         );
@@ -165,7 +165,7 @@ fn test_v1_shardset_identity_with_kelvin_sign_gives_the_scalar() {
         "the scalar differs from scalar.hex"
     );
     assert!(
-        identity.to_identity_string().as_str() == split.line,
+        identity.to_identity_string().expose().as_str() == split.line,
         "the identity string is not the ASCII line"
     );
 }
@@ -211,7 +211,7 @@ fn test_age_vector_identities_parse_and_round_trip() {
         let line = format!("{IDENTITY_HRP}1{data}");
         let identity: Identity = line.parse().unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(
-            identity.to_identity_string().as_str() == line,
+            identity.to_identity_string().expose().as_str() == line,
             "{name}: the identity string differs"
         );
         recipient(&identity.to_recipient().to_string());

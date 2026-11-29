@@ -71,7 +71,7 @@ pub fn decrypt<R: Read>(
         return Err(HeaderError::Nonce.into());
     }
     let key = primitives::payload_key(&file_key, &nonce);
-    Ok(StreamReader::new(&key, payload))
+    Ok(StreamReader::new(key.expose(), payload))
 }
 
 #[cfg(test)]

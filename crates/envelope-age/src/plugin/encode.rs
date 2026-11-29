@@ -9,8 +9,8 @@
 //! characters. The refusal fails closed.
 
 use bech32::Hrp;
-use zeroize::Zeroizing;
 
+use crate::Secret;
 use crate::bech;
 use crate::error::{Malformed, PluginKeyError};
 
@@ -38,12 +38,13 @@ pub fn valid_plugin_name(name: &str) -> bool {
 /// Gives the identity string `AGE-PLUGIN-<NAME>-1…` of the plugin `name`
 /// and `data`, as `EncodeIdentity` of Go does. The string is uppercase.
 ///
-/// The string is a secret, so it is cleared on drop.
+/// The string is a [`Secret`]: it is cleared on drop, and its `Debug`
+/// output shows no part of it.
 ///
 /// Gives `None` for a name that is not valid, as Go gives an empty string.
 /// Also gives `None` for a name of more than 71 characters, which Go
 /// encodes.
-pub fn encode_identity(name: &str, data: &[u8]) -> Option<Zeroizing<String>> {
+pub fn encode_identity(name: &str, data: &[u8]) -> Option<Secret<String>> {
     if !valid_plugin_name(name) {
         return None;
     }
@@ -58,7 +59,8 @@ pub fn encode_identity(name: &str, data: &[u8]) -> Option<Zeroizing<String>> {
 /// Gives the plugin name and the data of a plugin identity string, as
 /// `ParseIdentity` of Go does. The name is lowercase.
 ///
-/// The data is a secret, so it is cleared on drop.
+/// The data is a [`Secret`]: it is cleared on drop, and its `Debug` output
+/// shows no part of it.
 ///
 /// # Errors
 ///
@@ -66,7 +68,7 @@ pub fn encode_identity(name: &str, data: &[u8]) -> Option<Zeroizing<String>> {
 /// - [`PluginKeyError::NotIdentity`] if the human-readable part does not
 ///   start with `AGE-PLUGIN-` and end with `-`. The comparison uses the case.
 /// - [`PluginKeyError::Name`] if the name is not valid.
-pub fn parse_identity(s: &str) -> Result<(String, Zeroizing<Vec<u8>>), PluginKeyError> {
+pub fn parse_identity(s: &str) -> Result<(String, Secret<Vec<u8>>), PluginKeyError> {
     let (hrp, data) = decode(s).map_err(PluginKeyError::IdentityEncoding)?;
     if !hrp.starts_with(IDENTITY_PREFIX) || !hrp.ends_with(IDENTITY_SUFFIX) {
         return Err(PluginKeyError::NotIdentity);
@@ -120,17 +122,17 @@ pub fn parse_recipient(s: &str) -> Result<(String, Vec<u8>), PluginKeyError> {
     if !valid_plugin_name(name) {
         return Err(PluginKeyError::Name);
     }
-    Ok((name.to_owned(), data.to_vec()))
+    Ok((name.to_owned(), data.expose().clone()))
 }
 
 /// Decodes a bech32 string with the rules of the Go decoder. Gives the
 /// human-readable part with its case, and the data in a buffer that is
 /// cleared on drop.
-fn decode(s: &str) -> Result<(String, Zeroizing<Vec<u8>>), Malformed> {
+fn decode(s: &str) -> Result<(String, Secret<Vec<u8>>), Malformed> {
     bech::decode_with(s, |checked| {
         let bytes = checked.byte_iter();
-        let mut data = Zeroizing::new(Vec::with_capacity(bytes.len()));
-        data.extend(bytes);
+        let mut data = Secret::new(Vec::with_capacity(bytes.len()));
+        data.expose_mut().extend(bytes);
         Ok((checked.hrp().as_str().to_owned(), data))
     })
 }

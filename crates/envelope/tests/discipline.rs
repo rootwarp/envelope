@@ -637,3 +637,65 @@ fn test_check_rust_discipline_fake_plugin_feature_in_another_feature_fails() {
     );
     scratch.assert_fails("R6");
 }
+
+/// The name of the wrapper type of the zeroize crate that R7 bans,
+/// assembled at run time.
+fn wrapper_name() -> String {
+    ["Zeroiz", "ing"].concat()
+}
+
+#[test]
+fn test_check_rust_discipline_zeroize_wrapper_fails() {
+    let name = wrapper_name();
+    for (path, body) in [
+        (
+            "crates/envelope-age/src/plugin/encode.rs",
+            format!("pub fn f() -> zeroize::{name}<String> {{\n    todo!()\n}}\n"),
+        ),
+        (
+            "crates/envelope-key/src/lib.rs",
+            format!("use zeroize::{{{name} as Clear, Zeroize}};\n"),
+        ),
+        (
+            "crates/envelope-key/src/bundle/tests.rs",
+            format!("fn t() {{\n    let _ = zeroize::{name}::new(vec![1u8]);\n}}\n"),
+        ),
+        (
+            "crates/envelope/fake-plugin/fake.rs",
+            format!("// The data is in a {name}.\n"),
+        ),
+    ] {
+        let scratch = Scratch::new();
+        scratch.write(path, &body);
+        let output = scratch.run();
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{path}: the script passed");
+        assert!(text.contains("R7:"), "{path}: no R7 in: {text}");
+        assert!(text.contains(&format!("{path}:")), "{path}: {text}");
+    }
+}
+
+#[test]
+fn test_check_rust_discipline_secret_type_and_zeroize_trait_pass() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "crates/envelope-age/src/secret.rs",
+        "use zeroize::{Zeroize, ZeroizeOnDrop};\npub struct Secret<T: Zeroize>(T);\n",
+    );
+    scratch.assert_passes();
+}
+
+#[test]
+fn test_check_rust_discipline_zeroize_wrapper_outside_crates_passes() {
+    // clippy.toml names the type in its rule, and the script names it in
+    // its search.
+    let scratch = Scratch::new();
+    scratch.write(
+        "clippy.toml",
+        &format!(
+            "disallowed-types = [{{ path = \"zeroize::{}\" }}]\n",
+            wrapper_name()
+        ),
+    );
+    scratch.assert_passes();
+}

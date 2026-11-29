@@ -9,8 +9,9 @@ use core::fmt;
 use std::io::{self, ErrorKind, Read, Write};
 
 use chacha20poly1305::ChaCha20Poly1305;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
+use crate::Secret;
 use crate::error::PayloadError;
 use crate::primitives::{self, KEY_SIZE, TAG_SIZE};
 
@@ -119,7 +120,7 @@ pub struct StreamReader<R> {
     aead: ChaCha20Poly1305,
     nonce: [u8; 12],
     ciphertext: Vec<u8>,
-    plaintext: Zeroizing<Vec<u8>>,
+    plaintext: Secret<Vec<u8>>,
     unread: core::ops::Range<usize>,
     state: State,
     /// An error of the source after the last chunk. The reader gives it one
@@ -136,7 +137,7 @@ impl<R: Read> StreamReader<R> {
             aead: primitives::aead(key),
             nonce: [0; 12],
             ciphertext: vec![0; ENC_CHUNK_SIZE],
-            plaintext: Zeroizing::new(vec![0; CHUNK_SIZE]),
+            plaintext: Secret::new(vec![0; CHUNK_SIZE]),
             unread: 0..0,
             state: State::Open,
             pending: None,
@@ -163,7 +164,7 @@ impl<R: Read> StreamReader<R> {
         }
         let sealed = &self.ciphertext[..n];
         let len = n.saturating_sub(TAG_SIZE);
-        let out = &mut self.plaintext[..len];
+        let out = &mut self.plaintext.expose_mut()[..len];
         let mut opened = primitives::open(&self.aead, &self.nonce, sealed, out);
         if opened.is_err() && !last {
             // A full chunk can be the last chunk.
@@ -203,7 +204,7 @@ impl<R: Read> StreamReader<R> {
     fn give_unread(&mut self, buf: &mut [u8]) -> usize {
         let n = buf.len().min(self.unread.len());
         let start = self.unread.start;
-        buf[..n].copy_from_slice(&self.plaintext[start..start + n]);
+        buf[..n].copy_from_slice(&self.plaintext.expose()[start..start + n]);
         self.unread.start += n;
         n
     }
@@ -306,7 +307,7 @@ pub struct StreamWriter<W> {
     nonce: [u8; 12],
     /// The plaintext of the current chunk. A sealed chunk and its tag are
     /// here only while the writer writes them to `dst`.
-    chunk: Zeroizing<Vec<u8>>,
+    chunk: Secret<Vec<u8>>,
     failed: Option<Failure>,
 }
 
@@ -318,7 +319,7 @@ impl<W: Write> StreamWriter<W> {
             dst,
             aead: primitives::aead(key),
             nonce: [0; 12],
-            chunk: Zeroizing::new(Vec::new()),
+            chunk: Secret::new(Vec::new()),
             failed: None,
         }
     }
@@ -345,13 +346,14 @@ impl<W: Write> StreamWriter<W> {
     /// Seals the current chunk, writes it with its tag, and makes the
     /// counter of the next chunk.
     fn write_chunk(&mut self, last: bool) -> io::Result<()> {
-        if self.chunk.capacity() == 0 {
-            self.chunk.reserve_exact(ENC_CHUNK_SIZE);
+        let chunk = self.chunk.expose_mut();
+        if chunk.capacity() == 0 {
+            chunk.reserve_exact(ENC_CHUNK_SIZE);
         }
-        let tag = seal_chunk(&self.aead, &mut self.nonce, last, &mut self.chunk);
-        self.chunk.extend_from_slice(&tag);
-        let written = self.dst.write_all(&self.chunk);
-        self.chunk.clear();
+        let tag = seal_chunk(&self.aead, &mut self.nonce, last, chunk);
+        chunk.extend_from_slice(&tag);
+        let written = self.dst.write_all(chunk);
+        chunk.clear();
         written?;
         if !last {
             increment_counter(&mut self.nonce)?;
@@ -466,13 +468,14 @@ impl<W: VecDestination> StreamWriter<W> {
             sealed,
             armed: true,
         };
-        seal_from(
+        let result = seal_from(
             &self.aead,
             &mut self.nonce,
             &mut self.chunk,
             &mut guard,
             &mut src,
-        )?;
+        );
+        result?;
         guard.armed = false;
         drop(guard);
         Ok(self.dst)
@@ -520,6 +523,7 @@ fn clear_from(vec: &mut Vec<u8>, from: usize) {
 mod hook {
     pub(super) fn live(_: &[u8]) {}
     pub(super) fn cleared(_: &[u8]) {}
+    pub(super) fn pending(_: &[u8]) {}
 }
 
 /// A test hook that sees each buffer that the writer cleared. It keeps a
@@ -531,6 +535,7 @@ mod hook {
     thread_local! {
         static CLEARED: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
         static LIVE: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+        static PENDING: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
     }
 
     /// Sees the bytes in the length of a buffer before the clear.
@@ -553,6 +558,18 @@ mod hook {
     pub(super) fn take_live() -> Vec<Vec<u8>> {
         LIVE.with(|c| c.take())
     }
+
+    /// Sees the buffer of the plaintext of earlier writes after
+    /// [`seal_from`](super::seal_from) moved it into the vector and cleared
+    /// its bytes, before the buffer is emptied.
+    pub(super) fn pending(bytes: &[u8]) {
+        PENDING.with(|c| c.borrow_mut().push(bytes.to_vec()));
+    }
+
+    /// Gives the buffers of [`pending`] since the last call.
+    pub(super) fn take_pending() -> Vec<Vec<u8>> {
+        PENDING.with(|c| c.take())
+    }
 }
 
 /// The loop of [`StreamWriter::finish_from`].
@@ -564,21 +581,25 @@ mod hook {
 fn seal_from(
     aead: &ChaCha20Poly1305,
     nonce: &mut [u8; 12],
-    pending: &mut Zeroizing<Vec<u8>>,
+    pending: &mut Secret<Vec<u8>>,
     guard: &mut Unsealed<'_>,
     src: &mut impl Read,
 ) -> io::Result<()> {
     let vec = &mut *guard.vec;
     let mut start = vec.len();
     // The plaintext of earlier writes moves into the vector.
-    grow(vec, start + pending.len() + TAG_SIZE);
-    vec.extend_from_slice(pending);
-    let mut filled = pending.len();
+    grow(vec, start + pending.expose().len() + TAG_SIZE);
+    vec.extend_from_slice(pending.expose());
+    let mut filled = pending.expose().len();
+    // Clear each byte of the buffer first, then empty it. The zeroize of a
+    // vector also clears its spare capacity.
+    pending.expose_mut().as_mut_slice().zeroize();
+    hook::pending(pending.expose());
     pending.zeroize();
     loop {
         let full = fill_chunk(vec, start, &mut filled, src)?;
-        let mut probe = Zeroizing::new([0u8; 1]);
-        let last = !full || read_one(src, &mut probe)? == 0;
+        let mut probe = Secret::new([0u8; 1]);
+        let last = !full || read_one(src, probe.expose_mut())? == 0;
         let end = start + filled;
         let tag = seal_chunk(aead, nonce, last, &mut vec[start..end]);
         vec.extend_from_slice(&tag);
@@ -590,7 +611,7 @@ fn seal_from(
         increment_counter(nonce)?;
         // The probe byte is the first byte of the next chunk.
         grow(vec, start + 1 + TAG_SIZE);
-        vec.push(probe[0]);
+        vec.push(probe.expose()[0]);
         filled = 1;
     }
 }
@@ -629,12 +650,12 @@ fn fill_chunk(
             }
         } else {
             vec.truncate(start + *filled);
-            let mut probe = Zeroizing::new([0u8; 1]);
-            if read_one(src, &mut probe)? == 0 {
+            let mut probe = Secret::new([0u8; 1]);
+            if read_one(src, probe.expose_mut())? == 0 {
                 break Ok(false);
             }
             grow(vec, start + CHUNK_SIZE + TAG_SIZE);
-            vec.push(probe[0]);
+            vec.push(probe.expose()[0]);
             *filled += 1;
         }
     };
@@ -675,17 +696,18 @@ impl<W: Write> Write for StreamWriter<W> {
         self.check()?;
         let mut rest = buf;
         while !rest.is_empty() {
-            if self.chunk.len() == CHUNK_SIZE
+            if self.chunk.expose().len() == CHUNK_SIZE
                 && let Err(error) = self.write_chunk(false)
             {
                 self.failed = Some(Failure::of(&error));
                 return Err(error);
             }
-            if self.chunk.capacity() == 0 {
-                self.chunk.reserve_exact(ENC_CHUNK_SIZE);
+            let chunk = self.chunk.expose_mut();
+            if chunk.capacity() == 0 {
+                chunk.reserve_exact(ENC_CHUNK_SIZE);
             }
-            let n = rest.len().min(CHUNK_SIZE - self.chunk.len());
-            self.chunk.extend_from_slice(&rest[..n]);
+            let n = rest.len().min(CHUNK_SIZE - chunk.len());
+            chunk.extend_from_slice(&rest[..n]);
             rest = &rest[n..];
         }
         Ok(buf.len())
@@ -1249,6 +1271,42 @@ mod tests {
         }
     }
 
+    // The plaintext of earlier writes moves into the vector. Each byte of
+    // the buffer of the writer is cleared before the buffer is emptied, also
+    // when the source fails. The hook sees the buffer between the two steps.
+    #[test]
+    fn test_finish_from_clears_the_plaintext_of_earlier_writes() {
+        let want = plaintext(CHUNK_SIZE + 10);
+        for split in [1, CHUNK_SIZE, CHUNK_SIZE + 10] {
+            hook::take_pending();
+            let mut writer = StreamWriter::new(&KEY, Vec::new());
+            writer.write_all(&want[..split]).expect("write");
+            writer.finish_from(&want[split..]).expect("finish");
+            let pending = hook::take_pending();
+            assert_eq!(pending.len(), 1, "split={split}: one call");
+            assert!(
+                !pending[0].is_empty() && pending[0].iter().all(|&b| b == 0),
+                "split={split}: the buffer keeps plaintext"
+            );
+        }
+        hook::take_pending();
+        let mut writer = StreamWriter::new(&KEY, Vec::new());
+        writer.write_all(&want[..10]).expect("write");
+        let src = FailAfter {
+            bytes: &want[10..],
+            interrupts: 0,
+            eofs: 0,
+        };
+        let error = writer.finish_from(src).expect_err("the source fails");
+        assert!(is_denied(&error), "{error:?}");
+        let pending = hook::take_pending();
+        assert_eq!(pending.len(), 1, "error: one call");
+        assert!(
+            pending[0].len() == 10 && pending[0].iter().all(|&b| b == 0),
+            "error: the buffer keeps plaintext"
+        );
+    }
+
     /// A source that gives `bytes` and then panics.
     struct Panics<'a> {
         bytes: &'a [u8],
@@ -1438,7 +1496,7 @@ mod tests {
             dst: Vec::new(),
             aead: primitives::aead(&KEY),
             nonce: [0; 12],
-            chunk: Zeroizing::new(Vec::new()),
+            chunk: Secret::new(Vec::new()),
             failed: writer.failed.take(),
         };
         let error = vec_writer.finish_from(&b"x"[..]).expect_err("failed");

@@ -60,6 +60,7 @@ fn new_line() -> String {
     x25519::Identity::generate()
         .expect("generate")
         .to_identity_string()
+        .expose()
         .to_string()
 }
 

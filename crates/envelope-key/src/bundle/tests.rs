@@ -21,6 +21,7 @@ use crate::recipients::{
     new_recipient_set,
     tests::{bech32, fake::FakeTransport, new_hybrid, parse_recipients},
 };
+use envelope_age::Secret;
 use envelope_age::plugin::Phase;
 
 /// The human-readable part of an X25519 identity line. The tests add the
@@ -121,7 +122,7 @@ fn lower_hex(bytes: &[u8]) -> String {
 /// A new X25519 identity and its identity line, made at run time.
 fn new_identity() -> (Identity, String) {
     let x25519 = envelope_age::x25519::Identity::generate().expect("generate");
-    let line = x25519.to_identity_string().to_string();
+    let line = x25519.to_identity_string().expose().to_string();
     (Identity::from_x25519(Box::new(x25519)), line)
 }
 
@@ -148,7 +149,7 @@ fn set_of(identity: Identity) -> Set {
 }
 
 /// The seed in the pin of `bundle`, for `identity`.
-fn seed_of(bundle: &Bundle, identity: &Identity) -> Zeroizing<Vec<u8>> {
+fn seed_of(bundle: &Bundle, identity: &Identity) -> Secret<Vec<u8>> {
     envelope_crypt::decrypt_bytes(bundle.pin(), identity.age().expect("native"))
         .expect("the pin opens")
 }
@@ -231,7 +232,7 @@ fn test_marshal_writes_the_fields_in_the_fixed_order() {
         mac_key_id: std::array::from_fn(|i| u8::try_from(i).expect("< 16")),
         recipients: vec!["age1a".to_owned(), "age1b".to_owned()],
         pin: b"pin".to_vec(),
-        identities: vec![Zeroizing::new(line.clone()), Zeroizing::new(line.clone())],
+        identities: vec![Secret::new(line.clone()), Secret::new(line.clone())],
     };
     let want = format!(
         "# envelope-bundle: v1\n\
@@ -242,8 +243,15 @@ fn test_marshal_writes_the_fields_in_the_fixed_order() {
          {line}\n{line}\n"
     );
     let data = bundle.marshal();
-    assert!(data.as_slice() == want.as_bytes(), "the bytes differ");
-    assert_eq!(data.capacity(), data.len(), "one buffer of the exact size");
+    assert!(
+        data.expose().as_slice() == want.as_bytes(),
+        "the bytes differ"
+    );
+    assert_eq!(
+        data.expose().capacity(),
+        data.expose().len(),
+        "one buffer of the exact size"
+    );
 }
 
 #[test]
@@ -273,7 +281,7 @@ fn test_v2_native_bundle_round_trips_byte_identically() {
     );
     assert_eq!(bundle.identity_lines().len(), 2);
     assert!(
-        bundle.marshal().as_slice() == data.as_slice(),
+        bundle.marshal().expose().as_slice() == data.as_slice(),
         "the bytes differ"
     );
 }
@@ -297,7 +305,7 @@ fn test_plugin_and_native_bundle_round_trips_byte_identically() {
             .all(|line| line.starts_with(PLUGIN_PREFIX))
     );
     assert!(
-        bundle.marshal().as_slice() == data.as_slice(),
+        bundle.marshal().expose().as_slice() == data.as_slice(),
         "the bytes differ"
     );
 }
@@ -631,6 +639,7 @@ fn new_hybrid_line() -> String {
     envelope_age::hybrid::Identity::generate()
         .expect("generate")
         .to_identity_string()
+        .expose()
         .to_string()
 }
 
@@ -656,7 +665,7 @@ fn test_v2_hybrid_bundle_round_trips_byte_identically() {
     assert_eq!(bundle.recipients(), [want.trim_end()]);
     assert_eq!(bundle.identity_lines().len(), 1);
     assert!(
-        bundle.marshal().as_slice() == data.as_slice(),
+        bundle.marshal().expose().as_slice() == data.as_slice(),
         "the bytes differ"
     );
     let file = IdentityFile::read(&fixtures().join("v2-hybrid/pq.identity.txt")).expect("read");
@@ -672,7 +681,7 @@ fn test_v2_hybrid_bundle_round_trips_byte_identically() {
 #[test]
 fn test_bundle_of_hybrid_keys() {
     let hybrid = envelope_age::hybrid::Identity::generate().expect("generate");
-    let line = hybrid.to_identity_string().to_string();
+    let line = hybrid.to_identity_string().expose().to_string();
     let recipient = hybrid.to_recipient().to_string();
     let identity = Identity::from_hybrid(Box::new(hybrid));
     let set = parse_recipients(&[&recipient]).expect("parse");
@@ -680,7 +689,7 @@ fn test_bundle_of_hybrid_keys() {
     assert_eq!(bundle.recipients(), std::slice::from_ref(&recipient));
     assert!(bundle.identity_lines().eq([line.as_str()]));
     let seed = seed_of(&bundle, &identity);
-    let seed_bytes: &[u8; 32] = seed.as_slice().try_into().expect("32 bytes");
+    let seed_bytes: &[u8; 32] = seed.expose().as_slice().try_into().expect("32 bytes");
     assert_eq!(&derive_pin_mac_key_id(seed_bytes), bundle.mac_key_id());
 
     let key_id = *bundle.mac_key_id();
@@ -691,7 +700,7 @@ fn test_bundle_of_hybrid_keys() {
         .expect("add a hybrid recipient");
     assert_eq!(bundle.recipients(), [recipient, other_recipient]);
     assert_eq!(bundle.mac_key_id(), &key_id);
-    assert_eq!(seed_of(&bundle, &other), seed);
+    assert!(seed_of(&bundle, &other).expose() == seed.expose());
 
     let replacement = new_hybrid_line();
     bundle
@@ -757,6 +766,17 @@ fn test_bundle_debug_shows_no_identity_line() {
     assert!(debug.contains("identities: 1"), "{debug}");
 }
 
+// The encoded bundle holds the identity lines. Its Debug output is the
+// fixed text of the secret type (I-17).
+#[test]
+fn test_debug_of_the_encoded_bundle_shows_no_identity_line() {
+    let (bundle, _) = native_bundle();
+    let data = bundle.marshal();
+    for debug in [format!("{data:?}"), format!("{data:#?}")] {
+        assert_eq!(debug, "Secret([REDACTED])");
+    }
+}
+
 // The parser does not check a recorded recipient, so a recipient field can
 // hold an identity line. The Debug output shows only the count of the
 // recipients (I-17). No failure message prints the line.
@@ -792,9 +812,12 @@ fn test_pin_is_wrapped_to_the_recorded_recipients() {
     assert_eq!(bundle.recipients(), [sa, sc]);
     let seed_a = seed_of(&bundle, &a);
     let seed_c = seed_of(&bundle, &c);
-    assert_eq!(seed_a.len(), SEED_LEN);
-    assert!(seed_a == seed_c, "one seed for each recipient");
-    let seed: &[u8; SEED_LEN] = seed_a.as_slice().try_into().expect("32 bytes");
+    assert_eq!(seed_a.expose().len(), SEED_LEN);
+    assert!(
+        seed_a.expose() == seed_c.expose(),
+        "one seed for each recipient"
+    );
+    let seed: &[u8; SEED_LEN] = seed_a.expose().as_slice().try_into().expect("32 bytes");
     assert_eq!(&derive_pin_mac_key_id(seed), bundle.mac_key_id());
     let (other, _) = new_identity();
     let error = envelope_crypt::decrypt_bytes(bundle.pin(), other.age().expect("native"))
@@ -813,7 +836,7 @@ fn test_new_bundle_makes_a_new_seed_each_time() {
     let one = new_bundle(&[line.as_str()], &set).expect("one");
     let two = new_bundle(&[line.as_str()], &set).expect("two");
     assert_ne!(one.mac_key_id(), two.mac_key_id());
-    assert!(seed_of(&one, &identity) != seed_of(&two, &identity));
+    assert!(seed_of(&one, &identity).expose() != seed_of(&two, &identity).expose());
 }
 
 // TestNewBundleNoRecipient: an empty set gives the sentinel with the text of
@@ -916,12 +939,14 @@ fn test_bundle_has_no_seed_in_clear_text() {
     bundle.write_new(&path).expect("write");
     let data = read(&path);
     let seed = seed_of(&bundle, &identity);
-    assert_eq!(seed.len(), SEED_LEN);
+    assert_eq!(seed.expose().len(), SEED_LEN);
     assert!(
-        !data.windows(SEED_LEN).any(|w| w == seed.as_slice()),
+        !data
+            .windows(SEED_LEN)
+            .any(|w| w == seed.expose().as_slice()),
         "the bundle holds the seed"
     );
-    let hex_seed = lower_hex(&seed);
+    let hex_seed = lower_hex(seed.expose());
     let text = String::from_utf8(data).expect("UTF-8");
     assert!(!text.to_ascii_lowercase().contains(&hex_seed), "hex seed");
     for line in text.lines() {
@@ -944,7 +969,7 @@ fn test_bundle_is_a_valid_age_identity_file() {
     let (mut bundle, identity) = native_bundle();
     let line = bundle.identity_lines().next().expect("a line").to_owned();
     let data = bundle.marshal();
-    for l in data.split(|&b| b == b'\n') {
+    for l in data.expose().split(|&b| b == b'\n') {
         if l.is_empty() || l[0] == b'#' {
             continue;
         }
@@ -969,7 +994,7 @@ fn test_new_bundle_keeps_a_plugin_identity_line() {
     let line = fixture_plugin_line();
     let bundle = new_bundle(&[line.as_str()], &set).expect("the bundle");
     assert!(bundle.identity_lines().eq([line.as_str()]));
-    let again = Bundle::parse(&bundle.marshal()).expect("parses");
+    let again = Bundle::parse(bundle.marshal().expose()).expect("parses");
     assert!(again.identity_lines().eq([line.as_str()]));
 }
 
@@ -984,8 +1009,8 @@ fn test_bundle_round_trip_is_byte_identical() {
     let written = read(&path);
     let got = Bundle::read(&path).expect("read");
     assert_eq!(got.path(), Some(path.as_path()));
-    assert!(got.marshal().as_slice() == written.as_slice());
-    assert!(got.marshal() == bundle.marshal());
+    assert!(got.marshal().expose().as_slice() == written.as_slice());
+    assert!(got.marshal().expose() == bundle.marshal().expose());
 }
 
 // TestAddRecipientsOneInteraction, for a native identity: the key id does
@@ -1005,9 +1030,9 @@ fn test_add_recipients_keeps_the_key_id_and_the_seed() {
     assert_eq!(set.entries(), 1, "one unwrap");
     assert_eq!(bundle.mac_key_id(), &before_id);
     assert_eq!(bundle.recipients(), [first, extra_string]);
-    assert!(seed_of(&bundle, &extra_identity) == before_seed);
-    assert!(seed_of(&bundle, &set.identities()[0]) == before_seed);
-    let again = Bundle::parse(&bundle.marshal()).expect("parses");
+    assert!(seed_of(&bundle, &extra_identity).expose() == before_seed.expose());
+    assert!(seed_of(&bundle, &set.identities()[0]).expose() == before_seed.expose());
+    let again = Bundle::parse(bundle.marshal().expose()).expect("parses");
     assert_eq!(again.mac_key_id(), &before_id);
 }
 
@@ -1029,7 +1054,10 @@ fn test_add_recipients_with_a_tampered_pin_is_pin_corrupt() {
             .to_string()
             .starts_with("identity bundle pin is corrupt: ")
     );
-    assert!(bundle.marshal() == before, "the bundle changed");
+    assert!(
+        bundle.marshal().expose() == before.expose(),
+        "the bundle changed"
+    );
 }
 
 // A pin that unwraps to a seed of another key id, and a pin of a plaintext
@@ -1066,7 +1094,10 @@ fn test_add_recipients_with_a_failed_wrap_changes_nothing() {
     let error = bundle.add_recipients(&set, &extra).expect_err("low order");
     assert!(matches!(error, Error::Crypt(_)), "{error:?}");
     assert_eq!(set.entries(), 1, "the unwrap comes before the wrap");
-    assert!(bundle.marshal() == before, "the bundle changed");
+    assert!(
+        bundle.marshal().expose() == before.expose(),
+        "the bundle changed"
+    );
 }
 
 // A hybrid recipient added to a set of X25519 recipients: Go unwraps the
@@ -1082,7 +1113,10 @@ fn test_add_recipients_of_a_mixed_set_changes_nothing() {
     let error = bundle.add_recipients(&set, &extra).expect_err("mixed");
     assert!(matches!(error, Error::IncompatibleRecipients), "{error:?}");
     assert_eq!(set.entries(), 1, "the unwrap comes before the encrypt");
-    assert!(bundle.marshal() == before, "the bundle changed");
+    assert!(
+        bundle.marshal().expose() == before.expose(),
+        "the bundle changed"
+    );
 }
 
 // An empty extra set is refused before any unwrap.
@@ -1134,7 +1168,11 @@ fn test_plugin_and_native_bundle_pin_unwraps_with_the_paper_identity() {
         [("envfixture".to_owned(), Phase::Recipient)]
     );
     let seed = seed_of(&bundle, &extra_identity);
-    let seed: &[u8; 32] = seed.as_slice().try_into().expect("a seed of 32 bytes");
+    let seed: &[u8; 32] = seed
+        .expose()
+        .as_slice()
+        .try_into()
+        .expect("a seed of 32 bytes");
     assert_eq!(&derive_pin_mac_key_id(seed), &key_id);
 
     // With no plugin transport, the wrap fails after the unwrap, as in Go,
@@ -1148,7 +1186,10 @@ fn test_plugin_and_native_bundle_pin_unwraps_with_the_paper_identity() {
             .starts_with("failed to wrap key for recipient #0: envfixture plugin: "),
         "{error}"
     );
-    assert!(bundle.marshal() == before, "the bundle changed");
+    assert!(
+        bundle.marshal().expose() == before.expose(),
+        "the bundle changed"
+    );
 }
 
 // TestReplaceIdentitiesZeroInteractions, for native identities: the key id
@@ -1180,7 +1221,10 @@ fn test_replace_identities_failure_changes_nothing() {
     assert!(matches!(error, Error::InvalidIdentity), "{error:?}");
     let error = bundle.replace_identities(&["garbage"]).expect_err("bad");
     assert!(matches!(error, Error::InvalidIdentity), "{error:?}");
-    assert!(bundle.marshal() == before, "the bundle changed");
+    assert!(
+        bundle.marshal().expose() == before.expose(),
+        "the bundle changed"
+    );
 }
 
 // The I-5 rules of the seed.
@@ -1246,7 +1290,7 @@ fn test_write_new_makes_a_file_of_mode_0600() {
     let (mut bundle, _) = native_bundle();
     bundle.write_new(&path).expect("write");
     assert_eq!(mode(&path), 0o600);
-    assert!(read(&path) == bundle.marshal().as_slice());
+    assert!(read(&path) == bundle.marshal().expose().as_slice());
 }
 
 // TestWriteNewRefusesUnreadableBundle: a bundle that the reader refuses is
@@ -1261,7 +1305,7 @@ fn test_write_new_refuses_a_bundle_that_does_not_parse() {
         mac_key_id: [0xab; MAC_KEY_ID_LEN],
         recipients,
         pin: pin.to_vec(),
-        identities: identities.into_iter().map(Zeroizing::new).collect(),
+        identities: identities.into_iter().map(Secret::new).collect(),
     };
     let cases = [
         (
@@ -1305,7 +1349,10 @@ fn test_write_new_refuses_a_bundle_that_does_not_parse() {
         let error = bundle.write_new(&path).expect_err(name);
         assert_eq!(sentinel(&error), want, "{name}");
         assert!(dir.entries().is_empty(), "{name}: a file was made");
-        assert!(bundle.marshal() == before, "{name}: the caller changed");
+        assert!(
+            bundle.marshal().expose() == before.expose(),
+            "{name}: the caller changed"
+        );
         assert!(bundle.path().is_none());
         let error = bundle
             .replace(&AtomicBool::new(false), &path, filetxn::Options::default())
@@ -1357,7 +1404,7 @@ fn test_replace_commits_by_rename() {
         .expect("replace");
     let got = read(&path);
     assert!(got != orig, "the file did not change");
-    assert!(got == bundle.marshal().as_slice());
+    assert!(got == bundle.marshal().expose().as_slice());
     assert_eq!(mode(&path), 0o600);
     assert_eq!(dir.entries(), ["bundle.txt"], "no temporary file");
     assert_eq!(bundle.path(), Some(path.as_path()));
