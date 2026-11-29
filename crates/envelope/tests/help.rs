@@ -11,7 +11,6 @@
 
 use std::ffi::OsString;
 use std::io::{self, Write};
-use std::sync::Arc;
 
 use envelope::{Action, Command, Error, Flag, FlagKind, Invocation, Io};
 
@@ -199,7 +198,12 @@ fn args(list: &[&str]) -> Vec<OsString> {
 /// Runs the production table.
 fn run(list: &[&str]) -> Outcome {
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let code = envelope::run(&args(list), &mut stdout, &mut stderr, Arc::default());
+    let code = envelope::run(
+        &args(list),
+        &mut stdout,
+        &mut stderr,
+        envelope::Signals::default(),
+    );
     Outcome {
         code,
         stdout,
@@ -215,7 +219,7 @@ fn run_table(list: &[&str]) -> Outcome {
         &args(list),
         &mut stdout,
         &mut stderr,
-        Arc::default(),
+        envelope::Signals::default(),
     );
     Outcome {
         code,
@@ -998,7 +1002,7 @@ fn test_help_on_a_closed_stdout_exits_ok() {
             &args(list),
             &mut ClosedPipe,
             &mut stderr,
-            Arc::default(),
+            envelope::Signals::default(),
         );
         assert_eq!(code, EXIT_OK, "{list:?}");
         assert!(
@@ -1014,7 +1018,7 @@ fn test_help_on_a_closed_stdout_exits_ok() {
         &args(&["keygen", "-out", "x"]),
         &mut ClosedPipe,
         &mut stderr,
-        Arc::default(),
+        envelope::Signals::default(),
     );
     assert_eq!(code, EXIT_FAILURE);
     assert!(!stderr.is_empty());

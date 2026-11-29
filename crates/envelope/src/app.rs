@@ -8,8 +8,6 @@ use std::fmt;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use crate::bind::BIND;
 use crate::completion::{self, COMPLETION_NAME};
@@ -21,6 +19,7 @@ use crate::recipient::RECIPIENT;
 use crate::restore::RESTORE;
 use crate::split::SPLIT;
 use crate::suggest::suggest;
+use crate::terminal::Signals;
 use crate::usage::{USAGE_COMPLETION, USAGE_HELP, USAGE_VERSION};
 use crate::verify::VERIFY;
 
@@ -83,21 +82,22 @@ pub struct Command {
     pub action: Action,
 }
 
-/// The streams and the cancellation token of one run. A command writes only
-/// to these streams (I-14).
+/// The streams and the signals of one run. A command writes only to these
+/// streams (I-14).
 pub struct Io<'a> {
     /// The output that the operator asked for.
     pub stdout: &'a mut dyn Write,
     /// The status lines and the errors.
     pub stderr: &'a mut dyn Write,
-    /// The signal handlers of `main` set the token.
-    pub cancel: &'a Arc<AtomicBool>,
+    /// The cancellation token and the prompt control of the signal
+    /// handlers of `main`.
+    pub signals: &'a Signals,
 }
 
 impl fmt::Debug for Io<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Io")
-            .field("cancel", &self.cancel)
+            .field("signals", &self.signals)
             .finish_non_exhaustive()
     }
 }

@@ -14,7 +14,6 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use common::ScratchDir;
 use envelope_pipeline::{Cancel, Session};
@@ -55,7 +54,7 @@ impl Outcome {
 /// holds a secret.
 fn run_os(args: &[OsString]) -> Outcome {
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let code = envelope::run(args, &mut stdout, &mut stderr, Arc::default());
+    let code = envelope::run(args, &mut stdout, &mut stderr, envelope::Signals::default());
     for stream in [&stdout, &stderr] {
         let upper = String::from_utf8_lossy(stream).to_ascii_uppercase();
         assert!(

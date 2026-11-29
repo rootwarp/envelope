@@ -344,8 +344,8 @@ Either one alone restores it. Read [Hardware identities](#hardware-identities)
 for the full rules. Use test material only (see the v0 usage policy).
 
 The commands of this example call `envelope-legacy`, the Go binary. The Rust
-binary decrypts with a plugin identity, but it cannot yet ask for a PIN on
-the terminal.
+binary decrypts with a plugin identity and asks for the PIN on the terminal,
+but it does not yet answer the insert prompt of the plugin.
 
 You need `age-plugin-yubikey` on `PATH` (see
 [Install the plugin](#install-the-plugin)). On Linux and BSD, `pcscd` must be
@@ -535,8 +535,9 @@ and it is **unsafe with a real secret**.
 ## Hardware identities
 
 This section and the sections up to [Troubleshooting](#troubleshooting) apply
-to `envelope-legacy`. The Rust binary decrypts with a plugin identity that
-does not prompt (see
+to `envelope-legacy`. The Rust binary decrypts with a plugin identity, and
+it asks for a PIN as in [The PIN prompt](#the-pin-prompt). It does not yet
+answer a confirmation (see
 [Hardware identities and the Rust binary](#hardware-identities-and-the-rust-binary)).
 
 An `age-plugin-*` identity is a line `AGE-PLUGIN-<NAME>-1…` that names an
@@ -601,6 +602,37 @@ Envelope never falls back to stdin, which may be the payload.
 There is **no touch prompt for any key**, generated or imported. After five
 seconds Envelope prints a wait line (`waiting on age-plugin-<name>…`). Touch
 the key when you see it; that wait line is the only indication.
+
+### The PIN prompt
+
+A plugin can ask for a PIN, for example before an unwrap. Each binary shows
+the prompt of the plugin on the terminal as the plugin sends it. Then it
+reads one line from the terminal:
+
+- Echo is off while you type, so the PIN does not show. After Enter, the
+  terminal shows a line break.
+- Backspace deletes the last character.
+- The PIN goes only to the plugin. It is in no output, no error and no log
+  of Envelope. `AGEDEBUG=plugin` with `envelope-legacy` is the exception
+  (see [Exit codes](#exit-codes)).
+- A plugin can also ask for a value that is not a secret. Then echo stays
+  on.
+
+Each plugin interaction of the budget line can ask for the PIN one time.
+
+Ctrl-C at the PIN prompt cancels the run:
+
+1. Envelope turns echo on again at once. A second signal cannot stop
+   Envelope before this restore, also if it comes at the same time as the
+   first. After the run, `stty -a` shows `echo`.
+2. The terminal also sends the signal to the plugin, because the plugin is
+   in the process group of Envelope.
+3. The run stops with exit code 1. It makes no `-out` file and no
+   `.partial`, and no plugin process stays.
+
+After the restore, a second Ctrl-C stops Envelope immediately. SIGTERM at
+the prompt also turns echo on again. That signal goes to Envelope only, and
+Envelope then stops the plugin.
 
 ### The wait notice
 
@@ -909,10 +941,10 @@ A failed restore never leaves a partial output file behind.
 
 The Rust binary encrypts to a plugin recipient `age1<name>1…`, for example
 the recipient of a YubiKey, and it decrypts with a plugin identity
-`AGE-PLUGIN-<NAME>-1…`. It does not yet ask for a PIN on the terminal. A
-plugin that asks for a value or a confirmation gets the answer `fail`, so a
-YubiKey with a PIN cannot unwrap with the Rust binary yet. For a restore
-with such a key, use the Go binary `envelope-legacy`.
+`AGE-PLUGIN-<NAME>-1…`. It asks for a PIN on the terminal, as in
+[The PIN prompt](#the-pin-prompt). It does not yet answer a confirmation:
+a plugin that asks you to insert the key gets the answer `fail`. For a
+restore that needs this prompt, use the Go binary `envelope-legacy`.
 `make -C legacy build` writes it to `legacy/bin/envelope-legacy`.
 
 `bind`, `split`, `restore` and `verify` start the plugin `age-plugin-<name>`
@@ -953,9 +985,9 @@ for each identity that the set tried, with the texts of
 [Troubleshooting](#troubleshooting). No output holds a part of the identity
 line other than the plugin name.
 
-A key that asks for a PIN cannot unwrap the pin of a `split` with the Rust
-binary yet. Then put the paper identity into a copy of the bundle, and
-split with the copy:
+A `split` with a bundle that has only plugin identities unwraps the pin
+through the plugin, so it needs the key and its PIN. To split with no key,
+put the paper identity into a copy of the bundle, and split with the copy:
 
 ```sh
 envelope bind -identity stub.txt -recipient age1yubikey1… \
@@ -985,7 +1017,8 @@ scalar never needs the terminal, because the natives come first. The Rust
 binary never reads a value from stdin, because stdin can be the payload.
 
 With a terminal, the Rust binary writes each `msg` of the plugin and the
-wait notice of [Prompts and touches](#prompts-and-touches) on it.
+wait notice of [Prompts and touches](#prompts-and-touches) on it, and it
+reads each PIN from it.
 `restore` and `verify` write `using <path>` and the budget line on stderr
 before any plugin starts, with the texts of the Go binary.
 

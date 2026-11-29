@@ -172,7 +172,12 @@ fn careless(_: &Invocation, io: &mut Io<'_>) -> Result<(), Error> {
 
 /// Writes the state of the cancellation token.
 fn token(_: &Invocation, io: &mut Io<'_>) -> Result<(), Error> {
-    writeln!(io.stdout, "cancelled={}", io.cancel.load(Ordering::SeqCst)).map_err(Error::Stdout)
+    writeln!(
+        io.stdout,
+        "cancelled={}",
+        io.signals.cancel().load(Ordering::SeqCst)
+    )
+    .map_err(Error::Stdout)
 }
 
 /// The streams and the exit code of one run.
@@ -212,7 +217,7 @@ fn args(list: &[&str]) -> Vec<OsString> {
 
 fn run_args(args: &[OsString]) -> Outcome {
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let code = envelope::run(args, &mut stdout, &mut stderr, Arc::default());
+    let code = envelope::run(args, &mut stdout, &mut stderr, envelope::Signals::default());
     Outcome {
         code,
         stdout,
@@ -227,7 +232,13 @@ fn run(list: &[&str]) -> Outcome {
 
 fn run_table_args(args: &[OsString]) -> Outcome {
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let code = envelope::run_with(COMMANDS, args, &mut stdout, &mut stderr, Arc::default());
+    let code = envelope::run_with(
+        COMMANDS,
+        args,
+        &mut stdout,
+        &mut stderr,
+        envelope::Signals::default(),
+    );
     Outcome {
         code,
         stdout,
@@ -265,9 +276,14 @@ fn run_closed_stdout(commands: Option<&[Command]>, list: &[&str]) -> Outcome {
             &args,
             &mut ClosedPipe,
             &mut stderr,
-            Arc::default(),
+            envelope::Signals::default(),
         ),
-        None => envelope::run(&args, &mut ClosedPipe, &mut stderr, Arc::default()),
+        None => envelope::run(
+            &args,
+            &mut ClosedPipe,
+            &mut stderr,
+            envelope::Signals::default(),
+        ),
     };
     Outcome {
         code,
@@ -389,7 +405,7 @@ fn test_handler_gets_the_cancellation_token() {
         &args(&["token"]),
         &mut stdout,
         &mut stderr,
-        cancel,
+        envelope::Signals::new(cancel),
     );
     assert_eq!(code, EXIT_OK);
     assert_eq!(stdout, b"cancelled=true\n");

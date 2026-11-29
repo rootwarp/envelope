@@ -28,7 +28,7 @@ pub(crate) const RECIPIENT: Command = Command {
 /// Prints each recipient of the identity file of `-identity` on one line of
 /// stdout.
 fn recipient(invocation: &Invocation, io: &mut Io<'_>) -> Result<(), Error> {
-    let session = Session::new(Cancel::new(Arc::clone(io.cancel)));
+    let session = Session::new(Cancel::new(Arc::clone(io.signals.cancel())));
     recipient_with(invocation, io, |path| session.recipient(path))
 }
 
@@ -57,10 +57,10 @@ mod tests {
     use std::ffi::OsString;
     use std::io::{self, Write};
     use std::path::PathBuf;
-    use std::sync::Arc;
 
     use super::*;
     use crate::parser::parse;
+    use crate::terminal::Signals;
 
     fn invocation(args: &[&str]) -> Invocation {
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
@@ -73,14 +73,14 @@ mod tests {
         args: &[&str],
         recipients: impl FnOnce(&Path) -> Result<Vec<String>, envelope_pipeline::Error>,
     ) -> (Result<(), Error>, Vec<u8>, Vec<u8>) {
-        let cancel = Arc::default();
+        let signals = Signals::default();
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let result = recipient_with(
             &invocation(args),
             &mut Io {
                 stdout: &mut stdout,
                 stderr: &mut stderr,
-                cancel: &cancel,
+                signals: &signals,
             },
             recipients,
         );
@@ -146,7 +146,7 @@ mod tests {
 
     #[test]
     fn test_recipient_stops_at_the_first_write_error() {
-        let cancel = Arc::default();
+        let signals = Signals::default();
         let mut stdout = ShortPipe {
             room: 1,
             attempts: 0,
@@ -158,7 +158,7 @@ mod tests {
             &mut Io {
                 stdout: &mut stdout,
                 stderr: &mut stderr,
-                cancel: &cancel,
+                signals: &signals,
             },
             |_| {
                 Ok(vec![
@@ -190,14 +190,14 @@ mod tests {
         let want = Session::new(Cancel::default())
             .recipient(&path)
             .expect("recipient");
-        let cancel = Arc::default();
+        let signals = Signals::default();
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let result = recipient(
             &invocation(&["-identity", path.to_str().expect("UTF-8")]),
             &mut Io {
                 stdout: &mut stdout,
                 stderr: &mut stderr,
-                cancel: &cancel,
+                signals: &signals,
             },
         );
         let _ = std::fs::remove_dir_all(&dir);

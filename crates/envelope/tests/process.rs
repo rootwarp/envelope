@@ -9,7 +9,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
-use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The signal number of SIGPIPE on Linux and on macOS.
@@ -189,7 +188,12 @@ fn test_subprocess_streams_match_run() {
         let child = envelope(args);
         let os_args: Vec<OsString> = args.iter().map(OsString::from).collect();
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-        let code = envelope::run(&os_args, &mut stdout, &mut stderr, Arc::default());
+        let code = envelope::run(
+            &os_args,
+            &mut stdout,
+            &mut stderr,
+            envelope::Signals::default(),
+        );
 
         assert_eq!(child.status.code(), Some(code), "{name}: exit");
         assert_eq!(child.stdout, stdout, "{name}: stdout");

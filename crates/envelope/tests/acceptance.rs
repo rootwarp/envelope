@@ -10,6 +10,7 @@
 mod closed_stream;
 #[allow(dead_code, reason = "this file does not use each helper of the module")]
 mod common;
+#[allow(dead_code, reason = "this file does not use each helper of the module")]
 mod new_session;
 
 use std::ffi::OsStr;

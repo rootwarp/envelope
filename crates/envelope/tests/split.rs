@@ -16,7 +16,6 @@ use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use common::ScratchDir;
 use sha2::{Digest, Sha256};
@@ -158,7 +157,12 @@ impl Outcome {
 fn run(list: &[&str]) -> Outcome {
     let args: Vec<OsString> = list.iter().map(OsString::from).collect();
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let code = envelope::run(&args, &mut stdout, &mut stderr, Arc::default());
+    let code = envelope::run(
+        &args,
+        &mut stdout,
+        &mut stderr,
+        envelope::Signals::default(),
+    );
     Outcome {
         code,
         stdout,

@@ -207,7 +207,7 @@ fn run_with(list: &[&str], stdout: &mut dyn Write, cancel: bool) -> (i32, Vec<u8
         &args,
         stdout,
         &mut stderr,
-        Arc::new(AtomicBool::new(cancel)),
+        envelope::Signals::new(Arc::new(AtomicBool::new(cancel))),
     );
     (code, stderr)
 }

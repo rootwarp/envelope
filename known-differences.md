@@ -186,28 +186,38 @@ absolute `PATH` entry, the temporary directory as the working directory,
 and the stderr of the plugin to `/dev/null`. The texts of a failed start are
 the Go texts. A first `age-plugin-<name>` in a relative entry of `PATH`
 gives the same text in each binary, and the diagnosis of a plugin identity
-puts it in the protocol class in each binary. One class is different:
+puts it in the protocol class in each binary. Two kinds of input are
+different:
 
 | Input | Go binary | Rust binary |
 |---|---|---|
-| A plugin that sends `request-secret`, `request-public` or `confirm` in an unwrap of `restore`, `verify`, `split` or `bind -add-recipient`, or one of the four user commands in a wrap of `bind` or `split` | with a terminal: asks on the terminal for a value and gives it, answers a `confirm` after it shows the prompt, and shows the `msg` text of a wrap. With no terminal: the answer `fail` | the answer `fail` to each of these commands, also with a terminal. The plugin then gives its own error, for example `age plugin failed: age-plugin-<name> (<path>): <name> plugin: <text of the plugin>` |
+| A plugin that sends `confirm` in an unwrap of `restore`, `verify`, `split` or `bind -add-recipient`, or one of the four user commands in a wrap of `bind` or `split` | with a terminal: answers a `confirm` after it shows the prompt, asks on the terminal for a value in a wrap and gives it, and shows the `msg` text of a wrap. With no terminal: the answer `fail` | the answer `fail` to each of these commands, also with a terminal. The plugin then gives its own error, for example `age plugin failed: age-plugin-<name> (<path>): <name> plugin: <text of the plugin>` |
+| A line of the user at a `request-secret` or `request-public` prompt that is not valid UTF-8, for example a PIN in Latin-1 | gives the bytes of the line to the plugin | answers `fail`, and gives no byte of the line to the plugin. A changed PIN can use one of the tries of a key |
 
-A `msg` in an unwrap shows on the terminal in each binary. Each binary
-writes the wait notice `waiting on age-plugin-<name>...` on the terminal in
-an unwrap. In `bind -add-recipient`, the Go binary can also write the wait
+A `msg` in an unwrap shows on the terminal in each binary. In an unwrap,
+each binary shows the prompt of a `request-secret` or `request-public` on
+the terminal and reads one line, with echo off for a secret. The test
+`test_wrong_pin_on_a_terminal_is_the_go_text` of
+`crates/envelope/tests/plugin_pin.rs` compares the terminal text, the
+streams and the exit code of the two binaries on a pseudo-terminal. Each
+binary writes the wait notice `waiting on age-plugin-<name>...` on the
+terminal in an unwrap. In `bind -add-recipient`, the Go binary can also write the wait
 notice in the wrap after the pin unwrap, because that wrap uses the UI of
 the set. The Rust binary writes no wait notice in a wrap.
 
 The reasons:
 
 - The Go binary gives the client a UI (`key.NewClientUI`). The UI of the
-  Rust client in an unwrap writes on the terminal, and it does not read
-  from it yet: it answers `fail` to a request of a value and to a
-  confirmation. The UI of a wrap answers `fail` to each command, the answer
-  of the Go binary with no terminal. A later phase of the port reads the
-  PIN. `age-plugin-yubikey` sends none of these commands in a wrap, so a
-  wrap to its recipient gives the same result in each binary. It asks for
-  the PIN in an unwrap.
+  Rust client in an unwrap writes on the terminal and reads a value from
+  it, but it answers `fail` to a confirmation. A later phase of the port
+  answers a confirmation with the policy of Go. The UI of a wrap answers
+  `fail` to each command, the answer of the Go binary with no terminal.
+  `age-plugin-yubikey` sends none of these commands in a wrap, so a wrap
+  to its recipient gives the same result in each binary. It asks for the
+  PIN in an unwrap.
+- A Go string can hold any bytes, so the Go binary gives the line as the
+  user typed it. A Rust string is UTF-8. The Rust binary does not change a
+  byte of a PIN, so it refuses the line.
 
 ## Plugin identities and hardware recipients
 
@@ -255,15 +265,17 @@ A signal sets the cancel token. The Rust identity set reads the token
 before each identity attempt and gives one error. The Go identity set
 reads it only before an attempt of a plugin identity, and it joins one
 error for each native identity that it tries. The age stream reader of Go
-also gives its own text for an error of the end check. Thus a signal in
-three windows gives a different stderr. The exit code and the file effect
-are the same:
+also gives its own text for an error of the end check. A Ctrl-C at a PIN
+prompt also stops the plugin, and the two clients give different texts for
+the stopped plugin. Thus a signal in four windows gives a different
+stderr. The exit code and the file effect are the same:
 
 | Window of the signal | Go binary | Rust binary |
 |---|---|---|
 | After the shard scan and before the first read of the payload header, for example in the reconstruction of a large set, in `restore` or `verify` | One line for each native identity in `-identity` order: `payload: failed to read header: parsing age header: failed to read intro: context canceled` for the first identity, and `failed to read header: parsing age header: failed to read intro: context canceled` for each other identity. Exit code 1, no report. `restore` removes its `.partial` and does not change `-out` | One line: `payload: context canceled`. Exit code 1, no report. `restore` removes its `.partial` and does not change `-out` |
 | In the decrypt of `manifest.age`, in `restore` or `verify`, also of the second or a later copy of `manifest.age` with many `-in` directories | `context canceled` (from the first shard read), exit code 1, no report, no file changes | One line: `context canceled: <path of the manifest.age of the decrypt>`, exit code 1, no report, no file changes |
 | After the last payload chunk authenticates and before the reader checks for the end of the file, in `restore` or `verify` | `payload: non-EOF error reading after end of encrypted file: context canceled` (`internal/stream/stream.go` of `filippo.io/age` v1.3.1), exit code 1, no report. `restore` removes its `.partial` and does not change `-out` | `payload: context canceled`, exit code 1, no report. `restore` removes its `.partial` and does not change `-out` |
+| A Ctrl-C at the PIN prompt of a plugin identity, in the unwrap of `manifest.age` of `restore` | `age plugin protocol error: age-plugin-<name>: <path of the manifest.age>`, exit code 1, no file changes. Echo is on after the run | the error of the answer `fail` to the stopped plugin, for example `age plugin failed: age-plugin-<name> (<path>): <name> plugin: Broken pipe (os error 32): <path of the manifest.age>`, exit code 1, no file changes. Echo is on after the run |
 
 The Go binary built from this tree gave the lines of the first row for
 `verify -identity other.txt -identity id.txt` and for `verify -identity

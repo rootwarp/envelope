@@ -14,7 +14,6 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use envelope::{Action, Command, Error, Flag, FlagKind, Invocation, Io};
@@ -133,7 +132,12 @@ fn args(list: &[&str]) -> Vec<OsString> {
 /// Runs the production table.
 fn run(list: &[&str]) -> Outcome {
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let code = envelope::run(&args(list), &mut stdout, &mut stderr, Arc::default());
+    let code = envelope::run(
+        &args(list),
+        &mut stdout,
+        &mut stderr,
+        envelope::Signals::default(),
+    );
     Outcome {
         code,
         stdout,
@@ -149,7 +153,7 @@ fn run_table(list: &[&str]) -> Outcome {
         &args(list),
         &mut stdout,
         &mut stderr,
-        Arc::default(),
+        envelope::Signals::default(),
     );
     Outcome {
         code,

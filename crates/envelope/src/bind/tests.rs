@@ -4,12 +4,12 @@
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use envelope_pipeline::{Cancel, Session};
 
 use super::*;
 use crate::parser::parse;
+use crate::terminal::Signals;
 
 fn invocation(args: &[&str]) -> Invocation {
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
@@ -28,14 +28,14 @@ struct Recorded {
 /// one status line, and gives `error`.
 fn record(args: &[&str], error: impl FnOnce() -> Option<envelope_pipeline::Error>) -> Recorded {
     let seen = RefCell::new(None);
-    let cancel = Arc::default();
+    let signals = Signals::default();
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let result = bind_with(
         &invocation(args),
         &mut Io {
             stdout: &mut stdout,
             stderr: &mut stderr,
-            cancel: &cancel,
+            signals: &signals,
         },
         |options, status| {
             *seen.borrow_mut() = Some(options.clone());
@@ -243,7 +243,7 @@ fn test_bind_gives_the_other_pipeline_errors() {
 // pipeline gives the Go text of the stat of a missing bundle.
 #[test]
 fn test_bind_handler_calls_the_pipeline() {
-    let cancel = Arc::default();
+    let signals = Signals::default();
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let missing = std::env::temp_dir().join(format!(
         "envelope-bind-handler-{}/bundle.txt",
@@ -259,7 +259,7 @@ fn test_bind_handler_calls_the_pipeline() {
         &mut Io {
             stdout: &mut stdout,
             stderr: &mut stderr,
-            cancel: &cancel,
+            signals: &signals,
         },
     );
     let Err(Error::Pipeline(error)) = &result else {

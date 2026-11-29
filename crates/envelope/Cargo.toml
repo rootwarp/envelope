@@ -29,10 +29,13 @@ fakeplugin = ["dep:envelope-age"]
 envelope-age = { path = "../envelope-age", optional = true }
 envelope-filetxn = { path = "../envelope-filetxn" }
 envelope-pipeline = { path = "../envelope-pipeline" }
-rustix.workspace = true
+# The feature termios gives the echo-off of a PIN prompt on /dev/tty.
+rustix = { workspace = true, features = ["termios"] }
 signal-hook.workspace = true
 
 [dev-dependencies]
+# The tests open a pseudo-terminal (pty). A release build has no pty code.
+rustix = { workspace = true, features = ["pty", "termios"] }
 serde_json.workspace = true
 sha2.workspace = true
 
@@ -62,6 +65,12 @@ required-features = ["fakeplugin"]
 # diagnoses of both binaries for each mode of the fake.
 [[test]]
 name = "plugin_decrypt"
+required-features = ["fakeplugin"]
+
+# The PIN prompt: the pipeline in this process with a terminal that gives
+# the PIN, and the binary on a pseudo-terminal with the fake age plugin.
+[[test]]
+name = "plugin_pin"
 required-features = ["fakeplugin"]
 
 # The interaction budget and the wait notice of the pipeline, in this

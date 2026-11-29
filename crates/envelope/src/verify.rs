@@ -41,7 +41,7 @@ pub(crate) const VERIFY: Command = Command {
 
 /// Checks the shard set in `-in` and prints its report.
 fn verify(invocation: &Invocation, io: &mut Io<'_>) -> Result<(), Error> {
-    let session = plugin_process::session(io.cancel);
+    let session = plugin_process::session(io.signals);
     verify_with(invocation, io, |options, status| {
         session.verify(options, status)
     })
@@ -106,12 +106,12 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::ffi::OsString;
     use std::path::PathBuf;
-    use std::sync::Arc;
 
     use envelope_pipeline::{ShardState, ShardStatus, VerifyResult};
 
     use super::*;
     use crate::parser::parse;
+    use crate::terminal::Signals;
 
     fn invocation(args: &[&str]) -> Invocation {
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
@@ -314,14 +314,14 @@ mod tests {
         outcome: Result<VerifyOutcome, envelope_pipeline::Error>,
     ) -> (Result<(), Error>, Option<VerifyOptions>, Vec<u8>) {
         let seen = RefCell::new(None);
-        let cancel = Arc::default();
+        let signals = Signals::default();
         let mut stderr = Vec::new();
         let result = verify_with(
             &invocation(args),
             &mut Io {
                 stdout,
                 stderr: &mut stderr,
-                cancel: &cancel,
+                signals: &signals,
             },
             |options, status| {
                 *seen.borrow_mut() = Some(options.clone());
@@ -491,7 +491,7 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("envelope-verify-handler-{}", std::process::id()));
         let shards = dir.join("d");
-        let cancel = Arc::default();
+        let signals = Signals::default();
         let run = |args: &[&str]| {
             let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
             let result = verify(
@@ -499,7 +499,7 @@ mod tests {
                 &mut Io {
                     stdout: &mut stdout,
                     stderr: &mut stderr,
-                    cancel: &cancel,
+                    signals: &signals,
                 },
             );
             assert!(stdout.is_empty() && stderr.is_empty(), "{args:?}");

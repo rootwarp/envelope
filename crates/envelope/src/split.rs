@@ -66,7 +66,7 @@ pub(crate) const SPLIT: Command = Command {
 
 /// Splits the file of `-in` into a shard set in `-out`.
 fn split(invocation: &Invocation, io: &mut Io<'_>) -> Result<(), Error> {
-    let session = plugin_process::session(io.cancel);
+    let session = plugin_process::session(io.signals);
     split_with(invocation, io, |options, status| {
         session.split(options, status).map(drop)
     })
@@ -119,12 +119,12 @@ mod tests {
     use std::cell::RefCell;
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
 
     use envelope_pipeline::{Cancel, Session};
 
     use super::*;
     use crate::parser::parse;
+    use crate::terminal::Signals;
 
     fn invocation(args: &[&str]) -> Invocation {
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
@@ -144,14 +144,14 @@ mod tests {
     /// options and writes one status line.
     fn record(args: &[&str]) -> Recorded {
         let seen = RefCell::new(None);
-        let cancel = Arc::default();
+        let signals = Signals::default();
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let result = split_with(
             &invocation(args),
             &mut Io {
                 stdout: &mut stdout,
                 stderr: &mut stderr,
-                cancel: &cancel,
+                signals: &signals,
             },
             |options, status| {
                 *seen.borrow_mut() = Some(options.clone());
@@ -252,14 +252,14 @@ mod tests {
             "-recipient",
             "bogus",
         ];
-        let cancel = Arc::default();
+        let signals = Signals::default();
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let result = split(
             &invocation(&args),
             &mut Io {
                 stdout: &mut stdout,
                 stderr: &mut stderr,
-                cancel: &cancel,
+                signals: &signals,
             },
         );
         let shards_made = Path::new(&out).exists();
@@ -301,14 +301,14 @@ mod tests {
 
     #[test]
     fn test_split_gives_the_pipeline_error() {
-        let cancel = Arc::default();
+        let signals = Signals::default();
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let result = split_with(
             &invocation(&PATHS),
             &mut Io {
                 stdout: &mut stdout,
                 stderr: &mut stderr,
-                cancel: &cancel,
+                signals: &signals,
             },
             |_, _| Err(envelope_pipeline::Error::NoLocalRecipient),
         );
@@ -332,14 +332,14 @@ mod tests {
         let path = |name: &str| dir.join(name).to_str().expect("UTF-8").to_owned();
         let (identity, input, out) = (path("id.txt"), path("secret.bin"), path("shards"));
         let args = ["-identity", &identity, "-in", &input, "-out", &out];
-        let cancel = Arc::default();
+        let signals = Signals::default();
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let result = split(
             &invocation(&args),
             &mut Io {
                 stdout: &mut stdout,
                 stderr: &mut stderr,
-                cancel: &cancel,
+                signals: &signals,
             },
         );
         let Err(Error::Pipeline(error)) = &result else {

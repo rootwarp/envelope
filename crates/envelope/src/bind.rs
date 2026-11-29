@@ -61,7 +61,7 @@ pub(crate) const BIND: Command = Command {
 
 /// Makes or updates the bundle of the mode that the flags select.
 fn bind(invocation: &Invocation, io: &mut Io<'_>) -> Result<(), Error> {
-    let session = plugin_process::session(io.cancel);
+    let session = plugin_process::session(io.signals);
     bind_with(invocation, io, |options, status| {
         // bind prints nothing on success, as in Go.
         session.bind(options, status).map(drop)

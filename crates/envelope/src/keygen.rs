@@ -28,7 +28,7 @@ pub(crate) const KEYGEN: Command = Command {
 
 /// Makes the identity file of `-out`. On success the command prints nothing.
 fn keygen(invocation: &Invocation, io: &mut Io<'_>) -> Result<(), Error> {
-    let session = Session::new(Cancel::new(Arc::clone(io.cancel)));
+    let session = Session::new(Cancel::new(Arc::clone(io.signals.cancel())));
     keygen_with(invocation, |path| session.keygen(path))
 }
 
@@ -47,10 +47,10 @@ mod tests {
     use std::cell::RefCell;
     use std::ffi::OsString;
     use std::path::PathBuf;
-    use std::sync::Arc;
 
     use super::*;
     use crate::parser::parse;
+    use crate::terminal::Signals;
 
     fn invocation(args: &[&str]) -> Invocation {
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
@@ -113,14 +113,14 @@ mod tests {
         let dir = ScratchDir::new();
         let path = dir.0.join("id.txt");
         let path_text = path.to_str().expect("UTF-8");
-        let cancel = Arc::default();
+        let signals = Signals::default();
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let result = keygen(
             &invocation(&["-out", path_text]),
             &mut Io {
                 stdout: &mut stdout,
                 stderr: &mut stderr,
-                cancel: &cancel,
+                signals: &signals,
             },
         );
         assert!(result.is_ok(), "{result:?}");

@@ -10,7 +10,6 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 const EXIT_OK: i32 = 0;
 const EXIT_USAGE: i32 = 2;
@@ -133,7 +132,12 @@ impl Outcome {
 fn run(list: &[&str]) -> Outcome {
     let args: Vec<OsString> = list.iter().map(OsString::from).collect();
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let code = envelope::run(&args, &mut stdout, &mut stderr, Arc::default());
+    let code = envelope::run(
+        &args,
+        &mut stdout,
+        &mut stderr,
+        envelope::Signals::default(),
+    );
     Outcome {
         code,
         stdout,

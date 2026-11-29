@@ -2,6 +2,7 @@
 //!
 //! - Exit code 2 is made in one function only: `exit_code` in `error.rs`.
 //! - The library has no global mutable state.
+//! - Only `main.rs` names a crate of signal handlers.
 //!
 //! The gates read the production code of `crates/envelope/src`: each file
 //! without its unit test module, its comments and its string literals. Each
@@ -345,6 +346,28 @@ fn global_state_violations(sources: &[Source]) -> Vec<String> {
     violations
 }
 
+/// The crates that register a signal handler.
+const SIGNAL_CRATES: &[&str] = &["signal_hook", "signal_hook_registry"];
+
+/// Gives each production line outside `main.rs` that names a crate of
+/// [`SIGNAL_CRATES`]. Only `main` registers the signal handlers of the
+/// binary. A handler that the library registered stays for the full process
+/// and changes the signals of each caller, for example a test.
+fn signal_handler_violations(sources: &[Source]) -> Vec<String> {
+    let mut violations = Vec::new();
+    for source in sources {
+        if source.name == "main.rs" {
+            continue;
+        }
+        for (i, line) in source.lines.iter().enumerate() {
+            if tokens(line).iter().any(|t| SIGNAL_CRATES.contains(t)) {
+                violations.push(format!("{}:{}: {}", source.name, i + 1, line.trim()));
+            }
+        }
+    }
+    violations
+}
+
 fn source(name: &str, text: &str) -> Source {
     Source {
         name: name.to_owned(),
@@ -458,4 +481,37 @@ fn test_global_state_gate_finds_each_planted_state() {
         )])
         .is_empty()
     );
+}
+
+// Only main registers the signal handlers. The terminal of a run gets the
+// wakeup and the arming from main, so each session of a library caller
+// adds no handler and no thread.
+#[test]
+fn test_only_main_registers_signal_handlers() {
+    let violations = signal_handler_violations(&sources());
+    assert!(violations.is_empty(), "{violations:#?}");
+}
+
+#[test]
+fn test_signal_handler_gate_finds_each_planted_registration() {
+    for text in [
+        "use signal_hook::low_level::pipe;\n",
+        "fn f() {\n    let _ = signal_hook::flag::register(SIGINT, flag);\n}\n",
+        "use signal_hook as hook;\n",
+        "use {signal_hook::consts::SIGINT};\n",
+        "fn f() {\n    signal_hook_registry::unregister(id);\n}\n",
+    ] {
+        assert!(
+            !signal_handler_violations(&[source("terminal.rs", text)]).is_empty(),
+            "{text}"
+        );
+    }
+    let allowed = [
+        source("main.rs", "use signal_hook::flag;\n"),
+        source(
+            "terminal.rs",
+            "// signal_hook\nconst A: &str = \"signal_hook\";\n\n#[cfg(test)]\nmod tests {\n    use signal_hook::low_level::raise;\n}\n",
+        ),
+    ];
+    assert!(signal_handler_violations(&allowed).is_empty());
 }

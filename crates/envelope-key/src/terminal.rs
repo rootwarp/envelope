@@ -32,7 +32,8 @@ pub trait Terminal: Send + Sync {
     /// # Errors
     ///
     /// The error of the write or the read. An implementation that cannot
-    /// read a secret with no echo refuses the read.
+    /// read a secret with no echo refuses the read. A read that the cancel
+    /// flag of the run stops gives an error.
     fn read_line(&self, prompt: &str, secret: bool) -> io::Result<Secret<String>>;
 
     /// Closes the terminal. A later [`Terminal::notify`] writes nothing. A

@@ -27,6 +27,7 @@
 mod common;
 #[allow(dead_code, reason = "this file does not use each helper of the module")]
 mod fakeplugin;
+#[allow(dead_code, reason = "this file does not use each helper of the module")]
 mod new_session;
 
 use std::ffi::OsStr;

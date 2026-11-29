@@ -35,7 +35,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use envelope_pipeline::plugin::{
     Connection, Phase, PluginClass, PluginError, Shutdown, Transport, valid_plugin_name,
@@ -156,10 +155,10 @@ fn plugin_dir(temp_dir: PathBuf) -> PathBuf {
 /// Starts the session of a command that can start a plugin: `bind`,
 /// `split`, `restore` and `verify`. The session gets the process transport
 /// and the terminal `/dev/tty`, which the run opens only if it needs it.
-pub(crate) fn session(cancel: &Arc<AtomicBool>) -> Session {
-    Session::new(Cancel::new(Arc::clone(cancel)))
+pub(crate) fn session(signals: &crate::terminal::Signals) -> Session {
+    Session::new(Cancel::new(Arc::clone(signals.cancel())))
         .with_transport(Arc::new(ProcessTransport::new()))
-        .with_terminal(crate::terminal::source())
+        .with_terminal(crate::terminal::source(signals.clone()))
 }
 
 /// The error of a plugin that did not start. Go adds the same prefix.
@@ -981,7 +980,7 @@ mod tests {
     #[test]
     fn test_session_has_the_process_transport() {
         let flag = Arc::new(AtomicBool::new(true));
-        let text = format!("{:?}", session(&flag));
+        let text = format!("{:?}", session(&crate::terminal::Signals::new(flag)));
         assert!(text.contains("cancel: Cancel { flag: true }"), "{text}");
         assert!(
             text.ends_with("transport: true, terminal: true } }"),

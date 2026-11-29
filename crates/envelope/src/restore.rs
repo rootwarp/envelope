@@ -39,7 +39,7 @@ pub(crate) const RESTORE: Command = Command {
 
 /// Restores the file of the shard set in `-in` to `-out`.
 fn restore(invocation: &Invocation, io: &mut Io<'_>) -> Result<(), Error> {
-    let session = plugin_process::session(io.cancel);
+    let session = plugin_process::session(io.signals);
     restore_with(invocation, io, |options, status| {
         session.restore(options, status)
     })
@@ -67,10 +67,10 @@ mod tests {
     use std::cell::RefCell;
     use std::ffi::OsString;
     use std::path::PathBuf;
-    use std::sync::Arc;
 
     use super::*;
     use crate::parser::parse;
+    use crate::terminal::Signals;
 
     fn invocation(args: &[&str]) -> Invocation {
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
@@ -86,14 +86,14 @@ mod tests {
     /// the bytes of stdout and stderr.
     fn record(args: &[&str]) -> (Result<(), Error>, Option<RestoreOptions>, Vec<u8>, Vec<u8>) {
         let seen = RefCell::new(None);
-        let cancel = Arc::default();
+        let signals = Signals::default();
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let result = restore_with(
             &invocation(args),
             &mut Io {
                 stdout: &mut stdout,
                 stderr: &mut stderr,
-                cancel: &cancel,
+                signals: &signals,
             },
             |options, status| {
                 *seen.borrow_mut() = Some(options.clone());
@@ -196,14 +196,14 @@ mod tests {
 
     #[test]
     fn test_restore_gives_the_pipeline_error() {
-        let cancel = Arc::default();
+        let signals = Signals::default();
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let result = restore_with(
             &invocation(&["-identity", "id", "-in", "d", "-out", "o"]),
             &mut Io {
                 stdout: &mut stdout,
                 stderr: &mut stderr,
-                cancel: &cancel,
+                signals: &signals,
             },
             |_, _| Err(envelope_pipeline::Error::NoLocalRecipient),
         );
@@ -219,14 +219,14 @@ mod tests {
 
     /// Runs the handler of the row with buffers.
     fn run_handler(args: &[&str]) -> (Result<(), Error>, Vec<u8>, Vec<u8>) {
-        let cancel = Arc::default();
+        let signals = Signals::default();
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let result = restore(
             &invocation(args),
             &mut Io {
                 stdout: &mut stdout,
                 stderr: &mut stderr,
-                cancel: &cancel,
+                signals: &signals,
             },
         );
         (result, stdout, stderr)

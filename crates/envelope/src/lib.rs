@@ -1,8 +1,9 @@
 //! The library of the `envelope` binary: the parser, the commands, the help and the completion.
 //!
-//! [`run`] is the full command. `main` builds the cancellation token, registers
-//! the signal handlers and calls [`run`] with the process streams. Tests call
-//! [`run`] in the process with buffers, and [`run_with`] with a test table.
+//! [`run`] is the full command. `main` registers the signal handlers, builds
+//! the [`Signals`] of the run and calls [`run`] with the process streams. The
+//! library registers no signal handler. Tests call [`run`] in the process
+//! with buffers and [`Signals::default`], and [`run_with`] with a test table.
 //!
 //! The exit codes are 0 (success), 1 (failure) and 2 (usage).
 //!
@@ -16,8 +17,6 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 mod app;
 mod bind;
@@ -47,6 +46,7 @@ pub use error::{Error, UsageFailed};
 pub use parser::{Flag, FlagKind, Invocation};
 pub use process::ProcessStream;
 pub use sticky::StickyWriter;
+pub use terminal::{Arming, Signals};
 
 /// Runs the command line `args` (without the program name) and gives the exit
 /// code. The function writes only to `stdout` and `stderr`.
@@ -54,9 +54,9 @@ pub fn run(
     args: &[OsString],
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
-    cancel: Arc<AtomicBool>,
+    signals: Signals,
 ) -> i32 {
-    run_with(app::COMMANDS, args, stdout, stderr, cancel)
+    run_with(app::COMMANDS, args, stdout, stderr, signals)
 }
 
 /// Runs `args` against the command table `commands`. [`run`] calls it with the
@@ -71,7 +71,7 @@ pub fn run_with(
     args: &[OsString],
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
-    cancel: Arc<AtomicBool>,
+    signals: Signals,
 ) -> i32 {
     let mut stdout = StickyWriter::new(stdout);
     let result = run_err(
@@ -80,7 +80,7 @@ pub fn run_with(
         &mut Io {
             stdout: &mut stdout,
             stderr,
-            cancel: &cancel,
+            signals: &signals,
         },
     );
     // The error of the command comes first. If it is a stdout error, the
@@ -130,7 +130,7 @@ mod tests {
     /// Runs `args` against the production table with buffers.
     fn run_production(args: &[&str]) -> Result<app::Done, Error> {
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-        let cancel = Arc::default();
+        let signals = Signals::default();
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         run_err(
             app::COMMANDS,
@@ -138,7 +138,7 @@ mod tests {
             &mut Io {
                 stdout: &mut stdout,
                 stderr: &mut stderr,
-                cancel: &cancel,
+                signals: &signals,
             },
         )
     }
@@ -220,7 +220,7 @@ mod tests {
     // Ported from cmd/envelope/stdout_test.go.
     #[test]
     fn test_write_version_reports_stdout_failure() {
-        let cancel = Arc::default();
+        let signals = Signals::default();
         let mut stderr = Vec::new();
         let result = run_err(
             app::COMMANDS,
@@ -228,7 +228,7 @@ mod tests {
             &mut Io {
                 stdout: &mut ClosedPipe,
                 stderr: &mut stderr,
-                cancel: &cancel,
+                signals: &signals,
             },
         );
         let Err(error) = result else {

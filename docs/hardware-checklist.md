@@ -40,6 +40,8 @@ Device-only items. Execute all items on each hardware gate run, with both binari
 
 18. Over a marker-bearing input with a real PIN, grep every shard, every stream and every log for the marker and for the PIN.
 
+    CI checks this item with the fake plugin and the Rust binary on a pseudo-terminal: `test_pin_prompt_hides_the_pin_and_restores` in `crates/envelope/tests/plugin_pin.rs`. The fake does not replace the device run.
+
 19. The committed pre-initiative shard set restores byte-identically, verifies `healthy`, and costs zero plugin interactions.
 
 The Rust binary on the hardware set of item 9: the complete `(3,5)` v2 set, with all five shards, that `envelope-legacy` split to `[YK1, YK2, paper]`. `bundle.txt` is the bundle that split it. It holds one stub for each YubiKey identity that it records, and no native identity line. CI checks the same results against the fake plugin (`test_restore_the_plugin_and_native_set_with_the_paper_identity` and `test_bundle_with_only_a_plugin_stub` in `crates/envelope/tests/acceptance.rs`). These items check them on the device set.

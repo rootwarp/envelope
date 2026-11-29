@@ -14,7 +14,6 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Output, Stdio};
-use std::sync::Arc;
 
 use common::ScratchDir;
 
@@ -438,7 +437,12 @@ impl Write for FailsAfterFirstLine {
 fn run_failing_after_first_line(args: &[String]) -> (i32, String, String) {
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
     let (mut stdout, mut stderr) = (FailsAfterFirstLine::default(), Vec::new());
-    let code = envelope::run(&args, &mut stdout, &mut stderr, Arc::default());
+    let code = envelope::run(
+        &args,
+        &mut stdout,
+        &mut stderr,
+        envelope::Signals::default(),
+    );
     let taken = String::from_utf8(stdout.taken).expect("UTF-8");
     (code, taken, String::from_utf8(stderr).expect("UTF-8"))
 }
